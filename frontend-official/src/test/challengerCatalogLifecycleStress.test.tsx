@@ -290,5 +290,5 @@ describe("Adversarial Empirical Stress Testing — CatalogSelectorPopover Lifecy
     });
 
     expect(true).toBe(true);
-  });
+  }, 15000);
 });

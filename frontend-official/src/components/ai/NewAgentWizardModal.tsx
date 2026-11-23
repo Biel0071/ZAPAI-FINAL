@@ -140,6 +140,15 @@ export function NewAgentWizardModal({
   const [outfit, setOutfit] = useState<string>("business");
   const [hasHeadset, setHasHeadset] = useState(true);
 
+  // Universal Agent Factory states
+  const [promptToAgentText, setPromptToAgentText] = useState("");
+  const [isInterpreting, setIsInterpreting] = useState(false);
+  const [enabledCapabilities, setEnabledCapabilities] = useState<string[]>([
+    "product_brain", "quote_engine", "sales_engine", "crm_engine", "memory_fabric", "workflow_engine"
+  ]);
+  const [factoryTemplates, setFactoryTemplates] = useState<any[]>([]);
+  const [capabilitiesMatrix, setCapabilitiesMatrix] = useState<any[]>([]);
+
   // Load stores & connections
   useEffect(() => {
     if (visible) {
@@ -173,12 +182,60 @@ export function NewAgentWizardModal({
       apiService.getPromptTemplates().then((res) => {
         setPromptTemplates(Array.isArray(res) ? res : Array.isArray((res as any)?.data) ? (res as any).data : []);
       }).catch(() => setPromptTemplates([]));
+
+      apiService.getAgentCapabilitiesMatrix?.()?.then?.((res: any) => {
+        if (res?.success && Array.isArray(res.capabilities)) setCapabilitiesMatrix(res.capabilities);
+      })?.catch?.(() => {});
+
+      apiService.getAgentFactoryTemplates?.()?.then?.((res: any) => {
+        if (res?.success && Array.isArray(res.templates)) setFactoryTemplates(res.templates);
+      })?.catch?.(() => {});
     }
   }, [visible, defaultRole]);
 
   const selectedStore = stores.find((s) => s.id === selectedStoreId) || null;
   const selectedSession = sessions.find((s) => (s.sessionId || s.id) === selectedSessionId) || null;
   const selectedTemplate = promptTemplates.find((template) => template.id === selectedTemplateId) || null;
+
+  const handleInterpretPrompt = async () => {
+    if (!promptToAgentText.trim()) {
+      toast({ title: "Digite uma descrição para o atendente", variant: "destructive" });
+      return;
+    }
+    setIsInterpreting(true);
+    try {
+      const res = await apiService.interpretAgentDescription(promptToAgentText.trim());
+      if (res.success && res.interpreted) {
+        const d = res.interpreted;
+        if (d.name) setName(d.name);
+        if (d.role) setRole(d.role);
+        if (d.gender) setGender(d.gender);
+        if (Array.isArray(d.capabilities)) setEnabledCapabilities(d.capabilities);
+        toast({
+          title: "Configuração gerada pela IA!",
+          description: `Definido: ${d.name} (${d.role}) com ${d.capabilities.length} capacidades ativas.`,
+        });
+      }
+    } catch (err: any) {
+      toast({ title: "Erro ao interpretar com IA", description: err?.message, variant: "destructive" });
+    } finally {
+      setIsInterpreting(false);
+    }
+  };
+
+  const handleApplyFactoryTemplate = (tpl: any) => {
+    setName(tpl.name.split(" (")[1]?.replace(")", "") || tpl.name);
+    setRole(tpl.segment);
+    if (tpl.gender) setGender(tpl.gender);
+    if (Array.isArray(tpl.enabledCapabilities)) setEnabledCapabilities(tpl.enabledCapabilities);
+    toast({ title: `Modelo '${tpl.name}' aplicado!`, description: `${tpl.enabledCapabilities.length} capacidades ativadas.` });
+  };
+
+  const toggleCapability = (capId: string) => {
+    setEnabledCapabilities((prev) =>
+      prev.includes(capId) ? prev.filter((c) => c !== capId) : [...prev, capId]
+    );
+  };
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
@@ -206,6 +263,7 @@ export function NewAgentWizardModal({
       active: Boolean(selectedSession),
       status: selectedSession ? "active" : "paused",
       personalityType: personality,
+      capabilities: enabledCapabilities,
       tone: personality === "tecnico" ? "objective" : personality === "amigavel" ? "warm" : "commercial",
       personality: selectedTemplate
         ? `${String(selectedTemplate.prompt_text || "")
@@ -487,6 +545,60 @@ export function NewAgentWizardModal({
         {/* ================= STEP 4: ESPECIALIDADE & PERSONALIDADE ================= */}
         {step === 4 && (
           <div className="space-y-4 py-2">
+            {/* Universal Agent Factory: Prompt-to-Agent AI Box */}
+            <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-950/20 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Gerador Universal com IA (Prompt-to-Agent)
+                </span>
+                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300">
+                  Universal Factory
+                </Badge>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  placeholder="Ex: Quero um atendente para esquadrias que entenda medidas, passe orçamentos e agende visita técnica..."
+                  value={promptToAgentText}
+                  onChange={(e) => setPromptToAgentText(e.target.value)}
+                  className="rounded-xl text-xs bg-background/80"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleInterpretPrompt();
+                    }
+                  }}
+                />
+                <Button
+                  size="sm"
+                  onClick={handleInterpretPrompt}
+                  disabled={isInterpreting}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3 rounded-xl shrink-0"
+                >
+                  {isInterpreting ? "Interpretando..." : "Gerar com IA"}
+                </Button>
+              </div>
+
+              {/* Template Presets */}
+              {factoryTemplates.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <span className="text-[10px] text-muted-foreground uppercase font-semibold">Modelos Prontos por Segmento:</span>
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                    {factoryTemplates.slice(0, 8).map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleApplyFactoryTemplate(tpl)}
+                        className="text-[10px] px-2 py-0.5 rounded-lg border border-border/60 bg-card/60 hover:border-emerald-500/40 hover:text-emerald-400 transition-colors"
+                      >
+                        {tpl.name.split(" (")[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">Nome do Atendente *</label>
@@ -509,6 +621,51 @@ export function NewAgentWizardModal({
                     <option key={r.id} value={r.id}>{r.label}</option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Capability Matrix Selection */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-foreground">
+                  Capacidades & Ferramentas do Agente ({enabledCapabilities.length} ativas)
+                </label>
+                <span className="text-[10px] text-muted-foreground">Clique para ativar/desativar</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1.5 border rounded-xl bg-background/40">
+                {[
+                  { id: "product_brain", label: "Product Brain (Catálogo)", icon: ShoppingBag },
+                  { id: "quote_engine", label: "Orçamentista Inteligente", icon: DollarSign },
+                  { id: "sales_engine", label: "Venda Consultiva (SPIN)", icon: HeartHandshake },
+                  { id: "scheduling_engine", label: "Agendamento & Visitas", icon: Calendar },
+                  { id: "recruitment_engine", label: "Recrutamento & RH", icon: Briefcase },
+                  { id: "crm_engine", label: "CRM & Funil de Leads", icon: Tag },
+                  { id: "support_engine", label: "SAC & Helpdesk N1", icon: Headphones },
+                  { id: "knowledge_engine", label: "Base RAG & Manuais", icon: BookOpen },
+                  { id: "document_engine", label: "OCR & Documentos", icon: FileText },
+                  { id: "memory_fabric", label: "Memória de 5 Camadas", icon: Layers },
+                  { id: "learning_engine", label: "Evolução Contínua", icon: Sparkles },
+                  { id: "workflow_engine", label: "Workflow de Estados", icon: Sliders },
+                ].map((cap) => {
+                  const isActive = enabledCapabilities.includes(cap.id);
+                  const Icon = cap.icon;
+                  return (
+                    <div
+                      key={cap.id}
+                      onClick={() => toggleCapability(cap.id)}
+                      className={cn(
+                        "flex items-center gap-1.5 p-1.5 rounded-lg border text-left cursor-pointer transition-all select-none text-[11px]",
+                        isActive
+                          ? "bg-emerald-950/40 border-emerald-500/50 text-emerald-300 font-medium"
+                          : "bg-background/20 border-border/40 text-muted-foreground hover:bg-card"
+                      )}
+                    >
+                      <Icon className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-emerald-400" : "text-muted-foreground")} />
+                      <span className="truncate">{cap.label}</span>
+                      {isActive && <Check className="h-3 w-3 ml-auto text-emerald-400 shrink-0" />}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

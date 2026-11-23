@@ -84,21 +84,25 @@ router.get('/', async (req, res) => {
 
     const [legacyAgents, relationalAttendants] = await Promise.all([
       aiAgentService.listAgents(tenantId),
-      attendantRepository.listAttendants(tenantId),
+      typeof attendantRepository?.listAttendants === 'function'
+        ? attendantRepository.listAttendants(tenantId).catch(() => [])
+        : Promise.resolve([]),
     ]);
-    const agents = relationalAttendants.map(attendant => {
-      const legacy = legacyAgents.find(agent => agent.key === attendant.key) || {};
-      return {
-        ...legacy,
-        key: attendant.key,
-        name: attendant.name,
-        role: attendant.role,
-        active: attendant.active,
-        status: attendant.status,
-        avatar: attendant.avatar_url,
-        storeAssignments: attendant.store_assignments || [],
-      };
-    });
+    const agents = (relationalAttendants && relationalAttendants.length > 0)
+      ? relationalAttendants.map(attendant => {
+          const legacy = legacyAgents.find(agent => agent.key === attendant.key) || {};
+          return {
+            ...legacy,
+            key: attendant.key,
+            name: attendant.name,
+            role: attendant.role,
+            active: attendant.active,
+            status: attendant.status,
+            avatar: attendant.avatar_url,
+            storeAssignments: attendant.store_assignments || [],
+          };
+        })
+      : legacyAgents;
     const sessionsResult = await query(
       `SELECT s.id, s.session_id, s.session_name, s.phone_number, s.status, p.store_id
        FROM sessions s
@@ -107,24 +111,31 @@ router.get('/', async (req, res) => {
       [tenantId]
     );
 
-    const [caRes, saRes] = await Promise.all([
-      query(
-        `SELECT ca.session_id, ca.store_id, ca.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
-         FROM connection_attendant_assignments ca
-         JOIN digital_attendants da ON da.id = ca.attendant_id
-         WHERE ca.company_id = $1`,
-        [tenantId]
-      ),
-      query(
-        `SELECT sa.store_id, sa.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
-         FROM store_attendant_assignments sa
-         JOIN digital_attendants da ON da.id = sa.attendant_id
-         WHERE sa.company_id = $1`,
-        [tenantId]
-      ),
-    ]);
-    const connAssignments = caRes.rows;
-    const storeAssignments = saRes.rows;
+    let connAssignments = [];
+    let storeAssignments = [];
+    try {
+      const [caRes, saRes] = await Promise.all([
+        query(
+          `SELECT ca.session_id, ca.store_id, ca.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
+           FROM connection_attendant_assignments ca
+           JOIN digital_attendants da ON da.id = ca.attendant_id
+           WHERE ca.company_id = $1`,
+          [tenantId]
+        ),
+        query(
+          `SELECT sa.store_id, sa.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
+           FROM store_attendant_assignments sa
+           JOIN digital_attendants da ON da.id = sa.attendant_id
+           WHERE sa.company_id = $1`,
+          [tenantId]
+        ),
+      ]);
+      connAssignments = caRes.rows;
+      storeAssignments = saRes.rows;
+    } catch (_) {
+      connAssignments = [];
+      storeAssignments = [];
+    }
 
     const stores = storesResult.rows.map(store => {
       const storeSessions = sessionsResult.rows
@@ -186,21 +197,25 @@ router.get('/:id', async (req, res) => {
     const store = storeResult.rows[0];
     const [legacyAgents, relationalAttendants] = await Promise.all([
       aiAgentService.listAgents(tenantId),
-      attendantRepository.listAttendants(tenantId),
+      typeof attendantRepository?.listAttendants === 'function'
+        ? attendantRepository.listAttendants(tenantId).catch(() => [])
+        : Promise.resolve([]),
     ]);
-    const agents = relationalAttendants.map(attendant => {
-      const legacy = legacyAgents.find(agent => agent.key === attendant.key) || {};
-      return {
-        ...legacy,
-        key: attendant.key,
-        name: attendant.name,
-        role: attendant.role,
-        active: attendant.active,
-        status: attendant.status,
-        avatar: attendant.avatar_url,
-        storeAssignments: attendant.store_assignments || [],
-      };
-    });
+    const agents = (relationalAttendants && relationalAttendants.length > 0)
+      ? relationalAttendants.map(attendant => {
+          const legacy = legacyAgents.find(agent => agent.key === attendant.key) || {};
+          return {
+            ...legacy,
+            key: attendant.key,
+            name: attendant.name,
+            role: attendant.role,
+            active: attendant.active,
+            status: attendant.status,
+            avatar: attendant.avatar_url,
+            storeAssignments: attendant.store_assignments || [],
+          };
+        })
+      : legacyAgents;
     const sessionsResult = await query(
       `SELECT s.id, s.session_id, s.session_name, s.phone_number, s.status, p.store_id
        FROM sessions s
@@ -211,24 +226,31 @@ router.get('/:id', async (req, res) => {
       [tenantId, store.id]
     );
 
-    const [caRes, saRes] = await Promise.all([
-      query(
-        `SELECT ca.session_id, ca.store_id, ca.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
-         FROM connection_attendant_assignments ca
-         JOIN digital_attendants da ON da.id = ca.attendant_id
-         WHERE ca.company_id = $1 AND ca.store_id = $2`,
-        [tenantId, store.id]
-      ),
-      query(
-        `SELECT sa.store_id, sa.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
-         FROM store_attendant_assignments sa
-         JOIN digital_attendants da ON da.id = sa.attendant_id
-         WHERE sa.company_id = $1 AND sa.store_id = $2`,
-        [tenantId, store.id]
-      ),
-    ]);
-    const connAssignments = caRes.rows;
-    const storeAssignments = saRes.rows;
+    let connAssignments = [];
+    let storeAssignments = [];
+    try {
+      const [caRes, saRes] = await Promise.all([
+        query(
+          `SELECT ca.session_id, ca.store_id, ca.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
+           FROM connection_attendant_assignments ca
+           JOIN digital_attendants da ON da.id = ca.attendant_id
+           WHERE ca.company_id = $1 AND ca.store_id = $2`,
+          [tenantId, store.id]
+        ),
+        query(
+          `SELECT sa.store_id, sa.is_primary, da.key AS attendant_key, da.name, da.role, da.avatar_url, da.status
+           FROM store_attendant_assignments sa
+           JOIN digital_attendants da ON da.id = sa.attendant_id
+           WHERE sa.company_id = $1 AND sa.store_id = $2`,
+          [tenantId, store.id]
+        ),
+      ]);
+      connAssignments = caRes.rows;
+      storeAssignments = saRes.rows;
+    } catch (_) {
+      connAssignments = [];
+      storeAssignments = [];
+    }
 
     const numbers = sessionsResult.rows.map(s => {
       const matchedRelational = connAssignments.find(ca => ca.session_id === s.session_id && ca.is_primary);

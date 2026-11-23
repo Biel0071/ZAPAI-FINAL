@@ -5,7 +5,7 @@
 const { query } = require('../../infrastructure/config/database');
 
 async function listProducts({ companyId = 'default', limit = 50, offset = 0, category = null, search = null }) {
-  let sql = `SELECT * FROM products WHERE (company_id = $1 OR company_id = 'default')`;
+  let sql = `SELECT * FROM products WHERE company_id = $1`;
   const params = [companyId];
 
   if (category) {
@@ -373,7 +373,7 @@ async function upsertProduct(product) {
 
 async function deleteProduct(id, companyId = 'default') {
   try {
-    await query(`DELETE FROM products WHERE id = $1 AND (company_id = $2 OR company_id = 'default')`, [id, companyId]);
+    await query(`DELETE FROM products WHERE id = $1 AND company_id = $2`, [id, companyId]);
     return true;
   } catch (err) {
     console.error('[productRepository] deleteProduct error:', err.message);

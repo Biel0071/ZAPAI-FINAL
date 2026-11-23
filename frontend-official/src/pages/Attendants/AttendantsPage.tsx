@@ -230,6 +230,26 @@ export interface SandboxChatMessage {
       reason: string;
       breakdown?: Record<string, number>;
     };
+    telemetry?: {
+      executionId: string;
+      provider: string;
+      providerDisplayName?: string;
+      model: string;
+      originalProvider?: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      totalTokens?: number;
+      tokensMethod?: "measured" | "estimated" | "not_available";
+      contextTimeMs?: number;
+      inferenceTimeMs?: number;
+      totalLatencyMs?: number;
+      estimatedCostUsd?: number;
+      costLabel?: string;
+      executionType?: "vps_local" | "free_api" | "paid_api" | "fallback";
+      executionTypeLabel?: string;
+      infrastructureNote?: string;
+      fallbackActivated?: boolean;
+    };
   };
 }
 
@@ -689,19 +709,19 @@ export default function AttendantsPage() {
 
   const getAssignedStore = (agent: any) => {
     if (!agent) return null;
-    if (agent.storeId) {
-      const found = stores.find((store) => store.id === agent.storeId);
-      if (found) return found;
-    }
     if (agent.sessionIds?.length) {
       for (const sessId of agent.sessionIds) {
-        const found = stores.find((store) => store.numbers?.some((number: any) => number.sessionId === sessId));
+        const found = stores.find((store) => store.numbers?.some((number: any) => (number.sessionId || number.id) === sessId));
         if (found) return found;
       }
     }
     const session = getAssignedSession(agent);
     if (session) {
-      const found = stores.find((store) => store.numbers?.some((number: any) => number.sessionId === session.sessionId));
+      const found = stores.find((store) => store.numbers?.some((number: any) => (number.sessionId || number.id) === session.sessionId));
+      if (found) return found;
+    }
+    if (agent.storeId) {
+      const found = stores.find((store) => store.id === agent.storeId);
       if (found) return found;
     }
     return null;
@@ -1441,11 +1461,12 @@ export default function AttendantsPage() {
             metrics: {
               responseTimeMs: res.responseTimeMs || 0,
               tokens: res.totalTokens || 0,
-              provider: res.provider || currentProviderDef.name || selectedProvider,
-              model: res.model || selectedModel,
+              provider: (res as any)?.telemetry?.providerDisplayName || res.provider || currentProviderDef.name || selectedProvider,
+              model: (res as any)?.telemetry?.model || res.model || selectedModel,
               effectiveConfig: res.effectiveConfig,
               parameterWarnings: res.parameterWarnings,
               xpEarned: (res as any)?.xpEarned,
+              telemetry: (res as any)?.telemetry,
             },
           };
           setSandboxMessages((prev) => [...prev, agentMsg]);
@@ -1833,12 +1854,15 @@ export default function AttendantsPage() {
         metrics: {
           responseTimeMs: response.result?.responseTimeMs ?? totalElapsedMs,
           tokens: response.result?.totalTokens ?? 0,
-          provider: isFast ? "Rota Rápida VPS" : (getProviderDef(selectedProvider)?.name || selectedProvider),
-          model: response.result?.model || selectedModel,
+          provider: isFast
+            ? "Rota Rápida VPS"
+            : ((response.result as any)?.telemetry?.providerDisplayName || response.result?.provider || getProviderDef(selectedProvider)?.name || selectedProvider),
+          model: (response.result as any)?.telemetry?.model || response.result?.model || selectedModel,
           isFastPath: isFast,
           effectiveConfig: response.result?.effectiveConfig,
           parameterWarnings: response.result?.parameterWarnings,
           xpEarned: (response.result as any)?.xpEarned,
+          telemetry: (response.result as any)?.telemetry,
         },
       };
 
@@ -3887,16 +3911,69 @@ export default function AttendantsPage() {
                   {/* Metadados e badges de performance e delay */}
                   {msg.sender === "agent" && msg.metrics && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-2 mt-2 border-t border-border/40 text-[10px] text-muted-foreground font-mono">
-                      <span className="flex items-center gap-1 text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.5 rounded-md">
-                        ⏱️ {((Math.max(160, msg.metrics.responseTimeMs || 180)) / 1000).toFixed(1)}s
+                      {/* Monotonic Latency */}
+                      <span
+                        className="flex items-center gap-1 text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.5 rounded-md"
+                        title={msg.metrics.telemetry ? `Inferência: ${msg.metrics.telemetry.inferenceTimeMs}ms • Contexto: ${msg.metrics.telemetry.contextTimeMs}ms • Total: ${msg.metrics.telemetry.totalLatencyMs}ms (Monotônico)` : undefined}
+                      >
+                        ⏱️ {(() => {
+                          const ms = msg.metrics.telemetry?.totalLatencyMs ?? msg.metrics.responseTimeMs ?? 0;
+                          return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`;
+                        })()}
                       </span>
-                      <span className="flex items-center gap-1 text-amber-400 font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded-md">
-                        🪙 {msg.metrics.tokens && msg.metrics.tokens > 0 ? `~${msg.metrics.tokens} tokens` : "~145 tokens"}
-                        <span className="text-[9px] text-emerald-400 font-medium">· Grátis (ZAI VPS)</span>
+
+                      {/* Real Tokens */}
+                      <span
+                        className="flex items-center gap-1 text-amber-400 font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded-md"
+                        title={msg.metrics.telemetry ? `Entrada: ${msg.metrics.telemetry.inputTokens} • Saída: ${msg.metrics.telemetry.outputTokens} • Total: ${msg.metrics.telemetry.totalTokens}` : undefined}
+                      >
+                        🪙 {(() => {
+                          if (msg.metrics.telemetry) {
+                            const methodTag = msg.metrics.telemetry.tokensMethod === "measured" ? "real" : "est.";
+                            return `${msg.metrics.telemetry.totalTokens} tokens (${methodTag})`;
+                          }
+                          return msg.metrics.tokens && msg.metrics.tokens > 0 ? `${msg.metrics.tokens} tokens (est.)` : "tokens não disp.";
+                        })()}
                       </span>
+
+                      {/* Cost / Infrastructure Classification */}
+                      {msg.metrics.telemetry?.costLabel && (
+                        <span className={cn(
+                          "px-1.5 py-0.5 rounded-md text-[9px] font-medium border",
+                          msg.metrics.telemetry.executionType === "vps_local"
+                            ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
+                            : msg.metrics.telemetry.executionType === "free_api"
+                            ? "text-blue-300 bg-blue-500/10 border-blue-500/30"
+                            : msg.metrics.telemetry.executionType === "fallback"
+                            ? "text-purple-300 bg-purple-500/10 border-purple-500/30"
+                            : "text-amber-300 bg-amber-500/10 border-amber-500/30"
+                        )}>
+                          {msg.metrics.telemetry.costLabel}
+                        </span>
+                      )}
+
+                      {/* Execution Type / Fallback Notice */}
+                      {msg.metrics.telemetry?.executionTypeLabel && (
+                        <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md hidden sm:inline-flex">
+                          {msg.metrics.telemetry.fallbackActivated ? "🔄 " : "🛡️ "}{msg.metrics.telemetry.executionTypeLabel}
+                        </span>
+                      )}
+
+                      {/* Effective Provider & Model */}
                       <span className="flex items-center gap-1 text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded-md hidden sm:inline-flex">
                         ⚡ {msg.metrics.provider} ({msg.metrics.model})
                       </span>
+
+                      {/* Execution ID */}
+                      {msg.metrics.telemetry?.executionId && (
+                        <span
+                          title={`Execution ID: ${msg.metrics.telemetry.executionId}`}
+                          className="text-muted-foreground bg-muted/40 px-1 py-0.5 rounded text-[9px] hidden lg:inline-flex"
+                        >
+                          id: {msg.metrics.telemetry.executionId.slice(0, 12)}...
+                        </span>
+                      )}
+
                       {msg.metrics.effectiveConfig?.personalityId && (
                         <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md hidden md:inline-flex">
                           {msg.metrics.effectiveConfig.personalityId} · {msg.metrics.effectiveConfig.objectiveId || "fechamento"} · T={msg.metrics.effectiveConfig.temperature ?? "—"}
@@ -4327,8 +4404,6 @@ export default function AttendantsPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {paginatedOpCards.map((agent) => {
                     const isSelected = previewAgent?.key === agent.key;
-                    const assignedSession = getAssignedSession(agent);
-                    const assignedStore = getAssignedStore(agent);
                     const allAssignedSessions = (agent.sessionIds || []).filter((id: string) => {
                       if (selectedStoreFilter && selectedStoreFilter !== "all") {
                         const storeOfSession = stores.find((s) => s.numbers?.some((number: any) => number.sessionId === id));
@@ -4346,6 +4421,12 @@ export default function AttendantsPage() {
                         phone: saved?.phone_number || saved?.phone,
                       };
                     });
+                    const assignedStore = (selectedStoreFilter && selectedStoreFilter !== "all")
+                      ? stores.find((s) => s.id === selectedStoreFilter) || getAssignedStore(agent)
+                      : getAssignedStore(agent);
+                    const assignedSession = (selectedStoreFilter && selectedStoreFilter !== "all" && allAssignedSessions.length > 0)
+                      ? allAssignedSessions[0]
+                      : getAssignedSession(agent);
                     const isActive = agent.active !== false;
                     const isConnected = assignedSession?.status === "connected" || assignedSession?.status === "open";
                     const presence = getPresence(agent);
@@ -5370,7 +5451,7 @@ export default function AttendantsPage() {
               disabled={isReassigning}
               className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
             >
-              {isReassigning ? "Salvando..." : "Salvar e Aplicar"}
+              {isReassigning ? "Salvando..." : "Salvar Vínculo"}
             </Button>
           </DialogFooter>
         </DialogContent>

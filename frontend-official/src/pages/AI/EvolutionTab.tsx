@@ -416,7 +416,7 @@ export function EvolutionTab({
               )}
             >
               <Brain className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Cérebro & Memória</span>
+              <span>Memórias Estruturadas</span>
               {activeMemoriesCount != null && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/70 text-foreground">
                   {formatNumber(activeMemoriesCount)}
@@ -435,7 +435,7 @@ export function EvolutionTab({
               )}
             >
               <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Evolução Cognitiva</span>
+              <span>Propostas, Aprovações & Versões (Evolução Cognitiva)</span>
               {typeof pendingApprovalsCount === "number" && pendingApprovalsCount > 0 && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300 border border-orange-500/40">
                   {formatNumber(pendingApprovalsCount)}
@@ -454,7 +454,7 @@ export function EvolutionTab({
               )}
             >
               <Award className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Resultados & Conversas</span>
+              <span>Memória de Conversa & Resultados</span>
             </button>
           </nav>
 

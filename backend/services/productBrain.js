@@ -154,10 +154,11 @@ class ProductBrain {
   }
 
   /**
-   * Universal Semantic Product Search (supports both {companyId, queryText} and (queryText, companyId))
+   * Universal Semantic Product Search (supports both {companyId, queryText, storeId} and (queryText, companyId))
    */
   async searchProducts(opts = {}, maybeCompanyId = null) {
     let companyId = 'default';
+    let storeId = null;
     let queryText = '';
     let category = null;
     let limit = 10;
@@ -167,6 +168,7 @@ class ProductBrain {
       companyId = maybeCompanyId || 'default';
     } else if (opts && typeof opts === 'object') {
       companyId = opts.companyId || 'default';
+      storeId = opts.storeId || opts.store_id || null;
       queryText = opts.queryText || opts.query || '';
       category = opts.category || null;
       limit = opts.limit || 10;
@@ -188,14 +190,19 @@ class ProductBrain {
     }
     const uniqueTerms = Array.from(new Set(searchTerms)).filter(t => t.length > 2);
 
-    // SQL query against products table
+    // SQL query against products table with strict multi-tenant and store scoping
     let sql = `
-      SELECT id, company_id, code, name, description, price, category, stock, images,
+      SELECT id, company_id, store_id, code, name, description, price, category, stock, images,
              whatsapp_url, promotions, condition, shipping, created_at
       FROM products
       WHERE company_id = $1
     `;
     const params = [companyId];
+
+    if (storeId) {
+      params.push(storeId);
+      sql += ` AND store_id = $${params.length}`;
+    }
 
     if (category) {
       params.push(category);
@@ -239,7 +246,13 @@ class ProductBrain {
       // Stock availability boost
       if (Number(prod.stock || 0) > 0) score += 5;
 
-      return { ...prod, matchScore: score };
+      const numPrice = Number(prod.price || 0);
+      return {
+        ...prod,
+        price: numPrice,
+        pixPrice: Number((numPrice * 0.95).toFixed(2)),
+        matchScore: score
+      };
     });
 
     // Filter matches and sort by score descending
@@ -258,18 +271,29 @@ class ProductBrain {
   }
 
   /**
-   * Retrieves featured catalog items for a store/company
+   * Retrieves real catalog items for a store/company
+   * STRICT GUARANTEE: Never mixes companies, never falls back to hardcoded fake products.
    */
-  async getStoreCatalog({ companyId = 'default', limit = 6 } = {}) {
+  async getStoreCatalog({ companyId = 'default', storeId = null, category = null, limit = 20 } = {}) {
     try {
-      const res = await query(
-        `SELECT id, name, price, category, stock, condition, shipping 
-         FROM products 
-         WHERE company_id = $1 OR company_id = 'default'
-         ORDER BY price DESC 
-         LIMIT $2`,
-        [companyId, limit]
-      );
+      let sql = `
+        SELECT id, company_id, store_id, code, name, description, price, category, stock, condition, shipping, images 
+        FROM products 
+        WHERE company_id = $1
+      `;
+      const params = [companyId];
+      if (storeId) {
+        params.push(storeId);
+        sql += ` AND store_id = $${params.length}`;
+      }
+      if (category) {
+        params.push(category);
+        sql += ` AND category = $${params.length}`;
+      }
+      sql += ` ORDER BY price DESC LIMIT $${params.length + 1}`;
+      params.push(limit);
+
+      const res = await query(sql, params);
       if (res.rows && res.rows.length > 0) {
         return res.rows.map(p => ({
           ...p,
@@ -279,15 +303,81 @@ class ProductBrain {
       }
     } catch (_) {}
 
-    // Fallback standard catalog items
-    return [
-      { name: 'Cimento Portland CP-II 50kg', price: 38.5, pixPrice: 36.58, category: 'Construção' },
-      { name: 'Bloco de Concreto Estrutural 14x19x39', price: 4.8, pixPrice: 4.56, category: 'Estrutural' },
-      { name: 'Churrasqueira Pré-Moldada Trio', price: 1850.0, pixPrice: 1757.5, category: 'Área Gourmet' },
-      { name: 'Telha Cerâmica Romana', price: 2.9, pixPrice: 2.75, category: 'Cobertura' },
-      { name: 'Caixa d\'Água 1000L com Tampa', price: 480.0, pixPrice: 456.0, category: 'Hidráulica' },
-      { name: 'Argamassa AC-II Interna/Externa 20kg', price: 19.9, pixPrice: 18.9, category: 'Argamassas' }
-    ];
+    // Strictly returns empty list if store has no products; never invents fake demo products!
+    return [];
+  }
+
+  /**
+   * Returns a complete catalog summary with category clustering and highlights
+   */
+  async getStoreCatalogSummary({ companyId = 'default', storeId = null } = {}) {
+    const products = await this.getStoreCatalog({ companyId, storeId, limit: 100 });
+    if (!products || products.length === 0) {
+      return {
+        hasProducts: false,
+        total: 0,
+        categories: [],
+        products: []
+      };
+    }
+
+    const catMap = new Map();
+    for (const p of products) {
+      const cat = p.category || 'Geral';
+      if (!catMap.has(cat)) {
+        catMap.set(cat, []);
+      }
+      catMap.get(cat).push(p);
+    }
+
+    const categories = [];
+    for (const [catName, prods] of catMap.entries()) {
+      categories.push({
+        name: catName,
+        count: prods.length,
+        highlights: prods.slice(0, 3)
+      });
+    }
+
+    return {
+      hasProducts: true,
+      total: products.length,
+      categories,
+      products
+    };
+  }
+
+  /**
+   * Formats a professional WhatsApp catalog overview from real store records
+   */
+  async formatStoreCatalogResponse({ companyId = 'default', storeId = null, storeName = 'Nossa Loja', category = null } = {}) {
+    const summary = await this.getStoreCatalogSummary({ companyId, storeId });
+    if (!summary.hasProducts) {
+      return `No momento, ainda não temos produtos cadastrados no catálogo oficial da *${storeName}*. Se você precisar de um item específico, me informe o que procura para eu verificar a disponibilidade diretamente com nossa equipe!`;
+    }
+
+    if (summary.total <= 8) {
+      let msg = `Aqui na *${storeName}*, trabalhamos com produtos selecionados de alta qualidade! Confira nossos principais itens disponíveis no catálogo:\n\n`;
+      summary.products.forEach(p => {
+        const priceStr = p.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        const pixStr = p.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        msg += `📦 *${p.name}*\n   💰 ${priceStr} | ⚡ *${pixStr} no PIX*\n`;
+      });
+      msg += `\nQual desses itens você gostaria de incluir no seu orçamento ou deseja consultar mais detalhes?`;
+      return msg;
+    }
+
+    let msg = `Temos uma linha completa e especializada com ${summary.total} itens aqui na *${storeName}*! Nossos principais departamentos são:\n\n`;
+    summary.categories.forEach(cat => {
+      msg += `📂 *${cat.name}* (${cat.count} ${cat.count === 1 ? 'item' : 'itens'}):\n`;
+      cat.highlights.forEach(h => {
+        const pixStr = h.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        msg += `   • ${h.name} — *${pixStr} no PIX*\n`;
+      });
+      msg += `\n`;
+    });
+    msg += `Você pode me dizer qual produto ou categoria você deseja consultar para eu te passar todas as especificações e o melhor orçamento!`;
+    return msg;
   }
 
   /**
