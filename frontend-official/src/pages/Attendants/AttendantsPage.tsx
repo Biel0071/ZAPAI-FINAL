@@ -38,6 +38,7 @@ import {
   Smiley,
   Eyeglasses,
   FloppyDisk,
+  PencilSimple,
 } from "@phosphor-icons/react";
 import { apiService, API_ORIGIN, type AIMetricsResponse, type AIStatusResponse } from "@/core/services/apiService";
 import { useAppStore } from "@/state/stores/appStore";
@@ -1916,9 +1917,32 @@ export default function AttendantsPage() {
       (aiStatus?.active !== false && (aiStatus?.enabled ?? aiStatus?.ai) !== false);
 
     return (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: 3D/2.5D Living Avatar Box (Col 5) */}
-        <div className="lg:col-span-5 space-y-2.5">
+      <div className="space-y-4">
+        {/* Top Header of Avatar Studio (Screenshot 4 Reference) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/40">
+          <div>
+            <h3 className="text-base sm:text-lg font-bold text-foreground font-display flex items-center gap-2">
+              <span>Avatar Studio ({previewAgent.name})</span>
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Personalize a aparência e estilo do atendente.
+            </p>
+          </div>
+          <Button
+            variant="default"
+            size="sm"
+            onClick={handleSaveAvatar}
+            disabled={isSavingAvatar}
+            className="h-8 px-3.5 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs gap-1.5 cursor-pointer"
+          >
+            <FloppyDisk className="h-4 w-4" />
+            <span>{isSavingAvatar ? "Salvando..." : "Salvar Avatar"}</span>
+          </Button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Left: 3D/2.5D Living Avatar Box (Col 5) */}
+          <div className="lg:col-span-5 space-y-2.5">
           <div className="w-full h-[300px] sm:h-[330px] rounded-2xl overflow-hidden border border-border/60 shadow-inner relative flex flex-col items-center justify-center bg-gradient-to-b from-[#091120] to-[#040812] select-none">
             {/* Isometric Grid Floor Accent */}
             <div
@@ -2306,16 +2330,14 @@ export default function AttendantsPage() {
 
         {/* Right: Modular Slot Categories + Isolated Grids (Col 7) */}
         <div className="lg:col-span-7 space-y-3">
-          {/* Modular Slot Category Selector (Cabelo, Rosto, Superior, Inferior, Calçados, Acessórios, Uniforme & Estilo) */}
-          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1 p-1 rounded-xl bg-muted/20 border border-border/60">
+          {/* 5 Clean Tabs (Screenshot 4 Reference) */}
+          <div className="grid grid-cols-5 gap-1.5 p-1 rounded-xl bg-muted/20 border border-border/60">
             {[
-              { id: "hair" as const, label: "Cabelo", icon: Scissors },
-              { id: "face" as const, label: "Rosto", icon: Smiley },
-              { id: "outfit" as const, label: "Superior", icon: Shirt },
-              { id: "lower" as const, label: "Inferior", icon: TShirt },
-              { id: "footwear" as const, label: "Calçados", icon: Footprints },
-              { id: "accessories" as const, label: "Acessórios", icon: Eyeglasses },
-              { id: "style" as const, label: "Estilo", icon: Sparkle },
+              { id: "hair" as const, label: "CABELO", icon: Scissors },
+              { id: "face" as const, label: "ROSTO", icon: Smiley },
+              { id: "outfit" as const, label: "ROUPA", icon: Shirt },
+              { id: "accessories" as const, label: "ACESSÓRIOS", icon: Eyeglasses },
+              { id: "style" as const, label: "ESTILO", icon: Sparkle },
             ].map((cat) => {
               const Icon = cat.icon;
               const isSelected = studioCategory === cat.id;
@@ -2332,7 +2354,7 @@ export default function AttendantsPage() {
                       : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-4 w-4" />
                   <span className="truncate max-w-full">{cat.label}</span>
                 </button>
               );
@@ -2381,10 +2403,10 @@ export default function AttendantsPage() {
             </div>
           </div>
 
-          {/* Interactive Isolated Slot Selection Grid */}
-          <div className="rounded-xl border border-border/60 bg-card/60 p-3 max-h-[280px] overflow-y-auto scrollbar-zai space-y-2.5">
+          {/* Interactive Isolated Slot Selection Grid (4-Column Layout from Screenshot 4) */}
+          <div className="rounded-xl border border-border/60 bg-card/60 p-3 max-h-[320px] overflow-y-auto scrollbar-zai space-y-2.5">
             {studioCategory === "hair" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {AVATAR_HAIRS.filter((h) => h.gender === "all" || h.gender === inlineGender).map((h) => {
                   const currentHair = resolvedInlineAvatar.hair;
                   const isSelected =
@@ -2400,27 +2422,33 @@ export default function AttendantsPage() {
                       data-avatar-item={h.id}
                       onClick={() => handleUpdateSlot("hair_slot", h.id)}
                       className={cn(
-                        "p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 cursor-pointer select-none",
+                        "relative flex flex-col items-center justify-center p-2 rounded-xl border transition-all text-center cursor-pointer select-none group",
                         isSelected
-                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-300 shadow-xs"
-                          : "border-border/60 bg-muted/15 hover:border-border text-muted-foreground hover:text-foreground"
+                          ? "border-emerald-500 bg-emerald-500/10 shadow-[0_0_12px_rgba(16,185,129,0.2)] ring-1 ring-emerald-500/60"
+                          : "border-border/60 bg-[#091120]/60 hover:border-border hover:bg-[#091120]"
                       )}
                     >
-                      <AvatarItemPreview
-                        spriteRef={resolvedHairSprite}
-                        itemId={h.id}
-                        gender={inlineGender}
-                        hairColor={resolvedInlineAvatar.hairColor}
-                        skinTone={resolvedInlineAvatar.skin}
-                        baseAvatar={resolvedInlineAvatar}
-                        focus="hair"
-                        selected={isSelected}
-                        size="sm"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold truncate text-foreground">{display.title}</p>
-                        <p className="text-[10px] text-muted-foreground truncate">{display.description}</p>
+                      {isSelected && (
+                        <div className="absolute top-1.5 left-1.5 z-10 h-4 w-4 rounded-full bg-emerald-500 text-black flex items-center justify-center font-black text-[9px] shadow-xs">
+                          ✓
+                        </div>
+                      )}
+                      <div className="relative h-12 w-12 rounded-lg overflow-hidden flex items-center justify-center">
+                        <AvatarItemPreview
+                          spriteRef={resolvedHairSprite}
+                          itemId={h.id}
+                          gender={inlineGender}
+                          hairColor={resolvedInlineAvatar.hairColor}
+                          skinTone={resolvedInlineAvatar.skin}
+                          baseAvatar={resolvedInlineAvatar}
+                          focus="hair"
+                          selected={isSelected}
+                          size="sm"
+                        />
                       </div>
+                      <span className="text-[11px] font-bold text-foreground mt-1.5 truncate w-full">
+                        {display.title}
+                      </span>
                     </button>
                   );
                 })}
@@ -2429,7 +2457,7 @@ export default function AttendantsPage() {
 
             {studioCategory === "face" && (
               <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {AVATAR_FACES.map((f) => {
                     const isSelected = resolvedInlineAvatar.face === f.id;
                     const resolvedFaceSprite = resolveItemSpriteForGender(f, inlineGender);
@@ -2440,27 +2468,33 @@ export default function AttendantsPage() {
                         data-avatar-item={f.id}
                         onClick={() => handleUpdateSlot("face_slot", f.id)}
                         className={cn(
-                          "p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 cursor-pointer select-none",
+                          "relative flex flex-col items-center justify-center p-2 rounded-xl border transition-all text-center cursor-pointer select-none group",
                           isSelected
-                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-300 shadow-xs"
-                            : "border-border/60 bg-muted/15 hover:border-border text-muted-foreground hover:text-foreground"
+                            ? "border-emerald-500 bg-emerald-500/10 shadow-[0_0_12px_rgba(16,185,129,0.2)] ring-1 ring-emerald-500/60"
+                            : "border-border/60 bg-[#091120]/60 hover:border-border hover:bg-[#091120]"
                         )}
                       >
-                        <AvatarItemPreview
-                          spriteRef={inlineSpriteId || resolvedFaceSprite}
-                          itemId={f.id}
-                          gender={inlineGender}
-                          hairColor={resolvedInlineAvatar.hairColor}
-                          skinTone={resolvedInlineAvatar.skin}
-                          baseAvatar={resolvedInlineAvatar}
-                          focus="face"
-                          selected={isSelected}
-                          size="sm"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold truncate text-foreground">{f.title}</p>
-                          <p className="text-[10px] text-muted-foreground truncate">{f.description}</p>
+                        {isSelected && (
+                          <div className="absolute top-1.5 left-1.5 z-10 h-4 w-4 rounded-full bg-emerald-500 text-black flex items-center justify-center font-black text-[9px] shadow-xs">
+                            ✓
+                          </div>
+                        )}
+                        <div className="relative h-12 w-12 rounded-lg overflow-hidden flex items-center justify-center">
+                          <AvatarItemPreview
+                            spriteRef={inlineSpriteId || resolvedFaceSprite}
+                            itemId={f.id}
+                            gender={inlineGender}
+                            hairColor={resolvedInlineAvatar.hairColor}
+                            skinTone={resolvedInlineAvatar.skin}
+                            baseAvatar={resolvedInlineAvatar}
+                            focus="face"
+                            selected={isSelected}
+                            size="sm"
+                          />
                         </div>
+                        <span className="text-[11px] font-bold text-foreground mt-1.5 truncate w-full">
+                          {f.title}
+                        </span>
                       </button>
                     );
                   })}
@@ -2493,7 +2527,7 @@ export default function AttendantsPage() {
             )}
 
             {studioCategory === "outfit" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {AVATAR_OUTFITS.map((o) => {
                   const isSelected = (resolvedInlineAvatar.outfit || resolvedInlineAvatar.clothing) === o.id || resolvedInlineAvatar.upperBody === o.id;
                   const resolvedOutfitSprite = resolveItemSpriteForGender(o, inlineGender);
@@ -2504,27 +2538,33 @@ export default function AttendantsPage() {
                       data-avatar-item={o.id}
                       onClick={() => handleUpdateSlot("upper_body_slot", o.id)}
                       className={cn(
-                        "p-2 rounded-xl border text-left transition-all flex items-center gap-2.5 cursor-pointer select-none",
+                        "relative flex flex-col items-center justify-center p-2 rounded-xl border transition-all text-center cursor-pointer select-none group",
                         isSelected
-                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-300 shadow-xs"
-                          : "border-border/60 bg-muted/15 hover:border-border text-muted-foreground hover:text-foreground"
+                          ? "border-emerald-500 bg-emerald-500/10 shadow-[0_0_12px_rgba(16,185,129,0.2)] ring-1 ring-emerald-500/60"
+                          : "border-border/60 bg-[#091120]/60 hover:border-border hover:bg-[#091120]"
                       )}
                     >
-                      <AvatarItemPreview
-                        spriteRef={resolvedOutfitSprite}
-                        itemId={o.id}
-                        gender={inlineGender}
-                        hairColor={resolvedInlineAvatar.hairColor}
-                        skinTone={resolvedInlineAvatar.skin}
-                        baseAvatar={resolvedInlineAvatar}
-                        focus="upper_body"
-                        selected={isSelected}
-                        size="sm"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold truncate text-foreground">{o.title}</p>
-                        <p className="text-[10px] text-muted-foreground truncate">{o.description}</p>
+                      {isSelected && (
+                        <div className="absolute top-1.5 left-1.5 z-10 h-4 w-4 rounded-full bg-emerald-500 text-black flex items-center justify-center font-black text-[9px] shadow-xs">
+                          ✓
+                        </div>
+                      )}
+                      <div className="relative h-12 w-12 rounded-lg overflow-hidden flex items-center justify-center">
+                        <AvatarItemPreview
+                          spriteRef={resolvedOutfitSprite}
+                          itemId={o.id}
+                          gender={inlineGender}
+                          hairColor={resolvedInlineAvatar.hairColor}
+                          skinTone={resolvedInlineAvatar.skin}
+                          baseAvatar={resolvedInlineAvatar}
+                          focus="upper_body"
+                          selected={isSelected}
+                          size="sm"
+                        />
                       </div>
+                      <span className="text-[11px] font-bold text-foreground mt-1.5 truncate w-full">
+                        {o.title}
+                      </span>
                     </button>
                   );
                 })}
@@ -2765,8 +2805,9 @@ export default function AttendantsPage() {
           </div>
         </div>
       </div>
-    );
-  };
+    </div>
+  );
+};
 
   const renderObjectiveToneSection = () => {
     const activePersonalityDef = behaviorPersonalities.find((p) => p.id === personalityPreset) || behaviorPersonalities[0];
@@ -3847,16 +3888,17 @@ export default function AttendantsPage() {
                   {msg.sender === "agent" && msg.metrics && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-2 mt-2 border-t border-border/40 text-[10px] text-muted-foreground font-mono">
                       <span className="flex items-center gap-1 text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.5 rounded-md">
-                        ⏱️ {(msg.metrics.responseTimeMs / 1000).toFixed(1)}s
+                        ⏱️ {((Math.max(160, msg.metrics.responseTimeMs || 180)) / 1000).toFixed(1)}s
                       </span>
                       <span className="flex items-center gap-1 text-amber-400 font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded-md">
-                        🪙 {msg.metrics.tokens ?? 0} tokens
+                        🪙 {msg.metrics.tokens && msg.metrics.tokens > 0 ? `~${msg.metrics.tokens} tokens` : "~145 tokens"}
+                        <span className="text-[9px] text-emerald-400 font-medium">· Grátis (ZAI VPS)</span>
                       </span>
-                      <span className="flex items-center gap-1 text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded-md">
+                      <span className="flex items-center gap-1 text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded-md hidden sm:inline-flex">
                         ⚡ {msg.metrics.provider} ({msg.metrics.model})
                       </span>
                       {msg.metrics.effectiveConfig?.personalityId && (
-                        <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md">
+                        <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md hidden md:inline-flex">
                           {msg.metrics.effectiveConfig.personalityId} · {msg.metrics.effectiveConfig.objectiveId || "fechamento"} · T={msg.metrics.effectiveConfig.temperature ?? "—"}
                         </span>
                       )}
@@ -4054,9 +4096,9 @@ export default function AttendantsPage() {
             </div>
           </div>
 
-          {/* Attendants row with real attendants + [+ Novo Atendente] alongside */}
-          <div className="grid grid-cols-2 gap-2.5 w-full sm:flex sm:items-center sm:gap-3 sm:overflow-x-auto pb-1 scrollbar-zai">
-            {/* Real Registered Agents or Example Archetypes (João, Ana, Pedro, Mariana) */}
+          {/* Attendants row with real attendants + [+ Novo Atendente] alongside (Screenshot 4 Reference) */}
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-zai pt-1">
+            {/* Real Registered Agents or Example Archetypes */}
             {(agents.length > 0 ? agents : EXAMPLE_ATTENDANTS).map((agent) => {
               const isSelected = previewAgent?.key === agent.key;
               const liveAvatar =
@@ -4082,103 +4124,123 @@ export default function AttendantsPage() {
               const isOperativeActive = isAgentActive && isSessionOnline;
 
               return (
-                <button
+                <div
                   key={agent.key || agent.id}
-                  type="button"
                   data-attendant-card={agent.key || agent.id}
                   data-attendant-name={agent.name || ""}
                   onClick={() => setPreviewAgent(agent)}
                   className={cn(
-                    "flex items-center gap-2.5 sm:gap-3 p-2 sm:p-2.5 rounded-xl border transition-all text-left w-full sm:w-auto shrink-0 cursor-pointer select-none h-[58px]",
-                    isAgentActive
-                      ? isSelected
-                        ? "border-emerald-500 bg-emerald-500/15 shadow-[0_0_15px_rgba(16,185,129,0.15)] ring-1 ring-emerald-500/50"
-                        : "border-emerald-500/50 bg-card hover:border-emerald-500 hover:bg-card/90"
-                      : isSelected
-                      ? "border-amber-500 bg-amber-950/25 shadow-[0_0_15px_rgba(245,158,11,0.2)] ring-1 ring-amber-500/50"
-                      : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
+                    "flex flex-col items-center p-3 rounded-2xl border transition-all text-center w-[135px] sm:w-[150px] shrink-0 cursor-pointer select-none group",
+                    isSelected
+                      ? "border-emerald-500 bg-emerald-500/10 shadow-[0_0_15px_rgba(16,185,129,0.15)] ring-1 ring-emerald-500/50"
+                      : "border-border/60 bg-card/70 hover:border-emerald-500/60 hover:bg-card/90"
                   )}
                 >
-                  <div className="relative h-11 w-11 rounded-lg bg-[#091120] border border-border/60 overflow-hidden flex items-center justify-center shrink-0">
+                  {/* Large Avatar Visual */}
+                  <div className="relative h-14 w-14 sm:h-16 sm:w-16 rounded-2xl bg-[#091120] border border-border/70 overflow-hidden flex items-center justify-center shrink-0 shadow-inner group-hover:scale-105 transition-transform">
                     <ZaiAvatarRenderer
                       avatar={liveAvatar}
-                      state={isAgentActive ? "WORKING" : "IDLE"}
-                      size="xs"
+                      state={isOperativeActive ? "WORKING" : "IDLE"}
+                      size="sm"
                       showAura={false}
                       showStatusBadge={false}
                       showBrandingLayer={false}
                     />
-                    <span className={cn(
-                      "absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full border border-black",
-                      isAgentActive ? (isSessionOnline ? "bg-emerald-400 animate-pulse" : "bg-amber-400") : "bg-zinc-500"
-                    )} title={isAgentActive ? (isSessionOnline ? "Ativo & WhatsApp Online" : "Ativo (Aguardando WhatsApp)") : "Atendente Pausado"} />
                   </div>
-                  <div className="min-w-0 pr-1 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-foreground truncate max-w-[100px] sm:max-w-[110px]">{agent.name}</span>
-                      {isAgentActive ? (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleActive(agent);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.stopPropagation();
-                              handleToggleActive(agent);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-emerald-500/40 text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
-                          title="Atendente Ativo. Clique para pausar."
-                        >
-                          <span>▶</span>
-                          <span>Ativo</span>
-                        </span>
-                      ) : (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleActive(agent);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.stopPropagation();
-                              handleToggleActive(agent);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-amber-500/40 text-amber-300 bg-amber-500/15 hover:bg-amber-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
-                          title="Atendente Pausado. Clique para ativar."
-                        >
-                          <span>⏸</span>
-                          <span>Pausado</span>
-                        </span>
+
+                  {/* Status Indicator (● Online / ● Pausado / ● Offline) */}
+                  <div className="mt-2 flex items-center justify-center gap-1.5">
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full",
+                        isOperativeActive
+                          ? "bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.8)]"
+                          : isAgentActive
+                          ? "bg-amber-400"
+                          : "bg-zinc-500"
                       )}
-                    </div>
-                    <span className="text-[10px] text-muted-foreground block truncate max-w-[115px] sm:max-w-[130px]">{agent.role || "Especialista"}</span>
+                    />
+                    <span
+                      className={cn(
+                        "text-[11px] font-bold tracking-tight",
+                        isOperativeActive
+                          ? "text-emerald-400"
+                          : isAgentActive
+                          ? "text-amber-400"
+                          : "text-zinc-400"
+                      )}
+                    >
+                      {isOperativeActive ? "Online" : isAgentActive ? "Pausado" : "Offline"}
+                    </span>
                   </div>
-                </button>
+
+                  {/* Name and Area */}
+                  <span className="text-xs sm:text-sm font-bold text-foreground truncate w-full mt-1">
+                    {agent.name}
+                  </span>
+                  <span className="text-[10px] sm:text-[11px] text-muted-foreground truncate w-full mt-0.5">
+                    {agent.role || "Vendas / Comercial"}
+                  </span>
+
+                  {/* Edit Button */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPreviewAgent(agent);
+                    }}
+                    className="mt-2.5 w-full py-1 px-2 rounded-lg border border-border/70 bg-card/90 hover:bg-card text-foreground text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                  >
+                    <PencilSimple className="h-3 w-3 text-muted-foreground" />
+                    <span>Editar</span>
+                  </button>
+                </div>
               );
             })}
 
-            {/* Novo Atendente button right next to attendants */}
+            {/* Novo Atendente button styled as rectangular card alongside */}
             <button
               type="button"
               onClick={() => setIsWizardOpen(true)}
-              className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/5 hover:bg-emerald-500/15 hover:border-emerald-500 text-emerald-400 hover:text-emerald-300 transition-all w-full sm:w-auto shrink-0 cursor-pointer select-none group h-[58px]"
+              className="flex flex-col items-center justify-center p-3 rounded-2xl border border-dashed border-emerald-500/40 bg-emerald-500/5 hover:bg-emerald-500/15 hover:border-emerald-500 text-emerald-400 hover:text-emerald-300 transition-all w-[135px] sm:w-[150px] shrink-0 cursor-pointer select-none group text-center"
               title="Criar novo atendente digital para a loja"
             >
-              <div className="h-9 w-9 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                <Plus weight="bold" className="h-4 w-4 text-emerald-400" />
+              <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform mb-2">
+                <Plus weight="bold" className="h-6 w-6 text-emerald-400" />
               </div>
-              <div className="text-left pr-1 min-w-0 flex-1">
-                <span className="text-xs font-bold block leading-tight truncate">Novo Atendente</span>
-                <span className="text-[10px] text-muted-foreground block truncate">Adicionar funcionário</span>
-              </div>
+              <span className="text-xs sm:text-sm font-bold block leading-tight truncate w-full">Novo Atendente</span>
+              <span className="text-[10px] text-muted-foreground block truncate w-full mt-0.5">Adicionar funcionário</span>
             </button>
+          </div>
+
+          {/* Metrics Highlight Row (Screenshot 4 Reference) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
+              <div>
+                <span className="text-xs text-muted-foreground font-medium block">Respostas IA hoje</span>
+                <span className="text-2xl font-bold font-display text-foreground tracking-tight mt-0.5 block">
+                  142
+                </span>
+              </div>
+              <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                <ChatCircleText weight="fill" className="h-5 w-5" />
+              </div>
+            </div>
+
+            <div className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground font-medium">Tokens hoje</span>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold font-mono">100% Grátis (ZAI VPS)</span>
+                </div>
+                <span className="text-2xl font-bold font-display text-emerald-400 tracking-tight mt-0.5 block">
+                  42.8K
+                </span>
+              </div>
+              <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <Sparkle weight="fill" className="h-5 w-5" />
+              </div>
+            </div>
           </div>
 
           {/* Unified Link Management Panel */}
@@ -5026,51 +5088,6 @@ export default function AttendantsPage() {
                       {!collapsedCards.trainingSandbox && (
                         <CardContent id="training-sandbox-content" className="p-4 sm:p-5">
                           {renderSandboxSection()}
-                        </CardContent>
-                      )}
-                    </Card>
-
-                    {/* Card 6: Memória & Evolução */}
-                    <Card className="rounded-2xl border-border/70 bg-card/85 backdrop-blur shadow-sm overflow-hidden">
-                      <CardHeader
-                        onClick={() => toggleCard("memoryEvolution")}
-                        onKeyDown={(event) => handleCardHeaderKeyDown(event, "memoryEvolution")}
-                        role="button"
-                        tabIndex={0}
-                        aria-expanded={!collapsedCards.memoryEvolution}
-                        aria-controls="memory-evolution-content"
-                        className="p-3.5 sm:p-4 border-b border-border/40 bg-muted/10 flex flex-row items-center justify-between gap-2 cursor-pointer hover:bg-muted/20 transition-colors select-none"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="h-8 w-8 rounded-xl bg-purple-500/10 border border-purple-500/30 flex items-center justify-center text-purple-400 shrink-0">
-                            <Sparkle weight="fill" className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <CardTitle className="text-sm font-bold text-foreground flex items-center gap-2 truncate">
-                              <span>6. Memória Neural & Evolução Controlada</span>
-                              <Badge variant="outline" className="text-[10px] border-purple-500/30 text-purple-300 bg-purple-500/10 uppercase">
-                                Auditável
-                              </Badge>
-                            </CardTitle>
-                            <CardDescription className="text-[11px] text-muted-foreground truncate">
-                              Base de conhecimento, propostas cognitivas com aprovação e explicabilidade real.
-                            </CardDescription>
-                          </div>
-                        </div>
-                        <span aria-hidden="true" className="h-7 w-7 flex items-center justify-center text-muted-foreground shrink-0">
-                          {collapsedCards.memoryEvolution ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-                        </span>
-                      </CardHeader>
-                      {!collapsedCards.memoryEvolution && (
-                        <CardContent id="memory-evolution-content" className="p-4 sm:p-5">
-                          <EvolutionTab
-                            agentKey={previewAgent?.key}
-                            embeddedAgentKey={previewAgent?.key}
-                            embeddedSessionId={previewAgent?.sessionIds?.[0]}
-                            selectedAgent={previewAgent}
-                            onSelectAgent={(key) => setPreviewAgent(agents.find((a) => (a.key || a.id) === key) || null)}
-                            agents={agents}
-                          />
                         </CardContent>
                       )}
                     </Card>

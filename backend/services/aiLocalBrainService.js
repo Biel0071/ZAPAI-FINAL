@@ -352,24 +352,45 @@ async function synthesizeIntelligentPersonaResponse({
     } catch (_) {}
   }
 
-  // 5. Detecção de Busca de Produtos e Catálogo (ProductBrain)
-  try {
-    const searchResults = await productBrain.searchProducts(message, companyId);
-    if (searchResults && searchResults.length > 0) {
-      const topProduct = searchResults[0];
-      const prodMsg = productBrain.formatWhatsAppProductMessage(topProduct, { agentName });
-      
-      // Recomendar complementares se houver
-      const complementaries = productBrain.getComplementaryProducts(topProduct);
-      let compText = '';
-      if (complementaries.length > 0) {
-        compText = `\n\n💡 Dica da ${agentName}: Também temos ${complementaries.slice(0, 2).map(c => c.name).join(' e ')} para acompanhar sua instalação!`;
+  // 5. Detecção de Catálogo Geral ou "O que você vende / Quais itens você vende"
+  const isCatalogQuery = /\b(quais\s+itens|quais\s+produtos|o\s+que\s+voc[eê]s?\s+vendem?|o\s+que\s+tem|o\s+que\s+vende|qual\s+o\s+cat[aá]logo|itens\s+vende|trabalha\s+com|quais\s+s[aã]o\s+os\s+produtos|mostra\s+o\s+cat[aá]logo|ver\s+cat[aá]logo|lista\s+de\s+produtos)\b/i.test(norm)
+    || norm.includes('quais itens')
+    || norm.includes('quais produtos')
+    || norm.includes('o que voce vende')
+    || norm.includes('o que você vende')
+    || norm.includes('qual o catalogo')
+    || norm.includes('qual é o catálogo');
+
+  if (isCatalogQuery) {
+    try {
+      const catalogItems = await productBrain.getStoreCatalog({ companyId, limit: 6 });
+      if (catalogItems && catalogItems.length > 0) {
+        let msg = `Temos uma linha completa e especializada aqui na *${storeName}*! Veja alguns dos nossos principais produtos e destaques do catálogo:\n\n`;
+        catalogItems.forEach(item => {
+          const priceStr = item.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+          const pixStr = item.pixPrice ? item.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : null;
+          msg += `• *${item.name}* — ${priceStr}${pixStr ? ` _(${pixStr} no PIX)_` : ''}\n`;
+        });
+        msg += `\nQual desses itens você gostaria de incluir no seu orçamento ou deseja consultar outro produto?`;
+        return msg;
       }
-      return prodMsg + compText;
+    } catch (_) {}
+  }
+
+  // 6. Detecção de Busca de Produtos Específicos (ProductBrain)
+  try {
+    const searchRes = await productBrain.searchProducts({ companyId, queryText: message, limit: 3 });
+    const searchProducts = searchRes?.products || [];
+    if (searchProducts.length > 0) {
+      const topProduct = searchProducts[0];
+      const prodCard = await productBrain.formatWhatsAppProductMessage({ companyId, productId: topProduct.id });
+      if (prodCard && prodCard.text) {
+        return prodCard.text;
+      }
     }
   } catch (_) {}
 
-  // 6. Políticas e Localização
+  // 7. Políticas e Localização
   const isLocationQuery = /\b(onde|endereco|endereço|localizacao|localização|fica|loja fisica|horario|horário|aberto|funcionamento)\b/i.test(norm);
   if (isLocationQuery) {
     const hours = store?.business_hours || 'Segunda a Sexta das 07:30 às 18:00 e Sábados das 08:00 às 13:00';
