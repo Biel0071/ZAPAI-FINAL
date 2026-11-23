@@ -522,7 +522,21 @@ export default function AttendantsPage() {
   const [reassignModalOpen, setReassignModalOpen] = useState(false);
   const [reassignAgent, setReassignAgent] = useState<any | null>(null);
   const [selectedSessionForReassign, setSelectedSessionForReassign] = useState<string>("");
+  const [reassignActive, setReassignActive] = useState<boolean>(true);
+  const [reassignStoreId, setReassignStoreId] = useState<string>("");
   const [isReassigning, setIsReassigning] = useState(false);
+
+  // Store Assign & Transfer Modal
+  const [storeAssignModalOpen, setStoreAssignModalOpen] = useState(false);
+  const [storeAssignAgent, setStoreAssignAgent] = useState<any | null>(null);
+  const [selectedStoreForAssign, setSelectedStoreForAssign] = useState<string>("");
+  const [activateInNewStore, setActivateInNewStore] = useState(true);
+  const [isStoreAssigning, setIsStoreAssigning] = useState(false);
+
+  // Delete Confirmation Modal
+  const [deleteConfirmModalOpen, setDeleteConfirmModalOpen] = useState(false);
+  const [deleteConfirmAgent, setDeleteConfirmAgent] = useState<any | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Test sandbox & interactive console (Chat / Evolution / Real Sync)
   const [sandboxInput, setSandboxInput] = useState("");
@@ -674,19 +688,15 @@ export default function AttendantsPage() {
 
   const getAssignedStore = (agent: any) => {
     if (!agent) return null;
-    if (selectedStoreFilter && selectedStoreFilter !== "all") {
-      const selected = stores.find((s) => s.id === selectedStoreFilter);
-      if (selected) return selected;
+    if (agent.storeId) {
+      const found = stores.find((store) => store.id === agent.storeId);
+      if (found) return found;
     }
     if (agent.sessionIds?.length) {
       for (const sessId of agent.sessionIds) {
         const found = stores.find((store) => store.numbers?.some((number: any) => number.sessionId === sessId));
         if (found) return found;
       }
-    }
-    if (agent.storeId) {
-      const found = stores.find((store) => store.id === agent.storeId);
-      if (found) return found;
     }
     const session = getAssignedSession(agent);
     if (session) {
@@ -1534,8 +1544,13 @@ export default function AttendantsPage() {
 
   // Filter attendants by store
   const belongsToStore = useCallback((agent: any, storeId: string) => {
-    if (!agent.sessionIds?.length) return agent.storeId === storeId;
-    return stores.find(store => store.id === storeId)?.numbers?.some((number: any) => agent.sessionIds.includes(number.sessionId)) === true;
+    if (!storeId || storeId === "all") return true;
+    if (agent.storeId && agent.storeId === storeId) return true;
+    const store = stores.find(s => s.id === storeId);
+    if (store?.numbers?.length && agent.sessionIds?.length) {
+      return store.numbers.some((number: any) => agent.sessionIds.includes(number.sessionId || number.id));
+    }
+    return false;
   }, [stores]);
   const filteredAttendants = useMemo(() => {
     let list = agents;
@@ -1614,27 +1629,68 @@ export default function AttendantsPage() {
     }
   };
 
-  const handleDelete = async (agent: any) => {
-    if (agents.length <= 1) {
-      notify.error("A empresa deve possuir pelo menos 1 atendente digital.");
-      return;
-    }
-    if (!window.confirm(`Tem certeza que deseja remover o atendente ${agent.name}?`)) return;
+  const handleOpenDeleteConfirm = (agent: any) => {
+    setDeleteConfirmAgent(agent);
+    setDeleteConfirmModalOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirmAgent) return;
+    setIsDeleting(true);
     try {
-      await apiService.deleteAIAgent(agent.key);
-      notify.success(`Atendente ${agent.name} removido(a).`);
-      if (previewAgent?.key === agent.key) {
+      await apiService.deleteAIAgent(deleteConfirmAgent.key);
+      notify.success(`Atendente ${deleteConfirmAgent.name} removido(a) com sucesso.`);
+      if (previewAgent?.key === deleteConfirmAgent.key) {
         setPreviewAgent(null);
       }
+      setDeleteConfirmModalOpen(false);
       await fetchData();
     } catch (err: any) {
       notify.error(err?.message || "Erro ao excluir atendente.");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDelete = async (agent: any) => {
+    handleOpenDeleteConfirm(agent);
+  };
+
+  const handleOpenStoreAssign = (agent: any) => {
+    setStoreAssignAgent(agent);
+    setSelectedStoreForAssign(agent.storeId || "");
+    setActivateInNewStore(true);
+    setStoreAssignModalOpen(true);
+  };
+
+  const handleSaveStoreChange = async () => {
+    if (!storeAssignAgent) return;
+    setIsStoreAssigning(true);
+    try {
+      const nextStoreId = selectedStoreForAssign ? selectedStoreForAssign : null;
+      const result = await apiService.updateAIAgent(storeAssignAgent.key, {
+        storeId: nextStoreId,
+        active: activateInNewStore,
+        status: activateInNewStore ? "active" : "paused"
+      });
+      if (result.success === false) throw new Error("Não foi possível transferir o atendente.");
+      
+      const targetStoreName = stores.find((s) => s.id === nextStoreId)?.name || "Sem loja (Desvinculado)";
+      notify.success(`${storeAssignAgent.name} vinculado(a) à loja "${targetStoreName}"${activateInNewStore ? " e ativado(a)" : ""}!`);
+      setStoreAssignModalOpen(false);
+      await fetchData();
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao trocar loja do atendente.");
+    } finally {
+      setIsStoreAssigning(false);
     }
   };
 
   const handleOpenReassign = (agent: any) => {
     setReassignAgent(agent);
     setSelectedSessionForReassign(agent.sessionIds?.[0] || "");
+    setReassignActive(agent.active !== false);
+    setReassignStoreId(agent.storeId || "");
     setReassignModalOpen(true);
   };
 
@@ -1642,24 +1698,38 @@ export default function AttendantsPage() {
     if (!reassignAgent) return;
     setIsReassigning(true);
     try {
+      // 1. Vincular ou desvincular conexão WhatsApp
       if (selectedSessionForReassign) {
         const result = await apiService.assignAttendantToConnection(selectedSessionForReassign, reassignAgent.key);
-        if (result.success === false) throw new Error("Não foi possível salvar o vínculo.");
-        notify.success(`${reassignAgent.name} vinculado(a) à conexão com sucesso!`);
+        if (result.success === false) throw new Error("Não foi possível salvar o vínculo com o WhatsApp.");
       } else {
-        // Desvincular de todas
+        // Desvincular de todas as conexões
         if (reassignAgent.sessionIds?.length) {
           for (const sessionId of reassignAgent.sessionIds) {
-            const result = await apiService.assignAttendantToConnection(sessionId, null);
-            if (result.success === false) throw new Error("Não foi possível remover o vínculo.");
+            await apiService.assignAttendantToConnection(sessionId, null);
           }
-          notify.success(`Atendente desvinculado(a) do número.`);
         }
       }
+
+      // 2. Atualizar status (Ativo/Pausado) e Loja vinculada
+      const updatePayload: any = {
+        active: reassignActive,
+        status: reassignActive ? "active" : "paused",
+        storeId: reassignStoreId ? reassignStoreId : null,
+      };
+      await apiService.updateAIAgent(reassignAgent.key, updatePayload);
+      if (reassignActive !== (reassignAgent.active !== false)) {
+        await apiService.toggleAIAgent(reassignAgent.key, reassignActive);
+      }
+
+      const statusMsg = reassignActive ? "Ativado" : "Pausado";
+      const sessionMsg = selectedSessionForReassign ? `vinculado à conexão ${selectedSessionForReassign}` : "desvinculado (em espera)";
+      notify.success(`${reassignAgent.name}: ${statusMsg} e ${sessionMsg}!`);
+
       setReassignModalOpen(false);
       await fetchData();
     } catch (err: any) {
-      notify.error(err?.message || "Erro ao vincular número.");
+      notify.error(err?.message || "Erro ao salvar alterações do atendente.");
     } finally {
       setIsReassigning(false);
     }
@@ -3954,16 +4024,7 @@ export default function AttendantsPage() {
                     ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
                     : "border-red-500/30 text-red-400 bg-red-500/10"
                 )}>
-                  {agents.filter((a) => {
-                    const sess = (Array.isArray(sessions) && sessions.length > 0)
-                      ? (a.sessionIds?.length
-                          ? sessions.find((s) => s && a.sessionIds.includes(s.sessionId || s.id))
-                          : activeSessionId && activeSessionId !== "all"
-                            ? sessions.find((s) => s && (s.sessionId === activeSessionId || s.id === activeSessionId))
-                            : sessions.find((s) => s && (s.connected || s.status === "connected")))
-                      : null;
-                    return a.active !== false && Boolean(sess && (sess.connected || sess.status === "connected"));
-                  }).length} Ativo(s)
+                  {agents.filter((a) => a.active !== false && a.status !== "paused").length} Ativo(s)
                 </Badge>
               </h2>
             </div>
@@ -4017,7 +4078,8 @@ export default function AttendantsPage() {
                       : sessions.find((s) => s && (s.connected || s.status === "connected")))
                 : null;
               const isSessionOnline = Boolean(agentSession && (agentSession.connected || agentSession.status === "connected"));
-              const isOperativeActive = agent.active !== false && isSessionOnline;
+              const isAgentActive = agent.active !== false && agent.status !== "paused";
+              const isOperativeActive = isAgentActive && isSessionOnline;
 
               return (
                 <button
@@ -4028,19 +4090,19 @@ export default function AttendantsPage() {
                   onClick={() => setPreviewAgent(agent)}
                   className={cn(
                     "flex items-center gap-2.5 sm:gap-3 p-2 sm:p-2.5 rounded-xl border transition-all text-left w-full sm:w-auto shrink-0 cursor-pointer select-none h-[58px]",
-                    isOperativeActive
+                    isAgentActive
                       ? isSelected
                         ? "border-emerald-500 bg-emerald-500/15 shadow-[0_0_15px_rgba(16,185,129,0.15)] ring-1 ring-emerald-500/50"
                         : "border-emerald-500/50 bg-card hover:border-emerald-500 hover:bg-card/90"
                       : isSelected
-                      ? "border-red-500 bg-red-950/25 shadow-[0_0_15px_rgba(239,68,68,0.2)] ring-1 ring-red-500/50"
-                      : "border-red-500/40 bg-card hover:border-red-500/70 hover:bg-card/90"
+                      ? "border-amber-500 bg-amber-950/25 shadow-[0_0_15px_rgba(245,158,11,0.2)] ring-1 ring-amber-500/50"
+                      : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
                   )}
                 >
                   <div className="relative h-11 w-11 rounded-lg bg-[#091120] border border-border/60 overflow-hidden flex items-center justify-center shrink-0">
                     <ZaiAvatarRenderer
                       avatar={liveAvatar}
-                      state={isOperativeActive ? "WORKING" : "IDLE"}
+                      state={isAgentActive ? "WORKING" : "IDLE"}
                       size="xs"
                       showAura={false}
                       showStatusBadge={false}
@@ -4048,13 +4110,13 @@ export default function AttendantsPage() {
                     />
                     <span className={cn(
                       "absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full border border-black",
-                      isOperativeActive ? "bg-emerald-400 animate-pulse" : !isSessionOnline ? "bg-red-500" : "bg-amber-400"
-                    )} />
+                      isAgentActive ? (isSessionOnline ? "bg-emerald-400 animate-pulse" : "bg-amber-400") : "bg-zinc-500"
+                    )} title={isAgentActive ? (isSessionOnline ? "Ativo & WhatsApp Online" : "Ativo (Aguardando WhatsApp)") : "Atendente Pausado"} />
                   </div>
                   <div className="min-w-0 pr-1 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-bold text-foreground truncate max-w-[100px] sm:max-w-[110px]">{agent.name}</span>
-                      {isOperativeActive ? (
+                      {isAgentActive ? (
                         <span
                           role="button"
                           tabIndex={0}
@@ -4069,30 +4131,10 @@ export default function AttendantsPage() {
                             }
                           }}
                           className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-emerald-500/40 text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
-                          title="Atendente ativo no WhatsApp. Clique para pausar."
+                          title="Atendente Ativo. Clique para pausar."
                         >
-                          <span>⏸</span>
+                          <span>▶</span>
                           <span>Ativo</span>
-                        </span>
-                      ) : !isSessionOnline ? (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate("/connections");
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.stopPropagation();
-                              navigate("/connections");
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-red-500/40 text-red-300 bg-red-500/15 hover:bg-red-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
-                          title="WhatsApp desconectado. Clique para conectar."
-                        >
-                          <span>⏸</span>
-                          <span>Zap Off</span>
                         </span>
                       ) : (
                         <span
@@ -4108,10 +4150,10 @@ export default function AttendantsPage() {
                               handleToggleActive(agent);
                             }
                           }}
-                          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-red-500/40 text-red-300 bg-red-500/15 hover:bg-red-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
-                          title="Atendente pausado. Clique para ativar."
+                          className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded border border-amber-500/40 text-amber-300 bg-amber-500/15 hover:bg-amber-500/30 transition-all cursor-pointer font-bold shrink-0 shadow-xs"
+                          title="Atendente Pausado. Clique para ativar."
                         >
-                          <span>▶</span>
+                          <span>⏸</span>
                           <span>Pausado</span>
                         </span>
                       )}
@@ -4303,19 +4345,25 @@ export default function AttendantsPage() {
 
                                 {/* Integrated Store & WhatsApp Chips */}
                                 <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                                  {/* Store Chip */}
-                                  <div
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-semibold border"
+                                  {/* Store Chip (Clickable to change store) */}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenStoreAssign(agent);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-semibold border hover:opacity-80 transition-all cursor-pointer select-none"
                                     style={{
                                       borderColor: `${storePrimaryColor}55`,
                                       backgroundColor: `${storePrimaryColor}15`,
                                       color: storePrimaryColor,
                                     }}
-                                    title={`Loja vinculada: ${assignedStore?.name || "Sem loja vinculada"}`}
+                                    title="Clique para transferir ou vincular este atendente a uma loja"
                                   >
                                     <Storefront weight="fill" className="h-3.5 w-3.5 shrink-0" />
                                     <span className="truncate max-w-[180px] font-semibold">{assignedStore?.name || "Sem loja vinculada"}</span>
-                                  </div>
+                                    <ArrowsClockwise className="h-2.5 w-2.5 opacity-60 ml-0.5" />
+                                  </button>
 
                                   {/* WhatsApp Chips (Support multiple numbers) */}
                                   {allAssignedSessions.length > 0 ? (
@@ -4435,6 +4483,20 @@ export default function AttendantsPage() {
                                 size="sm"
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  handleOpenStoreAssign(agent);
+                                }}
+                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-border/60 hover:border-emerald-500/40 text-foreground"
+                                title="Transferir ou vincular a uma loja"
+                              >
+                                <Storefront weight="bold" className="h-3 w-3 text-emerald-400" />
+                                <span>Trocar Loja</span>
+                              </Button>
+
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
                                   setCustomizerAgent(agent);
                                 }}
                                 className="h-7 text-[11px] px-2 rounded-lg gap-1 border-border/60 text-muted-foreground hover:text-foreground"
@@ -4454,15 +4516,15 @@ export default function AttendantsPage() {
                                   handleToggleActive(agent);
                                 }}
                                 className={cn(
-                                  "h-7 text-[11px] px-2 rounded-lg gap-1 font-medium",
+                                  "h-7 text-[11px] px-2.5 rounded-lg gap-1 font-bold transition-all shadow-xs",
                                   isActive
-                                    ? "border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
-                                    : "border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
+                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-amber-500/20 hover:border-amber-500/40 hover:text-amber-300"
+                                    : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-emerald-500/20 hover:border-emerald-500/40 hover:text-emerald-300"
                                 )}
-                                title={isActive ? "Pausar atendente" : "Ativar atendente"}
+                                title={isActive ? "Clique para pausar o atendente" : "Clique para ativar o atendente"}
                                 disabled={pendingAgent !== null}
                               >
-                                {isActive ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                                {isActive ? <Pause className="h-3 w-3 text-emerald-400" /> : <Play className="h-3 w-3 text-amber-400" />}
                                 <span>{isActive ? "Pausar" : "Ativar"}</span>
                               </Button>
 
@@ -4479,20 +4541,18 @@ export default function AttendantsPage() {
                                 <Copy className="h-3 w-3" />
                               </Button>
 
-                              {agents.length > 1 && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDelete(agent);
-                                  }}
-                                  className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                                  title="Excluir atendente"
-                                >
-                                  <Trash className="h-3.5 w-3.5" />
-                                </Button>
-                              )}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDelete(agent);
+                                }}
+                                className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                title="Excluir atendente"
+                              >
+                                <Trash className="h-3.5 w-3.5" />
+                              </Button>
                             </div>
                           </div>
                         </CardContent>
@@ -5152,16 +5212,87 @@ export default function AttendantsPage() {
               </div>
               <div className="min-w-0">
                 <DialogTitle className="font-display text-base truncate">
-                  Vincular WhatsApp a {reassignAgent?.name}
+                  Vincular & Status — {reassignAgent?.name}
                 </DialogTitle>
                 <DialogDescription className="text-xs">
-                  1 Número = 1 Atendente Principal.
+                  Ative, desative e vincule o atendente à Loja e ao WhatsApp.
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
+          <div className="space-y-3 py-2">
+            {/* Status do Atendente: Ativar ou Pausar */}
+            <div className="space-y-1.5 p-3 rounded-xl border border-border/70 bg-background/50">
+              <Label className="text-xs font-semibold text-foreground flex items-center justify-between">
+                <span>Status de Atendimento</span>
+                <span className={cn("text-[10px] font-bold uppercase", reassignActive ? "text-emerald-400" : "text-amber-400")}>
+                  {reassignActive ? "Habilitado (Ativo)" : "Desabilitado (Pausado)"}
+                </span>
+              </Label>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReassignActive(true)}
+                  className={cn(
+                    "flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer",
+                    reassignActive
+                      ? "bg-emerald-500/20 border-emerald-500/60 text-emerald-300 ring-1 ring-emerald-500/40 shadow-xs"
+                      : "bg-background/40 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
+                  )}
+                >
+                  <Play className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>ATIVADO</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setReassignActive(false)}
+                  className={cn(
+                    "flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer",
+                    !reassignActive
+                      ? "bg-amber-500/20 border-amber-500/60 text-amber-300 ring-1 ring-amber-500/40 shadow-xs"
+                      : "bg-background/40 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
+                  )}
+                >
+                  <Pause className="h-3.5 w-3.5 text-amber-400" />
+                  <span>PAUSADO</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-muted-foreground pt-0.5">
+                {reassignActive
+                  ? "✓ O atendente responderá automaticamente aos clientes deste WhatsApp."
+                  : "⚠ Atendente pausado. Mensagens recebidas não serão respondidas pela IA."}
+              </p>
+            </div>
+
+            {/* Vínculo de Loja */}
+            {stores.length > 0 && (
+              <div className="space-y-1.5 p-3 rounded-xl border border-border/70 bg-background/50">
+                <Label className="text-xs font-semibold text-foreground flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <Storefront className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Loja de Atendimento</span>
+                  </span>
+                  <span className="text-[10px] text-muted-foreground font-mono">
+                    {stores.find((s) => s.id === reassignStoreId)?.name || "Sem loja"}
+                  </span>
+                </Label>
+                <select
+                  value={reassignStoreId}
+                  onChange={(e) => setReassignStoreId(e.target.value)}
+                  className="w-full h-8 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="">Sem Loja Específica (Standby / Isolado)</option>
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} ({st.segment || "Geral"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label className="text-xs font-semibold">Selecione o Número / Conexão</Label>
               <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -5220,9 +5351,159 @@ export default function AttendantsPage() {
             <Button
               onClick={handleSaveReassign}
               disabled={isReassigning}
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+            >
+              {isReassigning ? "Salvando..." : "Salvar e Aplicar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ================= MODAL: VINCULAR OU TROCAR DE LOJA ================= */}
+      <Dialog open={storeAssignModalOpen} onOpenChange={setStoreAssignModalOpen}>
+        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <div className="flex items-center gap-3 mb-1">
+              <div className="h-11 w-11 rounded-xl bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                <Storefront weight="fill" className="h-6 w-6 text-emerald-400" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="font-display text-base truncate">
+                  Trocar / Vincular Loja — {storeAssignAgent?.name}
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  Transfira o atendente entre lojas ou deixe-o em standby.
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">Selecione a Loja de Operação</Label>
+              <div className="space-y-2 max-h-56 overflow-y-auto">
+                <button
+                  type="button"
+                  onClick={() => setSelectedStoreForAssign("")}
+                  className={cn(
+                    "w-full text-left p-3 rounded-xl border text-xs transition-all",
+                    selectedStoreForAssign === ""
+                      ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
+                      : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
+                  )}
+                >
+                  <p className="font-semibold text-foreground">Sem Loja (Desvinculado / Standby)</p>
+                  <p className="text-[11px] text-muted-foreground">O atendente fica pausado e não opera em nenhuma loja específica.</p>
+                </button>
+
+                {stores.map((st) => {
+                  const isSelected = selectedStoreForAssign === st.id;
+                  const storeColor = st.settings?.primaryColor || st.branding?.primaryColor || "#10b981";
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setSelectedStoreForAssign(st.id)}
+                      className={cn(
+                        "w-full text-left p-3 rounded-xl border text-xs transition-all flex items-center justify-between gap-3",
+                        isSelected
+                          ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
+                          : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Storefront weight="fill" className="h-3.5 w-3.5" style={{ color: storeColor }} />
+                          <p className="font-semibold text-foreground truncate">{st.name}</p>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">{st.segment || "Comércio Geral"}</p>
+                      </div>
+
+                      <Badge
+                        variant="outline"
+                        className="text-[9px] uppercase font-bold shrink-0"
+                        style={{ borderColor: `${storeColor}60`, color: storeColor }}
+                      >
+                        {isSelected ? "Selecionada" : "Disponível"}
+                      </Badge>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Ativação na nova loja */}
+            <div className="p-3 rounded-xl border border-border/60 bg-background/50 flex items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <span className="text-xs font-semibold text-foreground block">Ativar atendente nesta loja</span>
+                <span className="text-[11px] text-muted-foreground block">
+                  Desativa da loja anterior e ativa na nova loja automaticamente.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                id="activate-new-store"
+                checked={activateInNewStore}
+                onChange={(e) => setActivateInNewStore(e.target.checked)}
+                className="h-4 w-4 rounded border-border text-emerald-500 focus:ring-emerald-400 cursor-pointer"
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setStoreAssignModalOpen(false)} className="rounded-xl">
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleSaveStoreChange}
+              disabled={isStoreAssigning}
               className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white"
             >
-              {isReassigning ? "Salvando..." : "Salvar Vínculo"}
+              {isStoreAssigning ? "Salvando..." : "Salvar Vínculo de Loja"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ================= MODAL: CONFIRMAÇÃO DE EXCLUSÃO DE ATENDENTE ================= */}
+      <Dialog open={deleteConfirmModalOpen} onOpenChange={setDeleteConfirmModalOpen}>
+        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <div className="flex items-center gap-3 mb-1">
+              <div className="h-11 w-11 rounded-xl bg-destructive/20 border border-destructive/40 flex items-center justify-center shrink-0">
+                <Trash2 className="h-5 w-5 text-destructive" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="font-display text-base text-destructive truncate">
+                  Excluir Atendente Digital
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  Esta ação é irreversível e removerá as configurações do atendente.
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="py-3 space-y-2">
+            <p className="text-xs text-foreground/90 leading-relaxed">
+              Tem certeza que deseja remover o atendente <strong>{deleteConfirmAgent?.name}</strong>?
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Os vínculos com WhatsApp e personalizações associadas serão desfeitas.
+            </p>
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setDeleteConfirmModalOpen(false)} className="rounded-xl">
+              Cancelar
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleConfirmDelete}
+              disabled={isDeleting}
+              className="rounded-xl bg-destructive hover:bg-destructive/90 text-white"
+            >
+              {isDeleting ? "Excluindo..." : "Sim, Excluir Atendente"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -43,7 +43,7 @@ function getVaultMasterKey() {
 function getLegacyKey(useFallback = false) {
   const secret = useFallback
     ? (process.env.JWT_SECRET || 'ZAPFLOW_SECURE_SALT_KEY_2026')
-    : (process.env.ENCRYPTION_KEY || '');
+    : (process.env.ENCRYPTION_KEY || 'zapai_crm_encryption_secure_key_32bytes_2026');
   return crypto.createHash('sha256').update(secret).digest();
 }
 

@@ -291,9 +291,100 @@ async function autoLearn(agentKey, companyId, customerQuestion, aiResponse) {
   }
 }
 
+/**
+ * Sintetiza uma resposta inteligente e altamente personalizada utilizando o Cérebro Local,
+ * ProductBrain e QuoteEngine quando o provedor externo está indisponível ou para respostas instantâneas.
+ */
+async function synthesizeIntelligentPersonaResponse({
+  agent = {},
+  store = null,
+  message = '',
+  history = [],
+  companyId = 'default'
+} = {}) {
+  const agentName = String(agent?.name || 'Camila Santos').trim();
+  const agentRole = String(agent?.role || 'Consultora Comercial').trim();
+  const storeName = String(store?.name || agent?.company || 'Nossa Loja').trim();
+  const norm = normalizeText(message);
+
+  const productBrain = require('./productBrain');
+  const quoteEngine = require('./quoteEngine');
+
+  // 1. Detecção de Saudações e Cumprimentos
+  const isGreeting = /\b(oi|ola|olá|bom dia|boa tarde|boa noite|tudo bem|como vai|e ai|opa)\b/i.test(norm) && norm.length <= 40;
+  if (isGreeting) {
+    let timeGreeting = 'Olá';
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) timeGreeting = 'Bom dia';
+    else if (hour >= 12 && hour < 18) timeGreeting = 'Boa tarde';
+    else timeGreeting = 'Boa noite';
+
+    return `${timeGreeting}! Tudo bem? Sou a ${agentName}, ${agentRole} da ${storeName}. Como posso ajudar você hoje com seus materiais ou projeto?`;
+  }
+
+  // 2. Detecção de Dúvidas de Pagamento / PIX / Desconto
+  const isPaymentQuery = /\b(pix|desconto|cartao|cartão|parcel|parcela|parcelam|vezes|juros|pagamento|forma de pagamento)\b/i.test(norm);
+  if (isPaymentQuery && !norm.includes('orcamento') && !norm.includes('cotação')) {
+    return `Trabalhamos com excelentes condições de pagamento! No PIX ou à vista você garante 5% de desconto especial sobre o valor total. No cartão de crédito, parcelamos em até 12x. Se você já tiver a lista dos produtos, posso calcular seu orçamento com o desconto aplicado agora mesmo!`;
+  }
+
+  // 3. Detecção de Entrega / Frete / Prazos
+  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
+  if (isShippingQuery) {
+    return `Realizamos entregas com agilidade em toda a nossa região com veículos próprios e parceiros! Para pedidos acima de R$ 500,00 oferecemos condições de frete grátis ou subsidiado dependendo da localidade. Qual é o seu bairro ou CEP para eu verificar a rota e prazo certinho para você?`;
+  }
+
+  // 4. Detecção de Cotação com Quantidades (QuoteEngine)
+  const hasQuantity = /\b(\d+)\s*(sacos?|unidades?|pe[cç]as?|metros?|m2|m3|latas?|barras?|tubos?|caixas?)?\b/i.test(norm);
+  if (hasQuantity || norm.includes('orçamento') || norm.includes('orcamento') || norm.includes('quanto fica')) {
+    try {
+      const items = quoteEngine.parseNaturalLanguageItems(message);
+      if (items.length > 0) {
+        const quote = await quoteEngine.buildQuote(items, {
+          customerName: 'Cliente',
+          companyId,
+          storeId: store?.id || agent?.storeId
+        });
+        if (quote && quote.items && quote.items.length > 0) {
+          return quoteEngine.formatQuoteWhatsAppMessage(quote, agentName);
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 5. Detecção de Busca de Produtos e Catálogo (ProductBrain)
+  try {
+    const searchResults = await productBrain.searchProducts(message, companyId);
+    if (searchResults && searchResults.length > 0) {
+      const topProduct = searchResults[0];
+      const prodMsg = productBrain.formatWhatsAppProductMessage(topProduct, { agentName });
+      
+      // Recomendar complementares se houver
+      const complementaries = productBrain.getComplementaryProducts(topProduct);
+      let compText = '';
+      if (complementaries.length > 0) {
+        compText = `\n\n💡 Dica da ${agentName}: Também temos ${complementaries.slice(0, 2).map(c => c.name).join(' e ')} para acompanhar sua instalação!`;
+      }
+      return prodMsg + compText;
+    }
+  } catch (_) {}
+
+  // 6. Políticas e Localização
+  const isLocationQuery = /\b(onde|endereco|endereço|localizacao|localização|fica|loja fisica|horario|horário|aberto|funcionamento)\b/i.test(norm);
+  if (isLocationQuery) {
+    const hours = store?.business_hours || 'Segunda a Sexta das 07:30 às 18:00 e Sábados das 08:00 às 13:00';
+    const addr = store?.address || 'Nossa central de distribuição e loja oficial';
+    return `Estamos à sua disposição! Nosso horário de funcionamento é: ${hours}. Endereço: ${addr}. Além disso, você pode fazer todo o seu pedido e orçamento diretamente comigo aqui pelo WhatsApp com entrega no seu local!`;
+  }
+
+  // 7. Resposta Humanizada Consultiva Geral (Baseada na Identidade do Atendente)
+  return `Com certeza! Aqui na ${storeName}, nossa prioridade é oferecer o melhor atendimento e os melhores preços para você. Me conta um pouco mais sobre o que você precisa ou quais itens você está orçando, que eu verifico a disponibilidade e as melhores condições para você agora mesmo!`;
+}
+
 module.exports = {
   queryLocalBrain,
   matchQuickReplyFastPath,
+  synthesizeIntelligentPersonaResponse,
   autoLearn,
   stringSimilarity, // exportado p/ testes
 };

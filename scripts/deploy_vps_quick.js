@@ -48,7 +48,13 @@ try {
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/src/api/routes/stores.js root@209.50.241.22:/opt/zapai/backend/src/api/routes/stores.js', { stdio: 'inherit' });
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/src/data/repositories/attendantRepository.js root@209.50.241.22:/opt/zapai/backend/src/data/repositories/attendantRepository.js', { stdio: 'inherit' });
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/services/ai.service.js root@209.50.241.22:/opt/zapai/backend/services/ai.service.js', { stdio: 'inherit' });
+  execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/services/aiLocalBrainService.js root@209.50.241.22:/opt/zapai/backend/services/aiLocalBrainService.js', { stdio: 'inherit' });
+  execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/services/aiCredentialVault.js root@209.50.241.22:/opt/zapai/backend/services/aiCredentialVault.js', { stdio: 'inherit' });
+  execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/services/productBrain.js root@209.50.241.22:/opt/zapai/backend/services/productBrain.js', { stdio: 'inherit' });
+  execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/services/quoteEngine.js root@209.50.241.22:/opt/zapai/backend/services/quoteEngine.js', { stdio: 'inherit' });
+  execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 scratch/provision_real_store_attendants.js root@209.50.241.22:/opt/zapai/backend/provision_real_store_attendants.js', { stdio: 'inherit' });
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/src/api/controllers/aiController.js root@209.50.241.22:/opt/zapai/backend/src/api/controllers/aiController.js', { stdio: 'inherit' });
+  execSync('ssh -o StrictHostKeyChecking=no -o ConnectTimeout=30 root@209.50.241.22 "cd /opt/zapai/backend && node provision_real_store_attendants.js"', { stdio: 'inherit' });
   execSync('ssh -o StrictHostKeyChecking=no -o ConnectTimeout=30 root@209.50.241.22 "mkdir -p /opt/zapai/backend/src/ai/evolutionary"', { stdio: 'inherit' });
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/src/ai/evolutionary/humanAttendanceLearner.js root@209.50.241.22:/opt/zapai/backend/src/ai/evolutionary/humanAttendanceLearner.js', { stdio: 'inherit' });
   execSync('scp -o StrictHostKeyChecking=no -o ConnectTimeout=30 backend/migrations/053_create_attendants_multi_tenant_tables.js root@209.50.241.22:/opt/zapai/backend/migrations/053_create_attendants_multi_tenant_tables.js', { stdio: 'inherit' });
