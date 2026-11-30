@@ -10,6 +10,8 @@ vi.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark", setTheme: vi.f
 vi.mock("@/state/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/core/services/notifyService", () => ({ notify: { success: vi.fn(), error: vi.fn() } }));
 
+const mockInvalidateSize = vi.fn();
+
 vi.mock("react-leaflet", () => ({
   MapContainer: ({ children }: any) => <div data-testid="map-container">{children}</div>,
   TileLayer: () => <div data-testid="tile-layer" />,
@@ -19,6 +21,8 @@ vi.mock("react-leaflet", () => ({
   useMap: () => ({
     setView: vi.fn(),
     flyTo: vi.fn(),
+    invalidateSize: mockInvalidateSize,
+    getContainer: () => document.createElement("div"),
   }),
 }));
 
@@ -397,6 +401,50 @@ describe("Dashboard 2 Grand Hubs Unification", () => {
       expect(container.querySelector('[data-testid="map-container"]')).not.toBeNull();
       expect(container.textContent || "").toContain("Operação: Saudável");
       expect(container.textContent || "").toContain("Nenhum lead com geografia válida");
+    } finally {
+      hoisted.state.conversations = originalConversations;
+    }
+  });
+
+  it("keeps responsive desktop/mobile map viewport sizing and excludes unmapped @lid chats from Leads na Região", async () => {
+    const originalConversations = [...hoisted.state.conversations];
+    hoisted.state.conversations = [
+      {
+        id: "conv-ddd",
+        phone: "5531999990001",
+        contactName: "Lead BH Mapeado",
+        updatedAt: new Date().toISOString(),
+        lastMessageAt: new Date().toISOString(),
+      } as any,
+      {
+        id: "conv-lid",
+        phone: "54567727317053@lid",
+        contactName: "Contato Sem DDD LID",
+        updatedAt: new Date().toISOString(),
+        lastMessageAt: new Date().toISOString(),
+      } as any,
+    ];
+    mockInvalidateSize.mockClear();
+
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={["/dashboard?tab=map"]}>
+            <Dashboard />
+          </MemoryRouter>
+        );
+      });
+
+      const grid = container.querySelector('[data-testid="dashboard-map-grid"]');
+      const viewport = container.querySelector('[data-testid="dashboard-map-viewport"]');
+      expect(grid?.className).not.toContain("max-h-[580px]");
+      expect(grid?.className).toContain("xl:grid-cols-[minmax(0,1.7fr)_390px]");
+      expect(viewport?.className).toContain("inset-0");
+      expect(viewport?.parentElement?.className).toContain("min-h-[340px]");
+      expect(mockInvalidateSize).toHaveBeenCalled();
+
+      expect(container.textContent || "").toContain("Leads na Região (1)");
+      expect(container.textContent || "").not.toContain("Leads na Região (2)");
     } finally {
       hoisted.state.conversations = originalConversations;
     }

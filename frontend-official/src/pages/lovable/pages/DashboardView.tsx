@@ -137,9 +137,48 @@ const tooltipStyle = {
 // React Leaflet view changer helper com transição suave flyTo
 function ChangeView({ center, zoom }: { center: [number, number]; zoom: number }) {
   const map = useMap();
+  const lat = center[0];
+  const lng = center[1];
   useEffect(() => {
-    map.flyTo(center, zoom, { animate: true, duration: 1.2 });
-  }, [center, zoom, map]);
+    if (typeof (map as any)?.invalidateSize === "function") {
+      (map as any).invalidateSize({ animate: false });
+    }
+    map.flyTo([lat, lng], zoom, { animate: true, duration: 1.2 });
+  }, [lat, lng, zoom, map]);
+  return null;
+}
+
+// Mantém o Leaflet sincronizado ao alternar abas ou redimensionar desktop/mobile
+function MapResizeController({ activeTab }: { activeTab: string }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const syncSize = () => {
+      if (typeof (map as any)?.invalidateSize === "function") {
+        (map as any).invalidateSize({ animate: false });
+      }
+    };
+
+    syncSize();
+    const rafId = typeof requestAnimationFrame === "function" ? requestAnimationFrame(syncSize) : 0;
+    const timerId = window.setTimeout(syncSize, 220);
+
+    let observer: ResizeObserver | null = null;
+    const container = typeof (map as any)?.getContainer === "function" ? (map as any).getContainer() : null;
+    if (container && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => syncSize());
+      observer.observe(container);
+    }
+    window.addEventListener("resize", syncSize);
+
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      observer?.disconnect();
+      window.removeEventListener("resize", syncSize);
+    };
+  }, [map, activeTab]);
+
   return null;
 }
 
@@ -278,31 +317,50 @@ export function DashboardView({
     });
   }, [viewModel.map.leadPins, leadSearchQuery, selectedGeoFilter]);
 
-  // All conversations formatted for geographical intelligence
+  // Mapped conversations formatted for geographical intelligence (coords + valid DDDs, never Null Island [0,0])
   const allLeadsInPeriod = useMemo(() => {
-    if (viewModel.map.leadPins && viewModel.map.leadPins.length > 0) {
-      return viewModel.map.leadPins.map((pin) => {
-        const ddd = pin.ddd || getPhoneDdd(pin.phone || "");
-        const meta = ddd ? DDD_METADATA[ddd] : null;
-        return {
-          id: pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", ""),
-          pinId: pin.id,
-          name: pin.name,
-          phone: pin.phone,
-          address: pin.address,
-          ddd: ddd || "—",
-          state: pin.stateCode || meta?.stateCode || "—",
-          stateName: pin.stateName || meta?.stateName || "Brasil",
-          region: pin.region || meta?.region || "—",
-          funnelStage: pin.funnelStage,
-          lat: pin.lat,
-          lng: pin.lng,
-          hasExactCoords: pin.hasExactCoords ?? false,
-        };
+    const mapped: Array<{
+      id: string;
+      pinId: string;
+      name: string;
+      phone: string;
+      address: string;
+      ddd: string;
+      state: string;
+      stateName: string;
+      region: string;
+      funnelStage: string;
+      lat: number;
+      lng: number;
+      hasExactCoords: boolean;
+    }> = [];
+    const seenIds = new Set<string>();
+
+    for (const pin of viewModel.map.leadPins || []) {
+      const convId = pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", "");
+      seenIds.add(convId);
+      const ddd = pin.ddd || getPhoneDdd(pin.phone || "");
+      const meta = ddd ? DDD_METADATA[ddd] : null;
+      mapped.push({
+        id: convId,
+        pinId: pin.id,
+        name: pin.name,
+        phone: pin.phone,
+        address: pin.address,
+        ddd: ddd || "—",
+        state: pin.stateCode || meta?.stateCode || "—",
+        stateName: pin.stateName || meta?.stateName || "Brasil",
+        region: pin.region || meta?.region || "—",
+        funnelStage: pin.funnelStage,
+        lat: pin.lat,
+        lng: pin.lng,
+        hasExactCoords: pin.hasExactCoords ?? false,
       });
     }
 
-    return (viewModel.conversations || []).map((c) => {
+    for (const c of viewModel.conversations || []) {
+      const convId = String(c.id);
+      if (seenIds.has(convId)) continue;
       const ddd = getPhoneDdd(c.phone || "");
       const meta = ddd ? DDD_METADATA[ddd] : null;
       let lat = 0;
@@ -320,8 +378,10 @@ export function DashboardView({
           // ignore
         }
       }
-      return {
-        id: String(c.id),
+      if (!hasCoords && !meta) continue;
+      seenIds.add(convId);
+      mapped.push({
+        id: convId,
         pinId: `lead-pin-${c.id}`,
         name: c.contactName || c.phone || "Lead",
         phone: c.phone || "",
@@ -331,11 +391,13 @@ export function DashboardView({
         stateName: meta?.stateName || "Brasil",
         region: meta?.region || "—",
         funnelStage: c.funnel_stage || "new_lead",
-        lat: hasCoords ? lat : (meta?.lat || 0),
-        lng: hasCoords ? lng : (meta?.lng || 0),
+        lat: hasCoords ? lat : (meta?.lat ?? 0),
+        lng: hasCoords ? lng : (meta?.lng ?? 0),
         hasExactCoords: hasCoords,
-      };
-    });
+      });
+    }
+
+    return mapped;
   }, [viewModel.map.leadPins, viewModel.conversations]);
 
   const filteredRegionalLeads = useMemo(() => {
@@ -1199,35 +1261,38 @@ export function DashboardView({
             </Card>
           </div>
 
-          {/* Main Interactive Map & Lateral Intelligence Panel (Single Screen Height) */}
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.7fr)_390px] h-[calc(100vh-235px)] min-h-[460px] max-h-[580px]">
+          {/* Main Interactive Map & Lateral Intelligence Panel (Responsive Desktop & Mobile) */}
+          <div
+            data-testid="dashboard-map-grid"
+            className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.7fr)_390px] xl:items-stretch xl:h-[clamp(540px,calc(100vh-235px),680px)]"
+          >
             {/* Map Column */}
-            <Card className="glass-card overflow-hidden rounded-2xl border-border/70 bg-card/85 flex flex-col h-full">
-              <CardHeader className="flex flex-col gap-2 border-b border-border/70 md:flex-row md:items-center md:justify-between py-2.5 px-3.5 shrink-0">
-                <div>
-                  <CardTitle className="font-display flex items-center gap-1.5 text-base font-bold">
-                    <MapPin className="h-4 w-4 text-primary" weight="duotone" />
-                    {viewModel.map.title}
+            <Card className="glass-card overflow-hidden rounded-2xl border-border/70 bg-card/85 flex flex-col xl:h-full xl:min-h-0">
+              <CardHeader className="flex flex-col gap-2 border-b border-border/70 lg:flex-row lg:items-center lg:justify-between py-2.5 px-3.5 shrink-0">
+                <div className="min-w-0">
+                  <CardTitle className="font-display flex items-center gap-1.5 text-sm sm:text-base font-bold">
+                    <MapPin className="h-4 w-4 text-primary shrink-0" weight="duotone" />
+                    <span className="truncate">{viewModel.map.title}</span>
                   </CardTitle>
                   <p className="text-[11px] text-muted-foreground">{viewModel.map.description}</p>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={handleResetFilters}>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={handleResetFilters}>
                     <ArrowClockwise className="h-3 w-3" />
                     Resetar Filtros
                   </Button>
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={handleCenterBrazil}>
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={handleCenterBrazil}>
                     <MapPin className="h-3 w-3" />
                     Centralizar Brasil
                   </Button>
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={onExportMap}>
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={onExportMap}>
                     <Export className="h-3 w-3" />
                     CSV
                   </Button>
                 </div>
               </CardHeader>
-              <CardContent className="p-0 flex-1 relative min-h-0">
-                <div className="h-full w-full relative">
+              <CardContent className="p-0 relative flex-1 min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] xl:min-h-0">
+                <div data-testid="dashboard-map-viewport" className="absolute inset-0 h-full w-full isolate z-0">
                   <LeafletMapContainer center={mapCenter} zoom={mapZoom} minZoom={3} className="h-full w-full bg-background" worldCopyJump>
                     <LeafletTileLayer
                       url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
@@ -1235,6 +1300,7 @@ export function DashboardView({
                       className="google-map-tiles"
                     />
                     <ChangeView center={mapCenter} zoom={mapZoom} />
+                    <MapResizeController activeTab={activeTab} />
 
                     {hasMappedRows && viewModel.map.points.map((point) => (
                       <LeafletCircle
@@ -1248,7 +1314,16 @@ export function DashboardView({
                           weight: 2,
                           dashArray: "4 6",
                         }}
-                      />
+                      >
+                        <Popup>
+                          <div className="space-y-0.5 p-1 text-xs">
+                            <p className="font-bold">{point.label}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {point.count} {point.count === 1 ? "lead mapeado" : "leads mapeados"}
+                            </p>
+                          </div>
+                        </Popup>
+                      </LeafletCircle>
                     ))}
 
                     {hasMappedRows && filteredLeadPins.map((pin) => {
@@ -1304,7 +1379,7 @@ export function DashboardView({
 
                   {/* Interactive Lead Detail Drawer (Overlay inside the map container) */}
                   {hasMappedRows && selectedLead && (
-                    <div className="absolute bottom-3 left-3 right-3 z-[1000] rounded-2xl border border-emerald-500/40 bg-card/95 p-3.5 shadow-2xl backdrop-blur-md animate-in slide-in-from-bottom duration-300 md:left-3 md:right-auto md:w-[340px]">
+                    <div className="absolute bottom-3 left-3 right-3 z-[1000] max-h-[220px] overflow-y-auto md:max-h-none rounded-2xl border border-emerald-500/40 bg-card/95 p-3.5 shadow-2xl backdrop-blur-md animate-in slide-in-from-bottom duration-300 md:left-3 md:right-auto md:w-[340px]">
                       <div className="flex items-start justify-between">
                         <div className="flex items-center gap-2">
                           <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#00ff88]"></span>
@@ -1352,7 +1427,7 @@ export function DashboardView({
             </Card>
 
             {/* Sidebar Column (Leads list or geography lists) */}
-            <div className="space-y-2.5 flex flex-col h-full min-h-0">
+            <div className="space-y-2.5 flex flex-col xl:h-full xl:min-h-0">
               {/* Tab Selector inside Sidebar */}
               <Card className="glass-card rounded-xl border-border/70 hover-lift p-1 shrink-0">
                 <div className="grid grid-cols-2 gap-1 rounded-lg bg-background/40 p-0.5">
@@ -1418,7 +1493,7 @@ export function DashboardView({
                     </div>
                   </Card>
 
-                  <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 overflow-y-auto max-h-[calc(100vh-340px)] min-h-[300px] scrollbar-thin">
+                  <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 overflow-y-auto max-h-[360px] min-h-[220px] xl:max-h-none xl:min-h-0 scrollbar-thin">
                     <CardContent className="space-y-1.5 p-2.5">
                       {mapRows.length === 0 ? (
                         <p className="text-xs text-muted-foreground py-6 text-center">Sem dados para o escopo atual.</p>
@@ -1453,7 +1528,7 @@ export function DashboardView({
 
               {/* Regional Leads Panel */}
               {rightPanelTab === "leads" && (
-                <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 flex flex-col overflow-hidden max-h-[calc(100vh-340px)] min-h-[300px]">
+                <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 flex flex-col overflow-hidden max-h-[380px] min-h-[240px] xl:max-h-none xl:min-h-0">
                   <div className="p-2.5 border-b border-border/50 shrink-0">
                     <div className="relative">
                       <Input
