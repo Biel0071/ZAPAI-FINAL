@@ -11,6 +11,17 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '..
 const connectionString = process.env.DATABASE_URL || 'postgresql://zapai:zapai_password@localhost:5432/zapai_crm';
 const pool = new Pool({ connectionString });
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) {
+    const error = new Error('Empresa obrigatória para acessar a memória do cliente.');
+    error.code = 'COMPANY_CONTEXT_REQUIRED';
+    error.status = 401;
+    throw error;
+  }
+  return cleanCompany;
+}
+
 class CustomerMemoryEngine {
   constructor(dbPool = pool) {
     this.pool = dbPool;
@@ -19,8 +30,8 @@ class CustomerMemoryEngine {
   /**
    * Load all customer context from ai_context, ai_conversation_memory, and conversations
    */
-  async loadCustomerContext({ companyId = 'default', phone = '', conversationId = null }) {
-    const cleanCompany = String(companyId || 'default');
+  async loadCustomerContext({ companyId, phone = '', conversationId = null } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cleanPhone = String(phone || '').replace(/\D/g, '');
 
     const context = {
@@ -225,7 +236,7 @@ class CustomerMemoryEngine {
    * Shared tenant-scoped upsert helper for ai_context.
    */
   async upsertAiContextFacts(companyId, chatId, facts = {}) {
-    const cleanCompany = String(companyId || 'default').trim() || 'default';
+    const cleanCompany = requireCompanyContext(companyId);
     const safeChatId = String(chatId || 'unknown').trim() || 'unknown';
     const serialized = JSON.stringify(facts || {});
     try {
@@ -257,9 +268,9 @@ class CustomerMemoryEngine {
   /**
    * Extract new customer facts from message text and update PostgreSQL
    */
-  async extractAndSaveFacts({ companyId = 'default', phone = '', conversationId = null, messageText = '' }) {
+  async extractAndSaveFacts({ companyId, phone = '', conversationId = null, messageText = '' } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     if (!messageText) return;
-    const cleanCompany = String(companyId || 'default');
     const cleanPhone = String(phone || '').replace(/\D/g, '');
 
     const facts = this.extractFactsLocally(messageText);
@@ -275,8 +286,8 @@ class CustomerMemoryEngine {
   /**
    * Save explicit customer facts directly to PostgreSQL
    */
-  async saveCustomerFacts({ companyId = 'default', phone = '', conversationId = null, facts = {} }) {
-    const cleanCompany = String(companyId || 'default');
+  async saveCustomerFacts({ companyId, phone = '', conversationId = null, facts = {} } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cleanPhone = String(phone || '').replace(/\D/g, '');
     const chatId = cleanPhone || String(conversationId || 'unknown');
 

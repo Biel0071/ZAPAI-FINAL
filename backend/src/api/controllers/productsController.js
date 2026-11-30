@@ -247,7 +247,10 @@ const CORE_STORE_PRODUCTS = [
     price: 990.00,
     category: 'Churrasqueiras & Lazer',
     stock: 12,
-    images: ['/assets/catalog/churrasqueira_premoldada.png'],
+    images: [
+      '/assets/catalog/churrasqueira_premoldada.png',
+      '/assets/catalog/churrasqueira_vermelha.jpg',
+    ],
     whatsapp_url: 'https://wa.me/c/553193672075',
     condition: 'Novo',
     shipping: 'Entrega programada',

@@ -396,6 +396,29 @@ function renderAccessorySvg(builderId: string, accent: string) {
   }
 }
 
+const VW_PRERENDERED_THUMB_IDS = new Set([
+  "hair_01", "hair_02", "hair_03", "hair_04", "hair_05", "hair_06",
+  "hair_07", "hair_08", "hair_09", "hair_10", "hair_11", "hair_12",
+  "hair_13", "hair_14", "hair_15", "hair_16", "hair_17", "hair_18",
+  "face_01", "face_02", "face_03", "face_04", "face_05", "face_06", "face_07", "face_08",
+  "upper_polo", "upper_shirt", "upper_hoodie", "upper_blazer", "upper_tee", "upper_bomber", "upper_vest", "upper_uniform_jacket",
+  "lower_chinos", "lower_slacks", "lower_cargo", "lower_skirt_exec", "lower_jogger",
+  "shoe_sneaker", "shoe_oxford", "shoe_boot", "shoe_safety", "shoe_minimal",
+  "eyewear_executive", "eyewear_wayfarer", "headwear_cap", "headwear_hardhat",
+  "headset_pro", "headset_earbud", "badge_lanyard", "badge_clip",
+  "wrist_smartwatch", "prop_tablet", "prop_laptop", "prop_coffee",
+  "prop_clipboard", "prop_smartphone", "prop_boxes", "back_backpack",
+  "uniform_zai_emerald", "uniform_corporate_sky", "uniform_tech_violet", "uniform_logistics_amber", "uniform_obsidian_gold",
+  "style_vendas", "style_corporativo", "style_atendimento", "style_operacional", "style_tech", "style_casual", "style_premium",
+]);
+
+export function getVirtualWorldThumbnailUrl(itemId?: string, catalogItemId?: string): string | null {
+  const candidate = (catalogItemId && VW_PRERENDERED_THUMB_IDS.has(catalogItemId))
+    ? catalogItemId
+    : (itemId && VW_PRERENDERED_THUMB_IDS.has(itemId) ? itemId : null);
+  return candidate ? `/thumbnails/zai-avatar-vw/${candidate}.png` : null;
+}
+
 export const AvatarItemPreview: React.FC<AvatarItemPreviewProps> = React.memo(({
   spriteRef = "sprite_r2_c1",
   itemId,
@@ -414,19 +437,27 @@ export const AvatarItemPreview: React.FC<AvatarItemPreviewProps> = React.memo(({
   const hasWebgl = React.useMemo(() => typeof window !== "undefined" && supportsWebGL(), []);
   const activeEngine = React.useMemo(() => getActiveAvatarEngine(), []);
   const catalogItem = React.useMemo(() => findCatalogItem(itemId), [itemId]);
+  const vwThumbUrl = React.useMemo(
+    () => (activeEngine === "virtual_world" ? getVirtualWorldThumbnailUrl(itemId, catalogItem?.id) : null),
+    [activeEngine, itemId, catalogItem?.id],
+  );
   const skinHex = (skinTone && SKIN_PALETTES[skinTone]?.base) || (gender === "male" ? SKIN_PALETTES.tan.base : SKIN_PALETTES.peach.base);
   const hairHex = resolvePreviewHairHex(hairColor, itemId, gender);
   const resolvedAccent = accentColor || catalogItem?.thumbnailSpec.accentColor || catalogItem?.palette?.primary || "#10b981";
-  const [thumb3dUrl, setThumb3dUrl] = useState<string | null>(null);
+  const [thumb3dUrl, setThumb3dUrl] = useState<string | null>(vwThumbUrl);
 
   useEffect(() => {
+    if (vwThumbUrl) {
+      setThumb3dUrl(vwThumbUrl);
+      return;
+    }
     if (!hasWebgl || !itemId || itemId === "acc_01") {
       setThumb3dUrl(null);
       return;
     }
     let cancelled = false;
 
-    if (activeEngine === "glb") {
+    if (activeEngine === "glb" || activeEngine === "glb_aaa" || activeEngine === "virtual_world") {
       renderCatalogItemThumbnailGLBAsync({
         itemId,
         focus,
@@ -467,7 +498,7 @@ export const AvatarItemPreview: React.FC<AvatarItemPreviewProps> = React.memo(({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [hasWebgl, activeEngine, itemId, focus, gender, hairColor, skinTone, resolvedAccent, baseAvatar]);
+  }, [hasWebgl, activeEngine, vwThumbUrl, itemId, focus, gender, hairColor, skinTone, resolvedAccent, baseAvatar]);
 
   const previewBody = React.useMemo(() => {
     const category = catalogItem?.category;
@@ -588,7 +619,9 @@ export const AvatarItemPreview: React.FC<AvatarItemPreviewProps> = React.memo(({
           src={thumb3dUrl}
           alt={title || itemId || "Miniatura 3D"}
           data-avatar-3d-thumb="1"
-          className="w-full h-full object-cover pointer-events-none select-none"
+          data-avatar-thumb-mode={vwThumbUrl && thumb3dUrl === vwThumbUrl ? "vw-ortho" : "webgl"}
+          onError={() => setThumb3dUrl(null)}
+          className="w-full h-full object-contain p-0.5 pointer-events-none select-none"
         />
       ) : (
         <svg

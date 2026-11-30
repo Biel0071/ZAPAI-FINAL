@@ -109,7 +109,10 @@ async function listProducts({ companyId = 'default', limit = 50, offset = 0, cat
         price: 990.00,
         category: 'Churrasqueiras & Lazer',
         stock: 12,
-        images: ['/assets/catalog/real/churrasqueira_premoldada.png'],
+        images: [
+          '/assets/catalog/churrasqueira_premoldada.png',
+          '/assets/catalog/churrasqueira_vermelha.jpg',
+        ],
         whatsapp_url: 'https://wa.me/c/553193672075',
         company_id: companyId,
       },

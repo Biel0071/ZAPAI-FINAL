@@ -52,6 +52,7 @@ import { NewAgentWizardModal } from "@/components/ai/NewAgentWizardModal";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { AvatarEditorModal } from "@/components/avatar-engine/AvatarEditorModal";
 import { ZaiAvatarRenderer } from "@/components/avatar-engine/ZaiAvatarRenderer";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { EXAMPLE_ATTENDANTS } from "@/components/attendants/exampleAttendants";
 import { Pagination } from "@/components/ui/pagination";
 import { Slider } from "@/components/ui/slider";
@@ -112,6 +113,7 @@ import { ProviderLogo } from "@/components/ai/ProviderLogo";
 import { StorePromptTemplatePanel } from "@/components/ai/StorePromptTemplatePanel";
 import { StorePixPanel } from "@/components/stores/StorePixPanel";
 import { supportsWebGL } from "@/components/avatar-engine/avatar3d/webglSupport";
+import { getAvatar3DSnapshotVersion } from "@/components/avatar-engine/avatar3d/look3d";
 import { useUserRole } from "@/state/hooks/useUserRole";
 import { createAgentAvatar, buildStoreVisualDNA, resolveSpriteForAvatar, resolveBaseSpriteForAvatar, applyStylePreset } from "@/components/avatar-engine/CharacterFactory";
 import { resolveAccessoryFlags } from "@/components/avatar-engine/avatarLook";
@@ -141,10 +143,8 @@ import {
 } from "@/components/avatar-engine/AvatarDefinition";
 import type { CameraPreset, ZaiAvatar3DHandle } from "@/components/avatar-engine/avatar3d/ZaiAvatar3D";
 import { AvatarItemPreview } from "@/components/avatar-engine/AvatarItemPreview";
-import { EvolutionTab } from "@/pages/AI/EvolutionTab";
 const CommercialPanel = React.lazy(() => import("@/components/evolution/HistoryBootstrapPanel").then(module => ({ default: module.HistoryBootstrapPanel })));
 const AgentTab = React.lazy(() => import("@/pages/AI/AgentTab").then(module => ({ default: module.AgentTab })));
-const MemoryView = React.lazy(() => import("@/pages/Memory").then(module => ({ default: module.default })));
 const ZaiAvatar3D = React.lazy(() => import("@/components/avatar-engine/avatar3d/ZaiAvatarStage"));
 
 const DEFAULT_PERSONALITY_CATALOG = [
@@ -473,16 +473,16 @@ export default function AttendantsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab");
-  const activeTab: "attendants" | "copilot" | "memory" | "evolution" =
-    rawTab === "copilot"
-      ? "copilot"
-      : rawTab === "memory"
-      ? "memory"
-      : rawTab === "evolution"
-      ? "evolution"
-      : "attendants";
+  const activeTab: "attendants" | "copilot" =
+    rawTab === "copilot" ? "copilot" : "attendants";
 
-  const handleTabChange = (tab: "attendants" | "copilot" | "memory" | "evolution") => {
+  useEffect(() => {
+    if (rawTab === "memory" || rawTab === "evolution") {
+      navigate("/memory", { replace: true });
+    }
+  }, [rawTab, navigate]);
+
+  const handleTabChange = (tab: "attendants" | "copilot") => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
       if (tab === "attendants") {
@@ -495,6 +495,11 @@ export default function AttendantsPage() {
   };
 
   const [agents, setAgents] = useState<any[]>([]);
+  const portraitQueueRef = useRef<any[]>([]);
+  const portraitAttemptedKeysRef = useRef(new Set<string>());
+  const portraitSnapshotReadyKeysRef = useRef(new Set<string>());
+  const portraitWebGLAvailableRef = useRef<boolean | null>(null);
+  const [portraitTarget, setPortraitTarget] = useState<any | null>(null);
   const [stores, setStores] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -692,6 +697,64 @@ export default function AttendantsPage() {
     void fetchData();
     return () => { requestVersion.current += 1; };
   }, [fetchData]);
+
+  const advancePortraitQueue = useCallback(() => {
+    setPortraitTarget(portraitQueueRef.current.shift() || null);
+  }, []);
+
+  if (portraitWebGLAvailableRef.current === null) portraitWebGLAvailableRef.current = supportsWebGL();
+
+  useEffect(() => {
+    if (activeTab !== "attendants" || portraitTarget || agents.length === 0 || !portraitWebGLAvailableRef.current) return;
+    const pending = agents.filter((agent) => {
+      const key = String(agent.key || "").trim();
+      const avatar = agent.avatarConfig || {};
+      const snapshotVersion = getAvatar3DSnapshotVersion(avatar);
+      const hasCurrentSnapshot = Boolean(avatar.snapshotDataUrl && avatar.snapshotVersion === snapshotVersion);
+      return key && !agent.isExample && !hasCurrentSnapshot && !portraitAttemptedKeysRef.current.has(`${key}:${snapshotVersion}`);
+    });
+    if (!pending.length) return;
+    portraitQueueRef.current = pending;
+    setPortraitTarget(portraitQueueRef.current.shift() || null);
+  }, [agents, activeTab, portraitTarget]);
+
+  const handlePortraitSnapshot = useCallback(async (snapshotDataUrl: string) => {
+    const target = portraitTarget;
+    const key = String(target?.key || "").trim();
+    const avatar = target?.avatarConfig || {};
+    const snapshotVersion = getAvatar3DSnapshotVersion(avatar);
+    const attemptKey = `${key}:${snapshotVersion}`;
+    if (!key || portraitAttemptedKeysRef.current.has(attemptKey)) return;
+    portraitAttemptedKeysRef.current.add(attemptKey);
+    portraitSnapshotReadyKeysRef.current.add(attemptKey);
+    const snapshotPatch = { snapshotDataUrl, snapshotVersion };
+    setAgents((current) => current.map((agent) => agent.key === key
+      ? { ...agent, avatarConfig: { ...(agent.avatarConfig || {}), ...snapshotPatch } }
+      : agent));
+    try {
+      if (isAdmin) {
+        const result = await apiService.updateAgentAvatar(key, { avatarConfig: snapshotPatch });
+        if (result.success === false) throw new Error(result.message || "Não foi possível salvar o retrato.");
+      }
+    } catch (error) {
+      console.warn("[Attendants] Não foi possível salvar o retrato 3D do atendente.", error);
+    } finally {
+      advancePortraitQueue();
+    }
+  }, [portraitTarget, advancePortraitQueue, isAdmin]);
+
+  useEffect(() => {
+    if (!portraitTarget || activeTab !== "attendants") return;
+    const key = String(portraitTarget.key || "");
+    const attemptKey = `${key}:${getAvatar3DSnapshotVersion(portraitTarget.avatarConfig || {})}`;
+    const timeout = window.setTimeout(() => {
+      if (portraitSnapshotReadyKeysRef.current.has(attemptKey)) return;
+      if (portraitAttemptedKeysRef.current.has(attemptKey)) return;
+      portraitAttemptedKeysRef.current.add(attemptKey);
+      advancePortraitQueue();
+    }, 15000);
+    return () => window.clearTimeout(timeout);
+  }, [portraitTarget, activeTab, advancePortraitQueue]);
 
   const getAssignedSession = (agent: any) => {
     if (selectedWhatsApp) {
@@ -972,7 +1035,8 @@ export default function AttendantsPage() {
       const resolvedHair = previewAgent.avatarConfig?.hair || configToSave.hair || "hair_01";
       const resolvedFace = previewAgent.avatarConfig?.face || configToSave.face || "face_01";
       const resolvedStyle = previewAgent.avatarConfig?.style || configToSave.style || "style_vendas";
-      const capturedSnapshot = avatar3dRef.current?.captureSnapshot("portrait") || previewAgent.avatarConfig?.snapshotDataUrl;
+      const freshSnapshot = avatar3dRef.current?.captureSnapshot("portrait") || undefined;
+      const capturedSnapshot = freshSnapshot || previewAgent.avatarConfig?.snapshotDataUrl;
 
       const configForSprite = {
         ...configToSave,
@@ -984,9 +1048,16 @@ export default function AttendantsPage() {
         style: resolvedStyle,
         poseId: studioPoseId,
         snapshotDataUrl: capturedSnapshot || undefined,
+        ...(!freshSnapshot && previewAgent.avatarConfig?.snapshotVersion
+          ? { snapshotVersion: previewAgent.avatarConfig.snapshotVersion }
+          : {}),
         compositionVersion: 2,
         catalogSpriteId: undefined,
       };
+      const snapshotVersion = freshSnapshot
+        ? getAvatar3DSnapshotVersion(configForSprite)
+        : previewAgent.avatarConfig?.snapshotVersion;
+      if (snapshotVersion) configForSprite.snapshotVersion = snapshotVersion;
       const spriteId = resolveBaseSpriteForAvatar(configForSprite);
       const fullConfig: AgentAvatarConfig = {
         ...configForSprite,
@@ -1118,7 +1189,6 @@ export default function AttendantsPage() {
     trainingSandbox: false,
     prompt: false,
     chatSandbox: false,
-    memoryEvolution: true,
   });
 
   const toggleCard = (cardKey: string) => {
@@ -1146,7 +1216,6 @@ export default function AttendantsPage() {
       trainingSandbox: nextVal,
       prompt: nextVal,
       chatSandbox: nextVal,
-      memoryEvolution: nextVal,
     });
   };
 
@@ -1696,7 +1765,7 @@ export default function AttendantsPage() {
         status: activateInNewStore ? "active" : "paused"
       });
       if (result.success === false) throw new Error("Não foi possível transferir o atendente.");
-      
+
       const targetStoreName = stores.find((s) => s.id === nextStoreId)?.name || "Sem loja (Desvinculado)";
       notify.success(`${storeAssignAgent.name} vinculado(a) à loja "${targetStoreName}"${activateInNewStore ? " e ativado(a)" : ""}!`);
       setStoreAssignModalOpen(false);
@@ -1903,7 +1972,6 @@ export default function AttendantsPage() {
     { step: 3, title: "Provedor & Modelo", desc: "Roteador e cofre API", icon: Cpu },
     { step: 4, title: "Conhecimento", desc: "Diretrizes e absorção", icon: Brain },
     { step: 5, title: "Testes", desc: "Chat e comparador 4x", icon: ChatCircleText },
-    { step: 6, title: "Memória & Evolução", desc: "Cérebro e métricas", icon: Sparkle },
   ];
 
   /* -------------------------------------------------------------
@@ -4054,66 +4122,38 @@ export default function AttendantsPage() {
                   "flex h-11 w-11 items-center justify-center rounded-2xl border transition-colors",
                   activeTab === "attendants"
                     ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                    : activeTab === "copilot"
-                    ? "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                    : activeTab === "memory"
-                    ? "bg-purple-500/10 border-purple-500/30 text-purple-400"
-                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                    : "bg-amber-500/10 border-amber-500/30 text-amber-400"
                 )}
               >
                 {activeTab === "attendants" ? (
                   <Headset weight="fill" className="h-6 w-6" />
-                ) : activeTab === "copilot" ? (
+                ) : (
                   <img
                     src="/assets/mascot/zaibot_avatar.png"
                     alt="ZAIBOT"
                     className="h-8 w-8 rounded-xl object-cover shrink-0"
                   />
-                ) : activeTab === "memory" ? (
-                  <Sparkle weight="fill" className="h-6 w-6" />
-                ) : (
-                  <TrendUp className="h-6 w-6" />
                 )}
               </div>
               <div>
                 <h1 className="text-xl md:text-2xl font-bold tracking-tight text-foreground font-display flex items-center gap-2">
-                  <span>
-                    {activeTab === "attendants"
-                      ? "Atendente IA"
-                      : activeTab === "copilot"
-                      ? "Assistente ZAI"
-                      : activeTab === "memory"
-                      ? "Memória do Atendente"
-                      : "Evolução IA"}
-                  </span>
+                  <span>{activeTab === "attendants" ? "Atendente IA" : "Assistente ZAI"}</span>
                   <Badge
                     variant="outline"
                     className={cn(
                       "text-[10px] uppercase font-bold",
                       activeTab === "attendants"
                         ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
-                        : activeTab === "copilot"
-                        ? "border-amber-500/30 text-amber-400 bg-amber-500/10"
-                        : activeTab === "memory"
-                        ? "border-purple-500/30 text-purple-400 bg-purple-500/10"
-                        : "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
+                        : "border-amber-500/30 text-amber-400 bg-amber-500/10"
                     )}
                   >
-                    {activeTab === "attendants"
-                      ? "Operação de Atendimento"
-                      : activeTab === "copilot"
-                      ? "Copiloto da Plataforma"
-                      : activeTab === "memory"
-                      ? "Base de Conhecimento"
-                      : "Aprendizado Contínuo"}
+                    {activeTab === "attendants" ? "Operação de Atendimento" : "Copiloto da Plataforma"}
                   </Badge>
                 </h1>
                 <p className="hidden md:block text-xs md:text-sm text-muted-foreground">
                   {activeTab === "attendants"
                     ? "Loja, WhatsApp e atendimento em um só lugar."
-                    : activeTab === "copilot"
-                    ? "Consulte a operação e gerencie os atendentes com dados do sistema."
-                    : "Acompanhe score, nível de aprendizado e respostas em tempo real."}
+                    : "Consulte a operação e gerencie os atendentes com dados do sistema."}
                 </p>
               </div>
             </div>
@@ -4138,12 +4178,21 @@ export default function AttendantsPage() {
                             ? sessions.find((s) => s && (s.sessionId === activeSessionId || s.id === activeSessionId))
                             : sessions.find((s) => s && (s.connected || s.status === "connected")))
                       : null;
-                    return a.active !== false && Boolean(sess && (sess.connected || sess.status === "connected"));
+                    return a.active !== false && a.status !== "paused" && Boolean(sess && (sess.connected || sess.status === "connected"));
                   }).length > 0
                     ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
                     : "border-red-500/30 text-red-400 bg-red-500/10"
                 )}>
-                  {agents.filter((a) => a.active !== false && a.status !== "paused").length} Ativo(s)
+                  {agents.filter((a) => {
+                    const sess = (Array.isArray(sessions) && sessions.length > 0)
+                      ? (a.sessionIds?.length
+                          ? sessions.find((s) => s && a.sessionIds.includes(s.sessionId || s.id))
+                          : activeSessionId && activeSessionId !== "all"
+                            ? sessions.find((s) => s && (s.sessionId === activeSessionId || s.id === activeSessionId))
+                            : sessions.find((s) => s && (s.connected || s.status === "connected")))
+                      : null;
+                    return a.active !== false && a.status !== "paused" && Boolean(sess && (sess.connected || sess.status === "connected"));
+                  }).length} Ativo(s)
                 </Badge>
               </h2>
             </div>
@@ -4219,6 +4268,7 @@ export default function AttendantsPage() {
                       avatar={liveAvatar}
                       state={isOperativeActive ? "WORKING" : "IDLE"}
                       size="sm"
+                      cropFocus="portrait"
                       showAura={false}
                       showStatusBadge={false}
                       showBrandingLayer={false}
@@ -4460,6 +4510,7 @@ export default function AttendantsPage() {
                                     renderStyle="chibi_25d"
                                     state={isActive ? "WORKING" : "IDLE"}
                                     size="sm"
+                                    cropFocus="portrait"
                                     showAura={false}
                                     showStatusBadge={false}
                                     showBrandingLayer={false}
@@ -4721,44 +4772,46 @@ export default function AttendantsPage() {
 
         {/* UNIFIED STREAMLINED CONTROL BAR: TABS + VIEW MODES + SAVE (EXACTLY 2 ROWS ON MOBILE) */}
         <div className="p-2 sm:p-2.5 rounded-2xl border border-border/70 bg-card/80 backdrop-blur shadow-sm flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2 xl:gap-2.5">
-          {/* Row 1 on Mobile (50/50 split width): Navigation Submenus */}
-          <div className="grid grid-cols-2 gap-1.5 w-full xl:w-auto p-0.5 rounded-xl bg-background/60 border border-border/60">
-            <button
-              type="button"
-              onClick={() => handleTabChange("attendants")}
-              className={cn(
-                "flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all select-none cursor-pointer w-full",
-                activeTab === "attendants"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xs"
-                  : "text-muted-foreground hover:text-foreground hover:bg-card/40"
-              )}
-            >
-              <Headset weight="fill" className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Atendente & Config</span>
-              <Badge
-                variant="outline"
+          {/* Row 1 on Mobile: Navigation Submenus (Zero duplicated Memory controls) */}
+          <div className="flex flex-wrap items-center gap-1.5 w-full xl:w-auto">
+            <div className="p-0.5 rounded-xl bg-background/60 border border-border/60">
+              <button
+                type="button"
+                onClick={() => handleTabChange("attendants")}
                 className={cn(
-                  "ml-0.5 text-[9px] px-1 py-0 border-emerald-500/30",
-                  activeTab === "attendants" ? "bg-emerald-500/30 text-emerald-200" : "text-muted-foreground"
+                  "flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all select-none cursor-pointer",
+                  activeTab === "attendants"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-xs"
+                    : "text-muted-foreground hover:text-foreground hover:bg-card/40"
                 )}
               >
-                {agents.length}
-              </Badge>
-            </button>
+                <Headset weight="fill" className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Atendente & Config</span>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "ml-0.5 text-[9px] px-1 py-0 border-emerald-500/30",
+                    activeTab === "attendants" ? "bg-emerald-500/30 text-emerald-200" : "text-muted-foreground"
+                  )}
+                >
+                  {agents.length}
+                </Badge>
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => handleTabChange("evolution")}
-              className={cn(
-                "flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-semibold transition-all select-none cursor-pointer w-full",
-                (activeTab === "evolution" || activeTab === "memory")
-                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-xs"
-                  : "text-muted-foreground hover:text-foreground hover:bg-card/40"
-              )}
-            >
-              <Sparkle weight="fill" className="h-3.5 w-3.5 text-purple-400 shrink-0" />
-              <span className="truncate">Memória & Evolução</span>
-            </button>
+            {isAdmin && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(previewAgent?.key ? `/memory?agentKey=${encodeURIComponent(previewAgent.key)}` : "/memory")}
+                className="h-8 text-xs rounded-xl gap-1.5 border-purple-500/30 text-purple-300 hover:bg-purple-500/10 cursor-pointer"
+              >
+                <Brain className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+                <span>Inteligência & Memória</span>
+                <ArrowRight className="h-3 w-3 shrink-0" />
+              </Button>
+            )}
           </div>
 
           {/* Row 2 on Mobile: View Mode Switcher + Action Buttons */}
@@ -4833,24 +4886,6 @@ export default function AttendantsPage() {
               onRefreshAgents={fetchData}
             />
           </div>
-        ) : (activeTab === "evolution" || activeTab === "memory") ? (
-          <div className="rounded-2xl border border-border/70 bg-card/85 backdrop-blur shadow-sm p-4 md:p-6 animate-in fade-in duration-150">
-            {(() => {
-              const previewSession =
-                sessions.find((s) => s.id === previewAgent?.sessionId || s.sessionId === previewAgent?.sessionId || s.id === selectedWhatsApp) ||
-                liveSessions.find((s) => s.id === previewAgent?.sessionId || s.sessionId === previewAgent?.sessionId || s.id === selectedWhatsApp);
-              const isSessionOnline = Boolean(previewSession && (previewSession.connected || previewSession.status === "connected"));
-              return (
-                <EvolutionTab
-                  agentKey={previewAgent?.key}
-                  selectedAgent={previewAgent}
-                  onSelectAgent={(key) => setPreviewAgent(agents.find((a) => (a.key || a.id) === key) || null)}
-                  agents={agents}
-                  isSessionConnected={isSessionOnline}
-                />
-              );
-            })()}
-          </div>
         ) : (
           <>
             {/* UNIFIED ATENDENTE & CONFIGURAÇÃO WORKSPACE */}
@@ -4860,8 +4895,8 @@ export default function AttendantsPage() {
                 {viewMode === "steps" ? (
                   /* 6-STEP GUIDED WORKFLOW */
                   <div className="rounded-2xl border border-border/70 bg-card/85 backdrop-blur shadow-sm p-4 md:p-6 space-y-6">
-                    {/* Horizontal 6 Steps Bar */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 border-b border-border/50 pb-4">
+                    {/* Horizontal 5 Steps Bar */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 border-b border-border/50 pb-4">
                       {STEPS.map((s) => {
                         const Icon = s.icon;
                         const isActive = activeStep === s.step;
@@ -4909,16 +4944,6 @@ export default function AttendantsPage() {
                       {activeStep === 3 && renderProvidersSection()}
                       {activeStep === 4 && renderPromptSection()}
                       {activeStep === 5 && renderSandboxSection()}
-                      {activeStep === 6 && (
-                        <EvolutionTab
-                          agentKey={previewAgent?.key}
-                          embeddedAgentKey={previewAgent?.key}
-                          embeddedSessionId={previewAgent?.sessionIds?.[0]}
-                          selectedAgent={previewAgent}
-                          onSelectAgent={(key) => setPreviewAgent(agents.find((a) => (a.key || a.id) === key) || null)}
-                          agents={agents}
-                        />
-                      )}
                     </div>
 
                     {/* Stepper Navigation Footer */}
@@ -5300,14 +5325,12 @@ export default function AttendantsPage() {
         <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl">
           <DialogHeader>
             <div className="flex items-center gap-3 mb-1">
-              <div className="h-11 w-11 rounded-xl bg-black/40 border border-emerald-500/40 overflow-hidden flex items-center justify-center shrink-0">
-                <img
-                  src={`/assets/avatar_factory/catalog/${reassignAgent?.avatarConfig?.catalogSpriteId || (reassignAgent?.name?.toLowerCase().includes("carlos") || reassignAgent?.character?.gender === "male" ? "sprite_r1_c1" : "sprite_r2_c1")}_clean.png`}
-                  alt={reassignAgent?.name || "Atendente"}
-                  className="h-full w-full object-contain"
-                  style={{ imageRendering: "pixelated" }}
-                />
-              </div>
+              <AgentAvatarPortrait
+                avatarConfig={reassignAgent?.avatarConfig}
+                name={reassignAgent?.name || "Atendente"}
+                state={reassignAgent?.active === false ? "IDLE" : "WORKING"}
+                className="h-11 w-11 rounded-xl border border-emerald-500/40 bg-black/40"
+              />
               <div className="min-w-0">
                 <DialogTitle className="font-display text-base truncate">
                   Vincular & Status — {reassignAgent?.name}
@@ -5759,6 +5782,25 @@ export default function AttendantsPage() {
             fetchData();
           }}
         />
+      )}
+
+      {activeTab === "attendants" && portraitTarget && portraitWebGLAvailableRef.current && (
+        <div
+          aria-hidden="true"
+          data-avatar-thumbnail-worker="true"
+          className="pointer-events-none fixed -left-[10000px] top-0 -z-50 h-[320px] w-[320px] opacity-0"
+        >
+          <ZaiAvatar3D
+            avatar={portraitTarget.avatarConfig || {}}
+            cameraPreset="portrait"
+            operationalState="WAITING"
+            enableCameraControls={false}
+            controlled
+            onSnapshotReady={handlePortraitSnapshot}
+            fallback={null}
+            className="h-full w-full"
+          />
+        </div>
       )}
     </div>
   );

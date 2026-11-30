@@ -58,6 +58,7 @@ import {
 import { ZaiAvatarRenderer } from "./ZaiAvatarRenderer";
 import { AvatarItemPreview } from "./AvatarItemPreview";
 import { supportsWebGL } from "./avatar3d/webglSupport";
+import { getAvatar3DSnapshotVersion } from "./avatar3d/look3d";
 import { notify } from "@/core/services/notifyService";
 
 const ZaiAvatar3D = React.lazy(() => import("./avatar3d/ZaiAvatarStage"));
@@ -419,12 +420,19 @@ export const AvatarEditorModal: React.FC<AvatarEditorModalProps> = ({
       const agentKey = agent.key || agent.name;
       const spriteId = previewSpriteId;
       const avatarUrl = `/assets/avatar_factory/catalog/${spriteId}_clean.png`;
-      const capturedSnapshot = avatar3dRef.current?.captureSnapshot("portrait") || latestSnapshotRef.current;
+      const freshSnapshot = avatar3dRef.current?.captureSnapshot("portrait") || undefined;
+      const capturedSnapshot = freshSnapshot || latestSnapshotRef.current;
+      const snapshotSource = { ...avatar, poseId };
       const fullAvatarConfig: AgentAvatarConfig = {
         ...avatar,
         poseId,
         catalogSpriteId: spriteId,
         ...(capturedSnapshot ? { snapshotDataUrl: capturedSnapshot } : {}),
+        ...(freshSnapshot
+          ? { snapshotVersion: getAvatar3DSnapshotVersion(snapshotSource) }
+          : avatar.snapshotVersion
+          ? { snapshotVersion: avatar.snapshotVersion }
+          : {}),
       };
       const payload = {
         avatarConfig: fullAvatarConfig,

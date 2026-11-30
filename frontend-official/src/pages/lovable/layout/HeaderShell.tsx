@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,17 +69,30 @@ export function HeaderShell({
   const isAdminPage = ["/nodes", "/users", "/deployments", "/memory", "/logs", "/versions"].some(
     (path) => location.pathname.startsWith(path)
   );
+  const hasAutoFocusedSessionRef = useRef(false);
 
-  // Auto-lock to the primary connected WhatsApp session for single-connection focus
+  // Auto-focus to a connected WhatsApp session on initial load if none or a disconnected one is persisted
   useEffect(() => {
-    if (sessions && sessions.length > 0) {
-      if (!activeSessionId || activeSessionId === "all") {
-        const connectedSession = sessions.find((s) => s.status === "connected" || s.connected === true);
-        if (connectedSession?.id) {
-          setActiveSessionId(connectedSession.id);
-        } else if (sessions[0]?.id) {
-          setActiveSessionId(sessions[0].id);
-        }
+    if (!sessions || sessions.length === 0) return;
+    const isOnline = (s: (typeof sessions)[number]) => s.status === "connected" || s.connected === true;
+    const connectedSession = sessions.find(isOnline);
+    const activeObj = activeSessionId && activeSessionId !== "all"
+      ? sessions.find((s) => s.id === activeSessionId || s.sessionId === activeSessionId)
+      : null;
+
+    if (!hasAutoFocusedSessionRef.current) {
+      hasAutoFocusedSessionRef.current = true;
+      if (connectedSession?.id && (!activeObj || !isOnline(activeObj))) {
+        setActiveSessionId(connectedSession.id);
+        return;
+      }
+    }
+
+    if (!activeSessionId || activeSessionId === "all" || !activeObj) {
+      if (connectedSession?.id) {
+        setActiveSessionId(connectedSession.id);
+      } else if (sessions[0]?.id) {
+        setActiveSessionId(sessions[0].id);
       }
     }
   }, [sessions, activeSessionId, setActiveSessionId]);
@@ -181,7 +194,7 @@ export function HeaderShell({
                 aria-label="Filtrar por conexão"
                 value={activeSessionId || (sessions.find((s) => s.status === "connected" || s.connected)?.id) || sessions[0]?.id || "main"}
                 onChange={(e) => setActiveSessionId(e.target.value)}
-                className="h-7 sm:h-8 max-w-[130px] sm:max-w-[170px] md:max-w-[180px] xl:max-w-xs truncate min-w-0 rounded-xl border border-border/65 bg-background/80 px-2 py-0 text-[11px] sm:text-xs font-semibold text-foreground/90 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary backdrop-blur-sm"
+                className="h-8 max-w-[140px] sm:max-w-[180px] md:max-w-[200px] xl:max-w-xs truncate min-w-0 rounded-xl border border-border/65 bg-background/80 px-2.5 py-0.5 leading-normal text-[11px] sm:text-xs font-semibold text-foreground/90 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary backdrop-blur-sm"
               >
                 {sessions.map((session) => {
                   const isOnline = session.status === "connected" || session.connected === true;

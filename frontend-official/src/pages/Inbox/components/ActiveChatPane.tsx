@@ -2742,6 +2742,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
         isOpen={isProductDetailOpen}
         onClose={handleCloseProductDetails}
         onEditProduct={handleEditProductFromDrawer}
+        onProductUpdated={(updated) => setSelectedProductForDetails(updated)}
         onSendProductToChat={handleSendProductFromDrawer}
         onSendCartOrderToChat={handleSendCartOrderToChat}
         cartItems={cartItems}

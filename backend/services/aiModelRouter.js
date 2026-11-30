@@ -517,6 +517,20 @@ async function selectExecutionCandidates({
     const rest = poolCandidates.filter(
       (c) => !(c.providerId === primarySpecific.providerId && c.modelId === primarySpecific.modelId)
     );
+    if (catalog.policy.fallbackEnabled && catalog.policy.zaiEnabled && !rest.some((c) => c.providerId === 'zai') && primarySpecific.providerId !== 'zai') {
+      rest.push({
+        providerId: 'zai',
+        modelId: 'qwen2.5:3b',
+        apiKey: '',
+        credentialId: null,
+        credentialScope: 'master',
+        baseUrl: resolveBaseUrl('zai'),
+        category: 'fast',
+        qualityScore: 78,
+        speedScore: 88,
+        latencyMs: 120,
+      });
+    }
     return catalog.policy.fallbackEnabled ? [primarySpecific, ...rest] : [primarySpecific];
   }
 
@@ -585,7 +599,7 @@ async function selectExecutionCandidates({
 }
 
 async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000 }) {
-  const startedAt = Date.now();
+  const startedHr = process.hrtime.bigint();
   const modelMeta = getModelMeta(candidate.modelId, candidate.providerId);
   const warnings = [];
 
@@ -631,7 +645,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
       promptTokens,
       completionTokens,
       totalTokens,
-      latencyMs: Date.now() - startedAt,
+      latencyMs: Math.max(1, Number((process.hrtime.bigint() - startedHr) / 1000000n)),
       warnings,
       effectiveTemperature: modelMeta.supportsTemperature ? safeTemp : null,
       effectiveMaxTokens: safeMaxTokens,
@@ -681,7 +695,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
         promptTokens,
         completionTokens,
         totalTokens,
-        latencyMs: Date.now() - startedAt,
+        latencyMs: Math.max(1, Number((process.hrtime.bigint() - startedHr) / 1000000n)),
         warnings,
         effectiveTemperature: modelMeta.supportsTemperature ? safeTemp : null,
         effectiveMaxTokens: safeMaxTokens,
@@ -720,7 +734,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     promptTokens,
     completionTokens,
     totalTokens,
-    latencyMs: Date.now() - startedAt,
+    latencyMs: Math.max(1, Number((process.hrtime.bigint() - startedHr) / 1000000n)),
     warnings,
     effectiveTemperature: modelMeta.supportsTemperature ? safeTemp : null,
     effectiveMaxTokens: safeMaxTokens,
@@ -809,6 +823,7 @@ async function executeChatCompletion({
       let promptTokens = res.promptTokens;
       let completionTokens = res.completionTokens;
       let totalTokens = res.totalTokens;
+      const isEstimatedTokens = totalTokens === 0;
       if (totalTokens === 0) {
         promptTokens = Math.ceil((String(systemPrompt).length + JSON.stringify(messages).length) / 4);
         completionTokens = Math.ceil(res.reply.length / 4);
@@ -836,6 +851,7 @@ async function executeChatCompletion({
         promptTokens,
         completionTokens,
         totalTokens,
+        isEstimatedTokens,
         estimatedCostUsd,
         fallbackActivated: i > 0,
         parameterWarnings: res.warnings,

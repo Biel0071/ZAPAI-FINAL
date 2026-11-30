@@ -16,7 +16,7 @@ import {
 import { apiService } from "@/core/services/apiService";
 import { cn } from "@/core/lib/utils";
 import { useAppStore } from "@/state/stores/appStore";
-import { ZaiAvatarRenderer } from "@/components/avatar-engine/ZaiAvatarRenderer";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { createAgentAvatar } from "@/components/avatar-engine/CharacterFactory";
 import { OverviewTabPanel } from "./evolution/OverviewTabPanel";
 import { MemoryBrainTabPanel } from "./evolution/MemoryBrainTabPanel";
@@ -24,6 +24,7 @@ import { CognitiveEvolutionTabPanel } from "./evolution/CognitiveEvolutionTabPan
 import { ResultsConversationsTabPanel } from "./evolution/ResultsConversationsTabPanel";
 import {
   type AgentOption,
+  type CognitiveEvolutionResponse,
   type EvolutionMainTab,
   type LegacyEvolutionSubTab,
   type MemoryOverviewResponse,
@@ -52,6 +53,7 @@ function mapInitialTab(tab?: LegacyEvolutionSubTab | EvolutionMainTab): Evolutio
     case "memory":
       return "memory";
     case "timeline":
+      return "timeline";
     case "cognitive":
       return "cognitive";
     case "conversations":
@@ -237,6 +239,8 @@ export function EvolutionTab({
   const [overviewData, setOverviewData] = useState<MemoryOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState<boolean>(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [timelineData, setTimelineData] = useState<CognitiveEvolutionResponse | null>(null);
+  const [runningWorkers, setRunningWorkers] = useState(false);
 
   const loadOverview = useCallback(async () => {
     const reqId = ++overviewReqRef.current;
@@ -247,18 +251,30 @@ export function EvolutionTab({
         throw new Error("Serviço de visão geral de Memória & Evolução indisponível.");
       }
       const range = resolvePeriodDates(period, customStart, customEnd);
-      const res = await apiService.getMemoryEvolutionOverview({
-        agentKey: selectedAgentKey !== "all" ? selectedAgentKey : undefined,
-        sessionId: selectedSessionId !== "all" ? selectedSessionId : undefined,
-        period: range.period,
-        start: range.start,
-        end: range.end,
-      });
+      const [res, cogRes] = await Promise.all([
+        apiService.getMemoryEvolutionOverview({
+          agentKey: selectedAgentKey !== "all" ? selectedAgentKey : undefined,
+          sessionId: selectedSessionId !== "all" ? selectedSessionId : undefined,
+          period: range.period,
+          start: range.start,
+          end: range.end,
+        }),
+        typeof apiService?.getCognitiveEvolution === "function"
+          ? apiService.getCognitiveEvolution(
+              selectedAgentKey !== "all" ? selectedAgentKey : undefined,
+              40,
+              selectedSessionId !== "all" ? selectedSessionId : undefined
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (reqId !== overviewReqRef.current) return;
       if ((res as any)?.success === false) {
         throw new Error((res as any)?.error || "Não foi possível carregar os indicadores.");
       }
       setOverviewData(res as MemoryOverviewResponse);
+      if (cogRes && (cogRes as any)?.success !== false) {
+        setTimelineData(cogRes as CognitiveEvolutionResponse);
+      }
     } catch (err) {
       if (reqId !== overviewReqRef.current) return;
       setOverviewData(null);
@@ -286,16 +302,12 @@ export function EvolutionTab({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {currentAvatarConfig ? (
-              <div className="h-11 w-11 rounded-2xl bg-[#091120] border border-emerald-500/40 flex items-center justify-center overflow-hidden shrink-0">
-                <ZaiAvatarRenderer
-                  avatar={currentAvatarConfig}
-                  state={currentAgent?.active === false || !isSessionConnected ? "IDLE" : "WORKING"}
-                  size="sm"
-                  showAura={false}
-                  showStatusBadge={false}
-                  showBrandingLayer={false}
-                />
-              </div>
+              <AgentAvatarPortrait
+                avatarConfig={currentAvatarConfig}
+                name={currentAgent?.name || selectedAgentKey || "Atendente"}
+                state={currentAgent?.active === false || !isSessionConnected ? "IDLE" : "WORKING"}
+                className="h-11 w-11 rounded-2xl border border-emerald-500/40 bg-[#091120] shrink-0"
+              />
             ) : (
               <div className="h-11 w-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
                 <Brain className="h-5 w-5" />
@@ -403,6 +415,25 @@ export function EvolutionTab({
             >
               <LayoutDashboard className="h-3.5 w-3.5 text-emerald-400" />
               <span>Visão Geral</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("timeline")}
+              className={cn(
+                "inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all shrink-0 cursor-pointer",
+                activeTab === "timeline"
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300 shadow-xs"
+                  : "border-transparent bg-background/30 text-muted-foreground hover:text-foreground hover:bg-background/60"
+              )}
+            >
+              <Clock className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Timeline Real</span>
+              {Array.isArray(timelineData?.timeline) && timelineData.timeline.length > 0 && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/70 text-foreground">
+                  {formatNumber(timelineData.timeline.length)}
+                </span>
+              )}
             </button>
 
             <button
@@ -533,6 +564,78 @@ export function EvolutionTab({
         />
       )}
 
+      {activeTab === "timeline" && (
+        <div className="rounded-2xl border border-border/80 bg-card/85 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-3">
+            <div>
+              <h4 className="text-sm font-bold text-foreground">Timeline Correlacionada de Aprendizado</h4>
+              <p className="text-xs text-muted-foreground">
+                Eventos reais de conversa, extração de memória, propostas, canário, versões e workers em background.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={runningWorkers}
+              onClick={async () => {
+                setRunningWorkers(true);
+                try {
+                  await apiService.runIntelligenceWorkers?.();
+                  setRefreshTick((t) => t + 1);
+                  await loadOverview();
+                } finally {
+                  setRunningWorkers(false);
+                }
+              }}
+              className="h-8 text-xs"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", runningWorkers && "animate-spin")} />
+              {runningWorkers ? "Processando..." : "Executar Ciclo Agora"}
+            </Button>
+          </div>
+          {!Array.isArray(timelineData?.timeline) || timelineData.timeline.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border/60 p-8 text-center text-xs text-muted-foreground">
+              Nenhum evento registrado na timeline para este filtro no PostgreSQL.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+              {timelineData.timeline.map((item) => (
+                <div key={item.id} className="rounded-xl border border-border/70 bg-background/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/30 text-emerald-300">
+                        {item.kind}
+                      </Badge>
+                      {item.agentKey && (
+                        <Badge variant="outline" className="text-[10px] border-border/70 text-foreground">
+                          Agente: {item.agentKey}
+                        </Badge>
+                      )}
+                      {item.sessionId && (
+                        <Badge variant="outline" className="text-[10px] border-cyan-500/30 text-cyan-300">
+                          Conexão: {item.sessionId}
+                        </Badge>
+                      )}
+                      {item.riskLevel && (
+                        <Badge variant="outline" className="text-[10px] border-amber-500/30 text-amber-300">
+                          {item.riskLevel === "low_risk" ? "Baixo risco" : "Requer admin"}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="font-semibold text-foreground">{item.title}</p>
+                    {item.detail && <p className="text-muted-foreground break-words">{item.detail}</p>}
+                  </div>
+                  <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+                    {formatDateTime(item.timestamp)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {activeTab === "memory" && (
         <MemoryBrainTabPanel
           agentKey={selectedAgentKey}
@@ -547,6 +650,7 @@ export function EvolutionTab({
       {activeTab === "cognitive" && (
         <CognitiveEvolutionTabPanel
           agentKey={selectedAgentKey}
+          sessionId={selectedSessionId}
           refreshTrigger={refreshTick}
           onDataChanged={() => void loadOverview()}
         />

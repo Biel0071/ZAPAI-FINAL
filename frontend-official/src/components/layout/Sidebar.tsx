@@ -68,6 +68,7 @@ const crmItems: SidebarNavItem[] = [
   { icon: ChatCircleDots, label: "Inbox", path: "/inbox", minRole: "user", badge: "LIVE", module: "inbox" },
   { icon: Broadcast, label: "Conexões", path: "/connections", minRole: "user" },
   { icon: Headset, label: "Atendente IA", path: "/attendants", minRole: "user" },
+  { icon: Brain, label: "Inteligência & Memória", path: "/memory", minRole: "admin" },
   { icon: Megaphone, label: "Campanhas", path: "/campaigns", minRole: "user", module: "campaigns" },
   { icon: Users, label: "Contatos", path: "/contacts", minRole: "user", module: "contacts" },
 ];

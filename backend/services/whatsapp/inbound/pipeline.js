@@ -44,6 +44,9 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
     return null;
   }
 
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para baixar mídia.');
+
   try {
     const { downloadContentFromMessage, downloadMediaMessage } = await import('@whiskeysockets/baileys');
 
@@ -52,9 +55,9 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
       downloadMediaMessage,
       mediaMessage,
       mediaType,
-      tenantId: companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+      tenantId: scopedCompanyId,
       // History jobs are bounded independently of realtime media handling.
-      maxBytes: companyId ? 25 * 1024 * 1024 : undefined,
+      maxBytes: 25 * 1024 * 1024,
     });
 
     if (!downloaded) {
@@ -77,6 +80,8 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
 }
 
 async function extractIncomingMessage(messageData = {}, options = {}) {
+  const scopedCompanyId = String(options.companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada.');
   const phone = messageData.key?.remoteJid;
   const name = messageData.pushName || 'Unknown';
   const receivedAt = new Date().toISOString();
@@ -111,7 +116,7 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
   const mediaUrl = mediaInfo?.url || null;
 
   return {
-    companyId: options.companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+    companyId: scopedCompanyId,
     externalMessageId: messageData.key?.id || null,
     remoteJid: messageData.key?.remoteJid || null,
     receivedAt,
@@ -217,8 +222,10 @@ function shouldProcessGlobalMessageId(messageId = '') {
   return messageDedupeService.markSeen('inbound_event', messageId);
 }
 
-async function persistRealtimeMessage({ incomingMessage, sessionId }) {
-  const payload = await extractIncomingMessage(incomingMessage);
+async function persistRealtimeMessage({ incomingMessage, sessionId, companyId }) {
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para persistência realtime.');
+  const payload = await extractIncomingMessage(incomingMessage, { companyId: scopedCompanyId });
 
   if (!payload?.phone || (!payload.text && !payload.mediaType)) {
     return null;
@@ -255,7 +262,9 @@ async function persistRealtimeMessage({ incomingMessage, sessionId }) {
   });
 }
 
-async function persistInboundMessageFallback(sessionId, incomingMessage, debugPayload) {
+async function persistInboundMessageFallback(sessionId, incomingMessage, debugPayload, companyId) {
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para persistência de fallback.');
   const phone = debugPayload.phone;
 
   if (!phone) {
@@ -272,7 +281,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   const text = parsedText || (resolvedType !== 'text' ? `[${resolvedType}]` : '');
 
   const conversation = await conversationRepository.findOrCreateConversationByPhone({
-    companyId: process.env.DEFAULT_COMPANY_ID || 'default',
+    companyId: scopedCompanyId,
     contactName: incomingMessage.pushName || phone,
     lastMessage: text,
     lastMessageType: resolvedType,
@@ -286,6 +295,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   }
 
   const savedMessage = await messageRepository.create({
+    companyId: scopedCompanyId,
     content: text,
     conversationId: conversation.id,
     createdAt: new Date(debugPayload.timestamp).toISOString(),
@@ -314,7 +324,8 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
       session_id: sessionId,
       status: 'open',
       unreadCount: (Number(conversation.unreadCount) || 0) + 1,
-    }
+    },
+    scopedCompanyId
   );
 
   return {

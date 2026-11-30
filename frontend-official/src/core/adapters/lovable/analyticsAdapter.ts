@@ -46,7 +46,7 @@ export function createAnalyticsLovableViewModel(params: {
 }): AnalyticsLovableViewModel {
   const { metrics, conversationCount, conversations = [] } = params;
   const messages = resolveMetric(metrics, ['messagesToday', 'todayMessages', 'messages']);
-  const active = resolveMetric(metrics, ['activeChats', 'activeConversations', 'chats']);
+  const active = resolveMetric(metrics, ['inboxQueue', 'openConversations', 'activeChats', 'activeConversations', 'chats']);
   const ai = resolveMetric(metrics, ['aiResponses', 'ai', 'botResponses']);
   const rawConversationsTotal = resolveMetric(metrics, ['totalConversations', 'leads', 'conversationCount']) ?? (metrics ? conversationCount : null);
   const format = (value: number | null) => value === null ? '—' : value.toLocaleString('pt-BR');
@@ -84,9 +84,9 @@ export function createAnalyticsLovableViewModel(params: {
   }
 
   const totalCategorized = temperatures.hot + temperatures.warm + temperatures.cold;
-  const conversationsTotal = totalCategorized > 0
-    ? totalCategorized
-    : (rawConversationsTotal ?? (conversations.length > 0 ? conversations.length : null));
+  const conversationsTotal = rawConversationsTotal !== null
+    ? Math.max(rawConversationsTotal, totalCategorized)
+    : (totalCategorized > 0 ? totalCategorized : (conversations.length > 0 ? conversations.length : null));
 
   let participation = '—';
   if (messages !== null && messages > 0 && ai !== null && ai > 0) {
@@ -146,16 +146,18 @@ export function createAnalyticsLovableViewModel(params: {
           });
         }
       } else {
-        // Agrupamento por dia (DD/MM)
+        // Agrupamento cronológico por dia (DD/MM) — mais antigo para mais recente
+        const ordered = [...conversations]
+          .map((c) => ({ c, t: getConvTime(c) }))
+          .filter((item) => item.t > 0)
+          .sort((a, b) => a.t - b.t);
         const dayMap = new Map<string, { msgs: number; ai: number }>();
-        for (const c of conversations) {
-          const t = getConvTime(c);
-          if (t === 0) continue;
+        for (const { c, t } of ordered) {
           const d = new Date(t);
           const key = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
           const current = dayMap.get(key) || { msgs: 0, ai: 0 };
           current.msgs++;
-          if (c.isAI || c.aiEnabled || c.ai_enabled || Boolean(c.agent_name) || Boolean(c.assignedAgentName) || c.tags?.some(t => t.toLowerCase().includes("ia") || t.toLowerCase().includes("bot") || t.toLowerCase().includes("camila"))) {
+          if (c.isAI || c.aiEnabled || c.ai_enabled || Boolean(c.agent_name) || Boolean(c.assignedAgentName) || c.tags?.some(tag => tag.toLowerCase().includes("ia") || tag.toLowerCase().includes("bot") || tag.toLowerCase().includes("camila"))) {
             current.ai++;
           }
           dayMap.set(key, current);

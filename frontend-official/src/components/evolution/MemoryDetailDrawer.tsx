@@ -80,6 +80,9 @@ export const MemoryDetailDrawer: React.FC<MemoryDetailDrawerProps> = ({
 
   const facts = memory.facts || [];
   const connections = memory.connections || [];
+  const confidencePct = typeof memory.confidence === "number" && Number.isFinite(memory.confidence)
+    ? Math.round(memory.confidence <= 1 ? memory.confidence * 100 : memory.confidence)
+    : null;
 
   return (
     <aside
@@ -120,8 +123,8 @@ export const MemoryDetailDrawer: React.FC<MemoryDetailDrawerProps> = ({
             {badgeInfo.label}
           </Badge>
           <span className="text-[11px] font-mono font-bold text-emerald-400 flex items-center gap-1">
-            {typeof memory.confidence === "number" && Number.isFinite(memory.confidence) && <CheckCircle2 className="h-3 w-3" />}
-            Assertividade {typeof memory.confidence === "number" && Number.isFinite(memory.confidence) ? `${memory.confidence}%` : "—"}
+            {confidencePct !== null && <CheckCircle2 className="h-3 w-3" />}
+            Assertividade {confidencePct !== null ? `${confidencePct}%` : "—"}
           </span>
         </div>
 

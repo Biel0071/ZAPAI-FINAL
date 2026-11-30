@@ -3,7 +3,7 @@ import type { ChibiRig } from "./buildBody";
 import type { HoldPose } from "./buildAccessories";
 import type { PoseId } from "./slotCatalog";
 
-export type Movement3D = "idle" | "walk" | "wave" | "pose" | "spin360";
+export type Movement3D = "idle" | "walk" | "run" | "wave" | "pose" | "spin360";
 
 export type AvatarAnimState =
   | "idle"
@@ -152,7 +152,7 @@ export function resolveAnimStateFromProps(
   movement3D?: Movement3D,
   operationalState?: AnimationState | string,
 ): AvatarAnimState {
-  if (movement3D === "walk") return "walk";
+  if (movement3D === "walk" || movement3D === "run") return "walk";
   if (movement3D === "wave") return "wave";
   if (movement3D === "pose") return "pose";
 

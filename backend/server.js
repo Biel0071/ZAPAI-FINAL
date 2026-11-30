@@ -1005,9 +1005,20 @@ app.post('/api/ai/memory/flush', async (req, res) => {
 });
 
 app.post('/api/contacts/intelligence-sweep', async (req, res) => {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) {
+    return sendSafeJson(res, { success: false, error: 'Autenticação da empresa obrigatória.' }, 401);
+  }
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return sendSafeJson(res, { success: false, error: 'Acesso administrativo da empresa obrigatório.' }, 403);
+  }
+
   try {
     const contactIntelligenceDaemon = require('./services/contactIntelligenceDaemon');
-    const companyId = req.companyId || req.authTenantId || req.body?.companyId || 'default';
     const hoursBack = Number(req.body?.hoursBack) || 48;
     const limit = Number(req.body?.limit) || 500;
     const result = await contactIntelligenceDaemon.runDailyContactDetection({ companyId, hoursBack, limit, io });
@@ -1761,6 +1772,10 @@ async function bootstrap() {
         }
       }, 15 * 60 * 1000); // every 15 minutes
       workerSupervisor.startWorker('human_attendance_learner');
+
+      // Durable Background Intelligence Pipeline (7-layer consolidation, pattern discovery, evaluation & canary monitor)
+      const { registerIntelligenceWorkers } = require('./src/infrastructure/workers/intelligencePipelineWorkers');
+      registerIntelligenceWorkers(workerSupervisor, { intervalMs: 10 * 60 * 1000 });
 
       // Phase 9: Campaign Scheduler, AI Evolution, and Algorithmic AI Follow-Up
       campaignScheduler.startCampaignScheduler(io);

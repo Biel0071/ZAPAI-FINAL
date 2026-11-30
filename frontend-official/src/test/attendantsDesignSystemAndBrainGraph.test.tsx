@@ -2,8 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { AttendantItemCard } from "@/components/attendants/AttendantItemCard";
+import { DigitalTeamView } from "@/components/ai/DigitalTeamView";
 import { AddAttendantCard } from "@/components/attendants/AddAttendantCard";
 import { EXAMPLE_ATTENDANTS } from "@/components/attendants/exampleAttendants";
+import { getAvatar3DSnapshotVersion } from "@/components/avatar-engine/avatar3d/look3d";
 import { MemoryDetailDrawer, type MemoryNodeData } from "@/components/evolution/MemoryDetailDrawer";
 import { ActiveBrainGraph } from "@/components/evolution/ActiveBrainGraph";
 import { Pagination } from "@/components/ui/pagination";
@@ -34,6 +36,23 @@ async function renderComponent(element: React.ReactNode) {
 }
 
 describe("ZAI CRM — Design System & Attendants Real vs Example Separation", () => {
+  it("does not invent a team member or performance numbers when no attendant data exists", async () => {
+    await renderComponent(
+      <DigitalTeamView
+        agents={[]}
+        onSelectAgent={() => undefined}
+        onOpenNewAgentWizard={() => undefined}
+      />
+    );
+
+    expect(container.textContent).toContain("Nenhum atendente digital cadastrado nesta empresa.");
+    expect(container.textContent).not.toContain("Camila");
+    expect(container.textContent).not.toContain("127");
+    expect(container.textContent).not.toContain("98%");
+    expect(container.textContent).not.toContain("38");
+    expect(container.textContent).toContain("Sem métrica disponível");
+  });
+
   it("renders a REAL attendant with solid styling, status indicator, and Edit action", async () => {
     const handleSelect = vi.fn();
     const handleEdit = vi.fn();
@@ -72,6 +91,36 @@ describe("ZAI CRM — Design System & Attendants Real vs Example Separation", ()
       editBtn?.click();
     });
     expect(handleEdit).toHaveBeenCalled();
+  });
+
+  it("shows the saved 3D portrait in a square face-and-shoulders viewport", async () => {
+    const avatar = { agentId: "camila", body: "female" as const };
+    const portrait = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLItAAAAABJRU5ErkJggg==";
+
+    await renderComponent(
+      <AttendantItemCard
+        attendant={{
+          id: "agent-camila",
+          key: "camila",
+          name: "Camila",
+          isExample: false,
+          avatarConfig: {
+            ...avatar,
+            snapshotDataUrl: portrait,
+            snapshotVersion: getAvatar3DSnapshotVersion(avatar),
+          },
+        }}
+        isSelected={false}
+        onSelect={() => undefined}
+      />
+    );
+
+    const snapshot = container.querySelector<HTMLImageElement>("[data-avatar-snapshot='true']");
+    const viewport = container.querySelector<HTMLElement>("[data-attendant-avatar-portrait='true']");
+    expect(snapshot?.src).toBe(portrait);
+    expect(viewport?.className).toContain("h-[68px]");
+    expect(viewport?.className).toContain("w-[68px]");
+    expect(container.querySelector("[data-avatar-portrait-pending='true']")).toBeNull();
   });
 
   it("renders an EXAMPLE attendant with dashed styling, Exemplo badge, and Ver Modelo action", async () => {

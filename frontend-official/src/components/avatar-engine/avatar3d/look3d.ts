@@ -12,6 +12,7 @@ import {
   type NormalizedAccessorySubSlots,
   type PoseId,
 } from "./slotCatalog";
+import { getActiveAvatarEngine } from "./avatarEngineFlag";
 
 export type HairStyle3D =
   | "none"
@@ -288,4 +289,41 @@ export function resolveAvatarLook3D(
     accent,
     logo: norm.branding.logo || "ZAI",
   };
+}
+
+/** Stable cache key for a portrait rendered from the current 3D composition. */
+export function getAvatar3DSnapshotVersion(
+  avatar: Partial<AgentAvatarConfig>,
+  brandColor?: string,
+): string {
+  const composition = normalizeAvatarComposition(avatar);
+  const visualInput = {
+    renderer: getActiveAvatarEngine(),
+    revision: "portrait-v1",
+    renderStyle: avatar.renderStyle || null,
+    body: composition.body,
+    skin: composition.skin,
+    hair: composition.hair,
+    hairColor: composition.hairColor,
+    face: composition.face,
+    facialHair: composition.facialHair,
+    upperBody: composition.upperBody,
+    lowerBody: composition.lowerBody,
+    footwear: composition.footwear,
+    uniform: composition.uniform,
+    style: composition.style,
+    poseId: composition.poseId,
+    accessorySubSlots: composition.accessorySubSlots,
+    workObject: composition.workObject,
+    branding: composition.branding,
+    brandColor: brandColor || null,
+    resolvedLook: resolveAvatarLook3D(avatar, brandColor),
+  };
+  const serialized = JSON.stringify(visualInput);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < serialized.length; index += 1) {
+    hash = Math.imul(hash ^ serialized.charCodeAt(index), 0x01000193);
+  }
+
+  return `${visualInput.renderer}:${visualInput.revision}:${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }

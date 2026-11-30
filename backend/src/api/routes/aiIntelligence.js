@@ -1,6 +1,5 @@
 const express = require('express');
 
-const controller = require('../controllers/aiIntelligenceController');
 const aiMemoryEvolutionService = require('../../../services/aiMemoryEvolutionService');
 
 const router = express.Router();
@@ -14,15 +13,28 @@ function requireTenant(req, res) {
   return companyId;
 }
 
-router.get('/ai/intelligence/panel', controller.getPanel);
-router.post('/ai/intelligence/analyze', controller.analyze);
-router.get('/ai/intelligence/memory', controller.listMemory);
-router.get('/ai/intelligence/memory/:contactId', controller.getMemory);
-router.get('/ai/intelligence/improvements', controller.listImprovements);
-router.post('/ai/intelligence/improvements/:id/approve', controller.approveImprovement);
-router.post('/ai/intelligence/improvements/:id/applied', controller.markImprovementApplied);
-router.post('/ai/intelligence/improvements/:id/ignore', controller.ignoreImprovement);
-router.post('/ai/intelligence/docs/refresh', controller.refreshDocs);
+function requireCompanyAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return res.status(403).json({ success: false, error: 'Acesso administrativo da empresa obrigatório.' });
+  }
+  return next();
+}
+
+// The old endpoints read process-global state and cannot guarantee tenant isolation.
+// No frontend callers remain; retire them rather than exposing shared data.
+router.use('/ai/intelligence', requireCompanyAdmin, (_req, res) => res.status(410).json({
+  success: false,
+  error: 'Este endpoint foi descontinuado. Utilize /ai/memory-evolution.',
+}));
+
+router.use('/ai/memory-evolution', requireCompanyAdmin);
 
 // Reorganized Memory & Controlled Evolution Enterprise API
 router.get('/ai/memory-evolution/overview', async (req, res) => {
@@ -39,7 +51,8 @@ router.get('/ai/memory-evolution/overview', async (req, res) => {
     });
     return res.status(200).json({ success: true, ...data });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message });
+    console.error('[aiMemoryEvolution] overview failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar a evolução agora.' });
   }
 });
 
@@ -52,6 +65,8 @@ router.get('/ai/memory-evolution/memories', async (req, res) => {
       agentKey: req.query.agentKey || null,
       sessionId: req.query.sessionId || null,
       category: req.query.category || null,
+      memoryLayer: req.query.memoryLayer || null,
+      includeArchived: String(req.query.includeArchived || '').toLowerCase() === 'true',
       search: req.query.search || '',
       status: req.query.status || 'all',
       scope: req.query.scope || 'all',
@@ -64,13 +79,50 @@ router.get('/ai/memory-evolution/memories', async (req, res) => {
   }
 });
 
+router.post('/ai/memory-evolution/memories/:id/archive', async (req, res) => {
+  const companyId = requireTenant(req, res);
+  if (!companyId) return;
+  try {
+    const archived = req.body?.archived !== false;
+    const memory = await aiMemoryEvolutionService.archiveMemory({
+      companyId,
+      id: req.params.id,
+      archived,
+      actor: req.auth || {},
+    });
+    if (!memory) return res.status(404).json({ success: false, error: 'Memória não encontrada nesta empresa.' });
+    return res.status(200).json({ success: true, memory });
+  } catch (error) {
+    return res.status(error.status || 400).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/ai/memory-evolution/workers/run', async (req, res) => {
+  const companyId = requireTenant(req, res);
+  if (!companyId) return;
+  try {
+    const { runTenantIntelligenceCycle } = require('../../infrastructure/workers/intelligencePipelineWorkers');
+    const result = await runTenantIntelligenceCycle({ companyId });
+    return res.status(200).json({ success: Boolean(result?.ok), ...result });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error?.message || 'Falha ao executar ciclo de inteligência.' });
+  }
+});
+
 router.post('/ai/memory-evolution/memories', async (req, res) => {
   const companyId = requireTenant(req, res);
   if (!companyId) return;
   try {
+    const input = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const memory = await aiMemoryEvolutionService.createMemory({
+      agentKey: input.agentKey,
+      sessionId: input.sessionId,
+      memoryScope: input.memoryScope,
+      category: input.category,
+      title: input.title,
+      content: input.content,
+      confidence: input.confidence,
       companyId,
-      ...(req.body || {}),
       actor: req.auth || {},
     });
     return res.status(201).json({ success: true, memory });
@@ -83,10 +135,11 @@ router.patch('/ai/memory-evolution/memories/:id', async (req, res) => {
   const companyId = requireTenant(req, res);
   if (!companyId) return;
   try {
+    const input = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const memory = await aiMemoryEvolutionService.updateMemory({
+      ...input,
       companyId,
       id: req.params.id,
-      ...(req.body || {}),
       actor: req.auth || {},
     });
     if (!memory) return res.status(404).json({ success: false, error: 'Memória não encontrada nesta empresa.' });
@@ -104,7 +157,8 @@ router.delete('/ai/memory-evolution/memories/:id', async (req, res) => {
     if (!removed) return res.status(404).json({ success: false, error: 'Memória não encontrada nesta empresa.' });
     return res.status(200).json({ success: true });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message });
+    console.error('[aiMemoryEvolution] memory deletion failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível remover a memória agora.' });
   }
 });
 
@@ -115,11 +169,13 @@ router.get('/ai/memory-evolution/cognitive', async (req, res) => {
     const data = await aiMemoryEvolutionService.listEvolutionPipeline({
       companyId,
       agentKey: req.query.agentKey || null,
+      sessionId: req.query.sessionId || null,
       limit: Number(req.query.limit) || 60,
     });
     return res.status(200).json({ success: true, ...data });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message });
+    console.error('[aiMemoryEvolution] cognitive pipeline failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar o histórico de evolução agora.' });
   }
 });
 

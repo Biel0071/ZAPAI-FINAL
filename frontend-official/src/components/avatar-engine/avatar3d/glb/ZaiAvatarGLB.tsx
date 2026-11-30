@@ -9,7 +9,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { createContactShadowTexture } from "../materials";
 import { supportsWebGL } from "../webglSupport";
-import { preloadAvatarGLBPacks } from "./avatarGLBPackCache";
+import { getActiveAvatarEngine, type AvatarEngineKind } from "../avatarEngineFlag";
+import { preloadAvatarGLBPacks, type GLBPackVariant } from "./avatarGLBPackCache";
 import { resolveGLBCompositionPlan } from "./avatarGLBMapping";
 import { composeGLBAvatarCharacter, type ComposedGLBCharacter } from "./avatarGLBCompositor";
 import type { CameraPreset, ZaiAvatar3DProps } from "../ZaiAvatar3D";
@@ -24,11 +25,20 @@ function shortestAngle(delta: number): number {
   return Math.atan2(Math.sin(delta), Math.cos(delta));
 }
 
-function getGLBCameraTargetForPreset(preset: CameraPreset): {
+function getGLBCameraTargetForPreset(
+  preset: CameraPreset,
+  variant: GLBPackVariant = "virtual_world",
+): {
   targetY: number;
   distance: number;
   pitch: number;
 } {
+  if (variant === "virtual_world") {
+    if (preset === "portrait") {
+      return { targetY: 1.13, distance: 1.32, pitch: 0.03 };
+    }
+    return { targetY: 0.72, distance: 3.10, pitch: 0.08 };
+  }
   if (preset === "portrait") {
     return { targetY: 1.44, distance: 1.72, pitch: 0.04 };
   }
@@ -95,6 +105,7 @@ export function ZaiAvatarGLB({
   spinPaused = false,
   enableCameraControls,
   cameraPreset = "full",
+  engineOverride,
   onReady,
   onSnapshotReady,
   className,
@@ -105,6 +116,14 @@ export function ZaiAvatarGLB({
   const hostRef = useRef<HTMLDivElement>(null);
   const [unsupported] = useState(() => typeof window === "undefined" || !supportsWebGL());
   const [loadFailed, setLoadFailed] = useState(false);
+  const [glbReady, setGlbReady] = useState(false);
+  const resolvedEngine: AvatarEngineKind = engineOverride ?? getActiveAvatarEngine();
+  const glbVariant: GLBPackVariant =
+    resolvedEngine === "glb_aaa"
+      ? "glb_aaa"
+      : resolvedEngine === "glb"
+        ? "glb"
+        : "virtual_world";
 
   const plan = useMemo(
     () =>
@@ -121,7 +140,7 @@ export function ZaiAvatarGLB({
 
   const effectiveCameraControls = enableCameraControls ?? !controlled;
   const effectiveSpin = spinContinuous || movement3D === "spin360";
-  const initCam = getGLBCameraTargetForPreset(cameraPreset);
+  const initCam = getGLBCameraTargetForPreset(cameraPreset, glbVariant);
 
   const stateRef = useRef({
     plan,
@@ -162,14 +181,14 @@ export function ZaiAvatarGLB({
   } | null>(null);
 
   useEffect(() => {
-    const cfg = getGLBCameraTargetForPreset(cameraPreset);
+    const cfg = getGLBCameraTargetForPreset(cameraPreset, glbVariant);
     stateRef.current.targetY = cfg.targetY;
     stateRef.current.cameraDistance = cfg.distance;
     stateRef.current.cameraPitch = cfg.pitch;
     if (cameraPreset === "reset" || cameraPreset === "portrait") {
       stateRef.current.cameraYaw = 0;
     }
-  }, [cameraPreset]);
+  }, [cameraPreset, glbVariant]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -250,7 +269,7 @@ export function ZaiAvatarGLB({
       const prevQuat = camera.quaternion.clone();
       const prevStageRotY = stage.rotation.y;
 
-      const snapCam = getGLBCameraTargetForPreset(preset);
+      const snapCam = getGLBCameraTargetForPreset(preset, glbVariant);
       stage.rotation.y = 0;
       camera.position.set(0, snapCam.targetY + Math.sin(snapCam.pitch) * snapCam.distance, Math.cos(snapCam.pitch) * snapCam.distance);
       camera.lookAt(0, snapCam.targetY, 0);
@@ -368,17 +387,32 @@ export function ZaiAvatarGLB({
     };
     tick();
 
-    preloadAvatarGLBPacks()
+    preloadAvatarGLBPacks(glbVariant)
       .then((packs) => {
         if (disposed || !runtimeRef.current) return;
         const char = composeGLBAvatarCharacter(packs, stateRef.current.plan);
+        if (glbVariant === "glb_aaa") {
+          char.root.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(char.root);
+          const height = box.max.y - box.min.y;
+          if (Number.isFinite(height) && height > 0.001 && (height < 1.1 || height > 2.3)) {
+            const factor = 1.65 / height;
+            char.root.scale.multiplyScalar(factor);
+            char.root.updateMatrixWorld(true);
+            const scaledBox = new THREE.Box3().setFromObject(char.root);
+            char.root.position.y -= scaledBox.min.y;
+          } else if (Number.isFinite(box.min.y) && Math.abs(box.min.y) > 0.05) {
+            char.root.position.y -= box.min.y;
+          }
+        }
         runtimeRef.current.stage.add(char.root);
         runtimeRef.current.character = char;
+        setGlbReady(true);
 
         stateRef.current.onReady?.({
           captureSnapshot,
           resetCamera: () => {
-            const cfg = getGLBCameraTargetForPreset("reset");
+            const cfg = getGLBCameraTargetForPreset("reset", glbVariant);
             stateRef.current.cameraYaw = 0;
             stateRef.current.cameraPitch = cfg.pitch;
             stateRef.current.cameraDistance = cfg.distance;
@@ -457,7 +491,8 @@ export function ZaiAvatarGLB({
     <div
       ref={hostRef}
       className={className}
-      data-avatar-engine="glb"
+      data-avatar-engine={resolvedEngine}
+      data-avatar-glb-ready={glbReady ? "true" : "false"}
       data-avatar-renderer="3d"
       data-avatar-movement={movement3D}
       data-avatar-state={plan.animState}

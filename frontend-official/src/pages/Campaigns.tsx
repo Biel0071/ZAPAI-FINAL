@@ -52,6 +52,7 @@ import { CampaignsView, type CampaignsTab } from "@/pages/lovable/pages/Campaign
 import { CampaignContextInput } from '@/components/campaigns/CampaignContextInput';
 import { CampaignPreview, type StructuredCampaignPayload } from '@/components/campaigns/CampaignPreview';
 import { AIAssistantAvatar } from '@/components/brand/AIAssistantAvatar';
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { ConversionHeatmap } from "@/components/campaigns/ConversionHeatmap";
 import { Stepper } from "@/components/campaigns/Stepper";
 import { LeadKnowledgeGraph } from "@/components/contacts/LeadKnowledgeGraph";
@@ -556,16 +557,12 @@ export default function Campaigns() {
       setCampaigns(Array.isArray(campaignList) ? campaignList : []);
       setQuickReplies(Array.isArray(quickRepliesData) ? quickRepliesData : []);
       const loadedAgents = Array.isArray(agentsData?.agents) ? agentsData.agents : [];
-      setAiAgents(loadedAgents);
-      setSelectedAiAgentKey((current) =>
-        current ||
-        String(
-          loadedAgents.find((agent) => agent.active !== false && String(agent.key || "").toLowerCase() !== "zaibot")?.key ||
-          loadedAgents.find((agent) => agent.active !== false)?.key ||
-          loadedAgents[0]?.key ||
-          ""
-        )
-      );
+      const campaignAgents = loadedAgents.filter((agent) => !agent.isPlatformAssistant && String(agent.key || "").toLowerCase() !== "zaibot");
+      setAiAgents(campaignAgents);
+      setSelectedAiAgentKey((current) => {
+        if (current && campaignAgents.some((agent) => String(agent.key || agent.name || "") === current)) return current;
+        return String(campaignAgents.find((agent) => agent.active !== false)?.key || campaignAgents[0]?.key || "");
+      });
       if (!options?.silent) setLoading(false);
 
       const [contactList, conversationsData] = await Promise.all([
@@ -2028,7 +2025,7 @@ export default function Campaigns() {
                           <div className="rounded-2xl border border-border/70 bg-card/60 p-5 shadow-lg space-y-4 animate-fade-in shrink-0">
                             <CampaignPreview
                               payload={aiGeneratedCampaign}
-                              attendantName={aiAgents.find(a => (a.key || a.name) === selectedAiAgentKey)?.name || "Camila • Especialista ZAI"}
+                              attendantName={aiAgents.find(a => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Atendente"}
                               onApplyCampaign={(structured) => {
                                 if (structured.name || structured.campaignName) setCampaignName(structured.name || structured.campaignName || "");
                                 if (structured.steps) {
@@ -2066,16 +2063,13 @@ export default function Campaigns() {
                                 <div className="relative shrink-0">
                                   {(() => {
                                     const selectedAgentObj = aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey);
-                                    const spriteId =
-                                      selectedAgentObj?.avatarConfig?.catalogSpriteId ||
-                                      (selectedAgentObj?.avatarConfig?.body === "male" ? "sprite_r1_c1" : "sprite_r2_c1");
-                                    const agentAvatarUrl =
-                                      selectedAgentObj?.avatarUrl ||
-                                      `/assets/avatar_factory/catalog/${spriteId}_clean.png`;
                                     return (
-                                      <div className="w-8 h-8 rounded-full overflow-hidden bg-primary/10 border border-primary/30 flex items-center justify-center">
-                                        <img src={agentAvatarUrl} alt={selectedAgentObj?.name || "Camila"} className="w-full h-full object-cover object-top" />
-                                      </div>
+                                      <AgentAvatarPortrait
+                                        avatarConfig={selectedAgentObj?.avatarConfig}
+                                        name={selectedAgentObj?.name || "Atendente"}
+                                        state="WORKING"
+                                        className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10"
+                                      />
                                     );
                                   })()}
                                   <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-500 border border-background" />
@@ -2083,14 +2077,14 @@ export default function Campaigns() {
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-xs font-bold text-foreground truncate">
-                                      {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Camila"}
+                                      {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Atendente"}
                                     </span>
                                     <Badge variant="outline" className="text-[9px] px-1 py-0 h-4 border-emerald-500/40 text-emerald-400 bg-emerald-500/10">
                                       IA
                                     </Badge>
                                   </div>
                                   <span className="text-[10px] text-muted-foreground block truncate">
-                                    {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.role || "Vendas / Comercial"}
+                                    {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.role || "Função não definida"}
                                   </span>
                                 </div>
                               </div>
@@ -2208,7 +2202,16 @@ export default function Campaigns() {
                               </div>
                               <div className="rounded-xl border border-border/50 bg-background/40 p-2.5">
                                 <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Estimativa Envio</span>
-                                <span className="font-mono font-bold text-emerald-400 text-sm">~1h 45m</span>
+                                <span className="font-mono font-bold text-emerald-400 text-sm">
+                                  {(() => {
+                                    const queued = selectedContactIds.length > 0 ? selectedContactIds.length : contacts.length;
+                                    if (queued <= 0) return "0 min";
+                                    const totalMin = Math.max(1, Math.round((queued * 112) / 60));
+                                    const h = Math.floor(totalMin / 60);
+                                    const m = totalMin % 60;
+                                    return h > 0 ? `~${h}h ${m}m` : `~${m} min`;
+                                  })()}
+                                </span>
                               </div>
                             </div>
 

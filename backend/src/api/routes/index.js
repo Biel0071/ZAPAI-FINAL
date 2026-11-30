@@ -25,6 +25,7 @@ const storesRouter = require('./stores');
 const webBridgeRouter = require('./webBridgeRoutes');
 const quoteRouter = require('./quoteRoutes');
 const companyManagementRouter = require('./companyManagement');
+const agentFactoryRouter = require('./agentFactoryRoutes');
 
 // ── NEW: Frontend-compatibility routers ──────────────────────────────────────
 const logsRouter = require('./logs');
@@ -182,6 +183,10 @@ function registerRoutes(app, options = {}) {
   // /api/quotes — Commercial Quotes & Budgets Engine
   app.use('/api/quotes', quoteRouter);
   app.use('/quotes', quoteRouter);
+
+  // /api/agent-factory — Universal Agent Factory & Capability Matrix
+  app.use('/api/agent-factory', agentFactoryRouter);
+  app.use('/agent-factory', agentFactoryRouter);
 }
 
 module.exports = {

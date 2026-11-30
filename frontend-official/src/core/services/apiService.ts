@@ -262,6 +262,9 @@ export interface MetricsSummary {
   totalMessages?: number;
   messages?: number;
   activeChats?: number;
+  openConversations?: number;
+  inboxQueue?: number;
+  totalConversations?: number;
   chats?: number;
   aiResponses?: number;
   ai?: number;
@@ -305,6 +308,8 @@ export interface AILogEntry {
 export interface AIMetricsResponse {
   data?: AIMetricsResponse;
   tokensToday?: number;
+  tokens30d?: number;
+  tokensTotal?: number;
   promptTokensToday?: number;
   completionTokensToday?: number;
   messagesToday?: number;
@@ -529,7 +534,6 @@ export interface MemoryEntry {
 }
 
 export interface MemoryAnalytics {
-  totalTokens?: number;
   totalContacts: number;
   totalMessages: number;
   totalAudioRequests: number;
@@ -540,6 +544,64 @@ export interface MemoryAnalytics {
   };
   intents: Record<string, number>;
   topTags: Array<{ tag: string; count: number }>;
+}
+
+export interface MemoryEvolutionOverview {
+  success: boolean;
+  dataOrigin?: { companyId?: string; source?: string; lastUpdatedAt?: string | null };
+  accumulated?: { conversationsTotal?: number; activeMemories?: number; objectionsIdentified?: number; strategiesActive?: number };
+  periodMetrics?: { conversationsAnalyzed?: number; recentLearnings?: number; aiTurnsExecuted?: number; customerContinuedTurns?: number };
+  pending?: { identifiedLearnings?: number; awaitingApproval?: number; totalPendingAnalysis?: number };
+  applied?: { provenImprovements?: number; activePlaybooks?: number };
+}
+
+export interface CognitiveEvolutionEvent {
+  id: string | number;
+  title: string;
+  patternType?: string;
+  beforeBehavior?: string | null;
+  afterBehavior?: string;
+  stage: string;
+  status?: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface CognitiveEvolutionVersion {
+  id: string | number;
+  reason?: string;
+  version_number?: number | null;
+  change_scope?: string | null;
+  created_at?: string | null;
+  summary?: { tone?: string | null; [key: string]: unknown } | null;
+  evidence?: { distinctConversations?: number; experienceEventIds?: number[] } | null;
+}
+
+export interface CognitiveExperienceEvent {
+  id: string | number;
+  conversationId: string | number;
+  customerUtterance?: string | null;
+  intentDetected?: string | null;
+  strategyApplied?: string | null;
+  aiReply?: string | null;
+  customerReplied?: boolean;
+  humanIntervened?: boolean;
+  humanCorrectionText?: string | null;
+  feedbackRating?: string | null;
+  feedbackCategory?: string | null;
+  createdAt?: string | null;
+  title: string;
+}
+
+export interface CognitiveEvolutionResponse {
+  success: boolean;
+  identified: CognitiveEvolutionEvent[];
+  pendingApproval: CognitiveEvolutionEvent[];
+  applied: CognitiveEvolutionEvent[];
+  history: CognitiveEvolutionEvent[];
+  versions: CognitiveEvolutionVersion[];
+  events: CognitiveExperienceEvent[];
+  counts: { identified: number; pendingApproval: number; applied: number; rolledBackOrRejected: number };
 }
 
 export interface AdvancedAISettings {
@@ -2121,7 +2183,7 @@ export const apiService = {
         topic: string;
         topicLabel: string;
         customerUtterance: string;
-        goldenReply: string;
+        referenceReply: string;
         recommendedCta: string;
         naturalnessRating: string | null;
         learnedAt: string;
@@ -2396,19 +2458,21 @@ export const apiService = {
     if (params.period) qs.set("period", params.period);
     if (params.start) qs.set("start", params.start);
     if (params.end) qs.set("end", params.end);
-    return request<{ success: boolean; [key: string]: any }>({ endpoint: `/ai/memory-evolution/overview?${qs.toString()}`, method: "GET" });
+    return request<MemoryEvolutionOverview>({ endpoint: `/ai/memory-evolution/overview?${qs.toString()}`, method: "GET" });
   },
 
-  async listEnterpriseMemories(params: { agentKey?: string | null; sessionId?: string | null; category?: string | null; search?: string; status?: string; scope?: string; limit?: number } = {}) {
+  async listEnterpriseMemories(params: { agentKey?: string | null; sessionId?: string | null; category?: string | null; memoryLayer?: string | null; includeArchived?: boolean; search?: string; status?: string; scope?: string; limit?: number } = {}) {
     const qs = new URLSearchParams();
     if (params.agentKey) qs.set("agentKey", params.agentKey);
     if (params.sessionId) qs.set("sessionId", params.sessionId);
     if (params.category) qs.set("category", params.category);
+    if (params.memoryLayer) qs.set("memoryLayer", params.memoryLayer);
+    if (params.includeArchived) qs.set("includeArchived", "true");
     if (params.search) qs.set("search", params.search);
     if (params.status) qs.set("status", params.status);
     if (params.scope) qs.set("scope", params.scope);
     if (params.limit) qs.set("limit", String(params.limit));
-    return request<{ success: boolean; categories: Record<string, string>; items: any[]; categoryCounts: Record<string, { total: number; active: number }> }>({
+    return request<{ success: boolean; categories: Record<string, string>; layerLabels?: Record<string, string>; items: any[]; categoryCounts: Record<string, { total: number; active: number }> }>({
       endpoint: `/ai/memory-evolution/memories?${qs.toString()}`,
       method: "GET",
     });
@@ -2422,14 +2486,30 @@ export const apiService = {
     return request<{ success: boolean; memory: any }>({ endpoint: `/ai/memory-evolution/memories/${encodeURIComponent(String(id))}`, method: "PATCH", body: payload });
   },
 
+  async archiveEnterpriseMemory(id: number | string, archived = true) {
+    return request<{ success: boolean; memory: any }>({
+      endpoint: `/ai/memory-evolution/memories/${encodeURIComponent(String(id))}/archive`,
+      method: "POST",
+      body: { archived },
+    });
+  },
+
+  async runIntelligenceWorkers() {
+    return request<{ success: boolean; companyId: string; steps: Record<string, any> }>({
+      endpoint: "/ai/memory-evolution/workers/run",
+      method: "POST",
+    });
+  },
+
   async deleteEnterpriseMemory(id: number | string) {
     return request<{ success: boolean }>({ endpoint: `/ai/memory-evolution/memories/${encodeURIComponent(String(id))}`, method: "DELETE" });
   },
 
-  async getCognitiveEvolution(agentKey?: string | null, limit = 60) {
+  async getCognitiveEvolution(agentKey?: string | null, limit = 60, sessionId?: string | null) {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (agentKey) qs.set("agentKey", agentKey);
-    return request<{ success: boolean; identified: any[]; pendingApproval: any[]; applied: any[]; history: any[]; versions: any[]; counts: any }>({
+    if (sessionId) qs.set("sessionId", sessionId);
+    return request<CognitiveEvolutionResponse>({
       endpoint: `/ai/memory-evolution/cognitive?${qs.toString()}`,
       method: "GET",
     });
@@ -3457,6 +3537,54 @@ export const apiService = {
       endpoint: `/api/quotes/${id}/reject`,
       method: "POST",
       body: { reason },
+    });
+  },
+
+  // ── Universal Agent Factory & Product Brain ─────────────────────────────────
+  async getAgentCapabilitiesMatrix() {
+    return request<{ success: boolean; capabilities: any[] }>({
+      endpoint: "/api/agent-factory/matrix",
+      method: "GET",
+    });
+  },
+  async getAgentFactoryTemplates() {
+    return request<{ success: boolean; templates: any[] }>({
+      endpoint: "/api/agent-factory/templates",
+      method: "GET",
+    });
+  },
+  async interpretAgentDescription(description: string) {
+    return request<{ success: boolean; interpreted: any }>({
+      endpoint: "/api/agent-factory/interpret",
+      method: "POST",
+      body: { description },
+    });
+  },
+  async executeAgentTool(payload: any) {
+    return request<{ success: boolean; result: any }>({
+      endpoint: "/api/agent-factory/execute-tool",
+      method: "POST",
+      body: payload,
+    });
+  },
+  async seedCertifiedDemoAgents() {
+    return request<{ success: boolean; seededCount: number; agents: any[] }>({
+      endpoint: "/api/agent-factory/seed-demo-agents",
+      method: "POST",
+    });
+  },
+  async searchCatalogSemantic(queryText: string, category?: string, limit = 10) {
+    return request<{ success: boolean; products: any[]; detectedAttributes?: any }>({
+      endpoint: "/api/products/semantic-search",
+      method: "POST",
+      body: { queryText, category, limit },
+    });
+  },
+  async calculateNaturalQuote(naturalText: string, clientPhone?: string, clientName?: string) {
+    return request<{ success: boolean; quote: any; resolvedItems: any[]; totalAmount: number; totalPixAmount: number; formattedMessage: string }>({
+      endpoint: "/api/quotes/natural",
+      method: "POST",
+      body: { naturalText, clientPhone, clientName },
     });
   },
 };

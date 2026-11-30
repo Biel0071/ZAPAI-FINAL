@@ -9,6 +9,8 @@ import { apiService } from "@/core/services/apiService";
 import { notify } from "@/core/services/notifyService";
 import { normalizeAgentToIdentity } from "../../ai/workspace/AgentIdentity";
 import { AgentWorkspace } from "../../ai/workspace/AgentWorkspace";
+import { AttendantItemCard } from "../../attendants/AttendantItemCard";
+import { getAvatar3DSnapshotVersion } from "../avatar3d/look3d";
 import {
   buildStoreVisualDNA,
   createAgentAvatar,
@@ -506,6 +508,74 @@ describe("Avatar operational state regressions", () => {
     }));
 
     expect(markup).not.toContain("image-rendering:pixelated");
+  });
+
+  it("shows the saved Studio 3D portrait snapshot in attendant cards", () => {
+    const savedPortrait = "data:image/png;base64,c2F2ZWQtYXZhdGFy";
+    const avatar = createAgentAvatar({ agentId: "camila", name: "Camila", gender: "female" });
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-camila",
+        key: "camila",
+        name: "Camila",
+        avatarConfig: {
+          ...avatar,
+          snapshotDataUrl: savedPortrait,
+          snapshotVersion: getAvatar3DSnapshotVersion(avatar),
+        },
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).toContain(`src="${savedPortrait}"`);
+    expect(markup).toContain('data-avatar-snapshot="true"');
+    expect(markup).toContain("object-cover object-center");
+  });
+
+  it("rejects a 3D portrait generated from an older avatar composition", () => {
+    const savedPortrait = "data:image/png;base64,c3RhbGU=";
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-camila",
+        key: "camila",
+        name: "Camila",
+        avatarConfig: { hair: "hair_07", snapshotDataUrl: savedPortrait, snapshotVersion: "portrait-v0:stale" },
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).not.toContain(`src="${savedPortrait}"`);
+    expect(markup).toContain('data-avatar-portrait-pending="true"');
+  });
+
+  it("changes the 3D portrait version with visual composition but ignores agent identity", () => {
+    const base = createAgentAvatar({ agentId: "camila", name: "Camila", gender: "female" });
+    const sameLook = { ...base, agentId: "sofia" };
+    const changedLook = { ...base, hair: "hair_07" };
+
+    expect(getAvatar3DSnapshotVersion(base)).toBe(getAvatar3DSnapshotVersion(sameLook));
+    expect(getAvatar3DSnapshotVersion(base)).not.toBe(getAvatar3DSnapshotVersion(changedLook));
+  });
+
+  it("does not substitute a 2D avatar when the saved 3D portrait is missing", () => {
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-legacy",
+        key: "legacy",
+        name: "Atendente legado",
+        avatarConfig: {},
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).toContain('data-avatar-portrait-pending="true"');
+    expect(markup).toContain("Retrato 3D indisponível");
+    expect(markup).not.toContain('viewBox="8 12 124 118"');
+    expect(markup).not.toContain("scale-[0.62]");
+    expect(markup).not.toContain("-translate-y-4");
   });
 
   it("renders visual preview thumbnails for hair, face, clothing, accessories, and style without numbered prefixes", async () => {

@@ -118,6 +118,9 @@ const Tests = lazyWithRetry(() => import("./pages/Tests"), "tests");
 const Queue = lazyWithRetry(() => import("./pages/Queue"), "queue");
 const Operations = lazyWithRetry(() => import("./pages/Operations"), "operations");
 const AdminHub = lazyWithRetry(() => import("./pages/AdminHub"), "admin_hub");
+const AvatarStudio = lazyWithRetry(() => import("./pages/AvatarStudio/AvatarStudioPage"), "avatar_studio");
+const AvatarCompare = lazyWithRetry(() => import("./pages/AvatarCompare/AvatarComparePage"), "avatar_compare");
+const AvatarEngineCompare = lazyWithRetry(() => import("./pages/AvatarCompare/AvatarEngineCompareView"), "avatar_engine_compare");
 
 function RequireAdminAuth({ children }: { children: JSX.Element }) {
   const { isAuthenticated, isLoading } = useAdminAuth();
@@ -181,6 +184,9 @@ const App = () => {
                   <Routes>
                     <Route path="/login" element={<LoginRoute />} />
                     <Route path="/company/register" element={<CompanyRegistration />} />
+                    <Route path="/avatar-studio" element={<PageRouteBoundary pageName="ZAI Avatar Studio"><AvatarStudio /></PageRouteBoundary>} />
+                    <Route path="/avatar-compare" element={<PageRouteBoundary pageName="ZAI Avatar Studio"><AvatarCompare /></PageRouteBoundary>} />
+                    <Route path="/avatar-engine-compare" element={<PageRouteBoundary pageName="Comparativo Técnico Avatar 3D"><AvatarEngineCompare /></PageRouteBoundary>} />
                     <Route element={<RequireAdminAuth><AuthenticatedAppShell /></RequireAdminAuth>}>
                       <Route path="/" element={<RootRoute />} />
                       <Route path="/dashboard" element={<PageRouteBoundary pageName="Dashboard"><Dashboard /></PageRouteBoundary>} />
@@ -196,14 +202,14 @@ const App = () => {
                       <Route path="/ai" element={<PageRouteBoundary pageName="Configurações de IA"><AI /></PageRouteBoundary>} />
                       <Route path="/operations" element={<Navigate to="/ai?tab=operations" replace />} />
                       <Route path="/flows" element={<Navigate to="/ai?tab=flows" replace />} />
-                      <Route path="/evolution" element={<Navigate to="/ai?tab=evolution" replace />} />
-                      <Route path="/evolucao" element={<Navigate to="/ai?tab=evolution" replace />} />
+                      <Route path="/evolution" element={<Navigate to="/memory" replace />} />
+                      <Route path="/evolucao" element={<Navigate to="/memory" replace />} />
                       <Route path="/analytics" element={<Navigate to="/dashboard?tab=analytics" replace />} />
                       <Route path="/campaigns" element={<CompanyEntitlementGate module="campaigns"><PageRouteBoundary pageName="Campanhas"><Campaigns /></PageRouteBoundary></CompanyEntitlementGate>} />
                       <Route path="/automation" element={<Navigate to="/ai?tab=flows" replace />} />
                       <Route path="/integrations" element={<Navigate to="/connections" replace />} />
                       <Route path="/dev-tools" element={<ProtectedRoute minRole="user"><Navigate to="/diagnostics" replace /></ProtectedRoute>} />
-                      <Route path="/memory" element={<PageRouteBoundary pageName="Memória de Sistema"><Memory /></PageRouteBoundary>} />
+                      <Route path="/memory" element={<ProtectedRoute minRole="admin"><PageRouteBoundary pageName="Memória & Evolução"><Memory /></PageRouteBoundary></ProtectedRoute>} />
                       <Route path="/queue" element={<Navigate to="/settings?tab=queue" replace />} />
                       <Route path="/users" element={<Navigate to="/settings?tab=users" replace />} />
                       <Route path="/nodes" element={<Navigate to="/settings?tab=nodes" replace />} />

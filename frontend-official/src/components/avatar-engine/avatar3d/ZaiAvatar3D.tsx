@@ -9,6 +9,7 @@ import {
   type Movement3D,
 } from "./animationStateMachine";
 import { createContactShadowTexture } from "./materials";
+import type { AvatarEngineKind } from "./avatarEngineFlag";
 import type { AccessorySubSlot, PoseId } from "./slotCatalog";
 import { supportsWebGL } from "./webglSupport";
 
@@ -33,6 +34,7 @@ export type ZaiAvatar3DProps = {
   spinPaused?: boolean;
   enableCameraControls?: boolean;
   cameraPreset?: CameraPreset;
+  engineOverride?: AvatarEngineKind;
   onReady?: (handle: ZaiAvatar3DHandle) => void;
   onSnapshotReady?: (dataUrl: string) => void;
   className?: string;

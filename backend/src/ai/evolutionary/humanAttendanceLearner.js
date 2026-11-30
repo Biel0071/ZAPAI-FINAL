@@ -11,6 +11,17 @@
 
 const { pool } = require('../../infrastructure/config/database');
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) {
+    const error = new Error('Empresa obrigatória para consultar a evolução do atendente.');
+    error.code = 'COMPANY_CONTEXT_REQUIRED';
+    error.status = 401;
+    throw error;
+  }
+  return cleanCompany;
+}
+
 const TOPIC_CLASSIFIERS = [
   {
     topic: 'pagamento_e_desconto',
@@ -133,11 +144,12 @@ class HumanAttendanceLearner {
   }
 
   /**
-   * Main mining pipeline: reads human operator messages, pairs with customer inputs,
-   * classifies intent, and stores golden samples in the evolutionary engine.
+   * Main mining pipeline: records tenant-scoped human conversation references.
+   * A reference alone is not a confirmed outcome or an automatically usable answer.
    */
-  async mineAndEvolveFromManualAttendance({ companyId = 'default', limit = 200 }) {
-    const cleanCompany = String(companyId || 'default');
+  async mineAndEvolveFromManualAttendance({ companyId, limit = 200 }) {
+    const cleanCompany = String(companyId || '').trim();
+    if (!cleanCompany) return { ok: false, error: 'Empresa obrigatória para minerar atendimentos humanos.' };
     const startedAt = Date.now();
 
     try {
@@ -147,6 +159,7 @@ class HumanAttendanceLearner {
         SELECT 
           c.id AS conversation_id,
           c.session_id,
+          COALESCE(named_attendant.key, primary_attendant.key) AS agent_key,
           c.lead_id,
           c.funnel_stage,
           cl.id AS customer_msg_id,
@@ -162,6 +175,26 @@ class HumanAttendanceLearner {
           AND ag.created_at > cl.created_at
           AND ag.created_at < cl.created_at + INTERVAL '20 minutes'
         JOIN conversations c ON c.id = cl.conversation_id
+        LEFT JOIN LATERAL (
+          SELECT da.key
+          FROM digital_attendants da
+          WHERE da.company_id = c.company_id
+            AND NULLIF(BTRIM(c.agent_name), '') IS NOT NULL
+            AND (LOWER(da.key) = LOWER(BTRIM(c.agent_name)) OR LOWER(da.name) = LOWER(BTRIM(c.agent_name)))
+          ORDER BY CASE WHEN LOWER(da.key) = LOWER(BTRIM(c.agent_name)) THEN 0 ELSE 1 END, da.id
+          LIMIT 1
+        ) named_attendant ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT MIN(da.key) AS key
+          FROM connection_attendant_assignments ca
+          JOIN digital_attendants da
+            ON da.company_id = ca.company_id AND da.id = ca.attendant_id
+          WHERE ca.company_id = c.company_id
+            AND ca.session_id = c.session_id
+            AND ca.is_primary = TRUE
+          GROUP BY ca.company_id, ca.session_id
+          HAVING COUNT(DISTINCT da.key) = 1
+        ) primary_attendant ON NULLIF(BTRIM(c.agent_name), '') IS NULL
         WHERE cl.from_me = FALSE
           AND c.company_id = $2
           AND cl.text IS NOT NULL
@@ -171,6 +204,36 @@ class HumanAttendanceLearner {
           AND ag.text NOT LIKE '%[META]%'
           AND ag.text NOT LIKE '%[TESTE%'
           AND ag.text NOT LIKE '%[Homologação%'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ai_experience_events prior
+            WHERE prior.company_id = c.company_id
+              AND prior.conversation_id = c.id
+              AND (
+                COALESCE(prior.metadata->>'provenance', '') = 'manual_attendance'
+                OR prior.strategy_applied IN ('human_operator_reference', 'human_operator_golden_sample')
+              )
+              AND (
+                (prior.metadata->>'customerMessageId' = cl.id::text
+                  AND prior.metadata->>'agentMessageId' = ag.id::text)
+                OR (
+                  prior.customer_utterance = BTRIM(REGEXP_REPLACE(
+                    REGEXP_REPLACE(
+                      REGEXP_REPLACE(
+                        REGEXP_REPLACE(cl.text, '[[:alnum:]_.+-]+@[[:alnum:].-]+\\.[[:alpha:]]{2,}', '[email]', 'gi'),
+                        '\\m[0-9]{3}\\.?[0-9]{3}\\.?[0-9]{3}-?[0-9]{2}\\M', '[cpf]', 'g'),
+                      '\\m[0-9]{2}\\.?[0-9]{3}\\.?[0-9]{3}/?[0-9]{4}-?[0-9]{2}\\M', '[cnpj]', 'g'),
+                    '\\s+', ' ', 'g'))
+                  AND prior.ai_reply = BTRIM(REGEXP_REPLACE(
+                    REGEXP_REPLACE(
+                      REGEXP_REPLACE(
+                        REGEXP_REPLACE(ag.text, '[[:alnum:]_.+-]+@[[:alnum:].-]+\\.[[:alpha:]]{2,}', '[email]', 'gi'),
+                        '\\m[0-9]{3}\\.?[0-9]{3}\\.?[0-9]{3}-?[0-9]{2}\\M', '[cpf]', 'g'),
+                      '\\m[0-9]{2}\\.?[0-9]{3}\\.?[0-9]{3}/?[0-9]{4}-?[0-9]{2}\\M', '[cnpj]', 'g'),
+                    '\\s+', ' ', 'g'))
+                )
+              )
+          )
         ORDER BY ag.created_at DESC
         LIMIT $1;
       `;
@@ -199,8 +262,11 @@ class HumanAttendanceLearner {
            WHERE company_id = $1 
              AND customer_utterance = $2 
              AND ai_reply = $3 
+             AND conversation_id = $4
+             AND COALESCE(metadata->>'agentKey', '') = COALESCE($5, '')
+             AND COALESCE(metadata->>'sessionId', '') = COALESCE($6, '')
            LIMIT 1`,
-          [cleanCompany, cleanCust, cleanReply]
+          [cleanCompany, cleanCust, cleanReply, String(pair.conversation_id), pair.agent_key || null, pair.session_id || null]
         );
 
         if (existing.rows.length === 0) {
@@ -210,7 +276,7 @@ class HumanAttendanceLearner {
               intent_detected, strategy_applied, ai_reply,
               customer_replied, human_intervened, feedback_rating,
               feedback_category, funnel_outcome, metadata, created_at
-            ) VALUES ($1, $2, $3, $4, $5, 'human_operator_golden_sample', $6, TRUE, FALSE, 'positive', $7, 'progressed', $8, $9)`,
+            ) VALUES ($1, $2, $3, $4, $5, 'human_operator_reference', $6, FALSE, FALSE, NULL, $7, NULL, $8, $9)`,
             [
               String(pair.conversation_id),
               pair.lead_id || null,
@@ -222,8 +288,12 @@ class HumanAttendanceLearner {
               JSON.stringify({
                 provenance: 'manual_attendance',
                 learnedAt: new Date().toISOString(),
+                agentKey: pair.agent_key || null,
+                customerMessageId: String(pair.customer_msg_id),
+                agentMessageId: String(pair.agent_msg_id),
                 topicLabel: classification.label,
                 recommendedCta: classification.defaultCta,
+                sessionId: pair.session_id || null,
                 naturalnessScore: null,
               }),
               pair.agent_time || new Date()
@@ -236,28 +306,9 @@ class HumanAttendanceLearner {
       // 2. Synthesize High-Confidence Playbooks from most frequent topics
       await this.synthesizePlaybooksFromLearnedTopics(cleanCompany, topicsCount);
 
-      // 3. Update evolution stats in ai_evolution_stats
+      // 3. Return tenant-scoped metrics. The legacy ai_evolution_stats table has
+      // no company_id and is intentionally not written from a tenant worker.
       const stats = await this.calculateAgentLevel({ companyId: cleanCompany });
-
-      await this.pool.query(
-        `INSERT INTO ai_evolution_stats (
-          agent_key, conversations_analyzed, conversions, objections,
-          success_rate, evolution_score, faq_data, timestamp
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
-        [
-          'camila',
-          stats.totalAnalyzed,
-          stats.conversionsCount,
-          stats.objectionsLearned,
-          stats.successRate,
-          stats.evolutionScore,
-          JSON.stringify({
-            topics: topicsCount,
-            lastMinedAt: new Date().toISOString(),
-            humanSamplesLearned: learnedCount
-          })
-        ]
-      ).catch(e => console.warn('[HumanAttendanceLearner] stats insert warning:', e.message));
 
       return {
         ok: true,
@@ -287,18 +338,28 @@ class HumanAttendanceLearner {
 
         // Retrieve top 2 golden replies for this topic
         const topReplies = await this.pool.query(
-          `SELECT ai_reply, customer_utterance, conversation_id FROM ai_experience_events
-           WHERE company_id = $1 AND intent_detected = $2 AND strategy_applied = 'human_operator_golden_sample'
+          `SELECT id, ai_reply, customer_utterance, conversation_id, agent_key, session_id
+           FROM (
+             SELECT DISTINCT ON (conversation_id) id, ai_reply, customer_utterance, conversation_id,
+                    metadata->>'agentKey' AS agent_key, metadata->>'sessionId' AS session_id
+             FROM ai_experience_events
+             WHERE company_id = $1 AND intent_detected = $2 AND strategy_applied = 'human_operator_reference'
+               AND metadata->>'agentKey' IS NOT NULL AND metadata->>'sessionId' IS NOT NULL
+             ORDER BY conversation_id, id DESC
+           ) scoped_samples
            ORDER BY id DESC LIMIT 2`,
           [companyId, topicKey]
         );
 
-        if (topReplies.rows.length === 0) continue;
+        if (topReplies.rows.length < 2) continue;
+        const { agent_key: agentKey, session_id: sessionId } = topReplies.rows[0];
+        if (!agentKey || !sessionId || topReplies.rows.some((row) => row.agent_key !== agentKey || row.session_id !== sessionId)) continue;
 
         const goldenReply = topReplies.rows[0].ai_reply;
         await aiMemoryEvolutionService.proposeEvolutionLearning({
           companyId,
-          agentKey: 'camila',
+          agentKey,
+          sessionId,
           patternType: `human_${topicKey}`,
           title: `[Padrão Humano] ${classifier.label}`,
           beforeBehavior: 'Resposta padrão sem amostra humana validada para este tópico',
@@ -322,8 +383,8 @@ class HumanAttendanceLearner {
   /**
    * Calculates the Agent's dynamic Evolution Level, XP, and Progression
    */
-  async calculateAgentLevel({ companyId = 'default', agentKey = 'camila', force = false } = {}) {
-    const cleanCompany = String(companyId || 'default');
+  async calculateAgentLevel({ companyId, agentKey = 'camila', force = false } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cacheKey = `${cleanCompany}:${agentKey}`;
     if (!force && this.levelCache && this.levelCache.has(cacheKey)) {
       const cached = this.levelCache.get(cacheKey);
@@ -345,8 +406,9 @@ class HumanAttendanceLearner {
       const expRes = await this.pool.query(
         `SELECT 
            COUNT(*) AS total_exp,
-           COUNT(*) FILTER (WHERE strategy_applied = 'human_operator_golden_sample') AS human_samples,
-           COUNT(*) FILTER (WHERE feedback_rating = 'positive') AS positive_exp
+          COUNT(*) FILTER (WHERE strategy_applied = 'human_operator_reference') AS human_samples,
+           COUNT(*) FILTER (WHERE feedback_rating = 'positive') AS positive_exp,
+           COUNT(*) FILTER (WHERE feedback_rating = 'negative') AS negative_exp
          FROM ai_experience_events
          WHERE company_id = $1`,
         [cleanCompany]
@@ -419,7 +481,10 @@ class HumanAttendanceLearner {
       const progressPct = totalXp === 0 ? 0 : Math.min(100, Math.max(1, Math.round((totalXp / nextXp) * 100)));
       const evolutionScore = totalXp === 0 ? 0 : Math.min(100, Math.max(1, Math.round(totalXp / 200)));
 
-      const hasActivity = totalHumanMessages > 0 || humanSamples > 0;
+      const positiveExp = parseInt(expRes.rows[0]?.positive_exp || '0', 10);
+      const negativeExp = parseInt(expRes.rows[0]?.negative_exp || '0', 10);
+      const validatedFeedbackCount = positiveExp + negativeExp;
+      const hasActivity = totalHumanMessages > 0 || humanSamples > 0 || validatedFeedbackCount > 0;
       let naturalnessScore = null;
       let conversionsCount = null;
       let successRate = null;
@@ -438,9 +503,8 @@ class HumanAttendanceLearner {
           conversionsCount = null;
         }
 
-        const positiveExp = parseInt(expRes.rows[0]?.positive_exp || '0', 10);
-        naturalnessScore = humanSamples > 0 ? Math.round((positiveExp / humanSamples) * 100) : null;
-        successRate = humanSamples > 0 && totalHumanMessages > 0 ? Math.round((positiveExp / humanSamples) * 100) : null;
+        naturalnessScore = null;
+        successRate = validatedFeedbackCount > 0 ? Math.round((positiveExp / validatedFeedbackCount) * 100) : null;
       }
 
       const cognitiveTiers = TIER_DEFINITIONS.map(tier => ({
@@ -493,8 +557,8 @@ class HumanAttendanceLearner {
   /**
    * Returns list of top learned patterns with human before/after insights
    */
-  async getLearnedPatterns({ companyId = 'default' }) {
-    const cleanCompany = String(companyId || 'default');
+  async getLearnedPatterns({ companyId } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
 
     try {
       const res = await this.pool.query(
@@ -502,7 +566,7 @@ class HumanAttendanceLearner {
            id, intent_detected, customer_utterance, ai_reply, metadata, created_at
          FROM ai_experience_events
          WHERE company_id = $1 
-           AND strategy_applied = 'human_operator_golden_sample'
+           AND strategy_applied = 'human_operator_reference'
          ORDER BY intent_detected, id DESC
          LIMIT 10`,
         [cleanCompany]
@@ -515,7 +579,7 @@ class HumanAttendanceLearner {
           topic: row.intent_detected,
           topicLabel: classifier.label,
           customerUtterance: row.customer_utterance,
-          goldenReply: row.ai_reply,
+          referenceReply: row.ai_reply,
           recommendedCta: classifier.defaultCta,
           naturalnessRating: null,
           learnedAt: row.created_at,

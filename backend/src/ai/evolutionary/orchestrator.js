@@ -19,6 +19,12 @@ const experienceEngine = require('./experienceEngine');
 const learningEngine = require('./learningEngine');
 const crossConversationMemory = require('./crossConversationMemory');
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para executar o pipeline evolutivo.');
+  return cleanCompany;
+}
+
 class EvolutionaryAgentOrchestrator {
   constructor() {
     this.knowledgeEngine = knowledgeEngine;
@@ -32,16 +38,19 @@ class EvolutionaryAgentOrchestrator {
    * Synthesizes the unified 5-layer evolutionary prompt section
    */
   async buildEvolutionaryPrompt({
-    companyId = 'default',
+    companyId,
     contact = {},
     message = '',
     conversationId = null,
+    agentKey = null,
+    sessionId: requestedSessionId = null,
     leadIntent = null,
     history = [],
-  }) {
-    const cleanCompany = String(companyId || 'default');
+  } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cleanMsg = String(message || '').trim();
-    const sessionId = contact.sessionId || null;
+    const cleanAgentKey = String(agentKey || contact.agentKey || '').trim();
+    const sessionId = String(requestedSessionId || contact.sessionId || '').trim() || null;
 
     // 1. Layer 1: Official Knowledge (Store or Session Knowledge)
     let officialKnowledgePrompt = '';
@@ -87,10 +96,11 @@ class EvolutionaryAgentOrchestrator {
     // Active Agent Memory Graph Recall (Semantic & Graphify representation)
     let graphMemoryPrompt = '';
     try {
+      if (!cleanAgentKey) throw new Error('Agent scope unavailable');
       const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
       const graphRecall = await agentMemoryGraphService.recallRelevantMemory({
-        agentKey: contact.agentKey || 'camila',
-        agentName: contact.agentName || 'Camila',
+        agentKey: cleanAgentKey,
+        agentName: contact.agentName || cleanAgentKey,
         companyId: cleanCompany,
         contact: { ...contact, hasSessionPrompt: Boolean(customerMemoryPrompt) },
         message: cleanMsg,
@@ -121,6 +131,8 @@ class EvolutionaryAgentOrchestrator {
     try {
       pastExperiences = await this.experienceEngine.findSimilarExperiences({
         companyId: cleanCompany,
+        agentKey: cleanAgentKey,
+        sessionId,
         message: cleanMsg,
         intent: leadIntent || customerContext.leadIntent,
         limit: 2,
@@ -133,6 +145,8 @@ class EvolutionaryAgentOrchestrator {
     try {
       const crossExamples = await crossConversationMemory.recallCrossConversationExamples({
         companyId: cleanCompany,
+        agentKey: cleanAgentKey,
+        sessionId,
         message: cleanMsg,
         intent: leadIntent || customerContext.leadIntent,
         limit: 2,
@@ -227,14 +241,15 @@ class EvolutionaryAgentOrchestrator {
     salesStrategy = {},
     store = {},
     sessionId = null,
-    companyId = 'default',
-  }) {
-    const cleanCompany = String(companyId || store?.activeCompanyId || 'default');
-    const convId = conversation?.id || conversation?.phone || 'unknown';
+    companyId,
+  } = {}) {
+    const cleanCompany = requireCompanyContext(companyId || store?.activeCompanyId);
+    const convId = conversation?.id || store?.contact?.conversationId || null;
     const phone = conversation?.phone || store?.contact?.phone || '';
 
     // Step 1: Extract customer facts from customerMessage (Layer 2)
     try {
+      if (!cleanCompany || !convId) throw new Error('Conversation scope unavailable');
       await this.customerMemoryEngine.extractAndSaveFacts({
         companyId: cleanCompany,
         phone,
@@ -251,6 +266,8 @@ class EvolutionaryAgentOrchestrator {
       contact: { ...store?.contact, phone, conversationId: convId, sessionId: sessionId || conversation?.sessionId },
       message: customerMessage,
       conversationId: convId,
+      agentKey: agent?.key || store?.contact?.agentKey || null,
+      sessionId: sessionId || conversation?.sessionId,
       leadIntent: leadAnalysis?.intent || conversation?.lead_intent,
       history: conversationHistory,
     });
@@ -537,12 +554,12 @@ class EvolutionaryAgentOrchestrator {
     }
 
     // Step 6: Learn into Active Agent Memory Graph (only on valid non-circuit-breaker replies)
-    if (!circuitBreakerTriggered && responseText) {
+    if (!circuitBreakerTriggered && responseText && cleanCompany && convId && agent?.key && (sessionId || conversation?.sessionId)) {
       try {
         const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
         agentMemoryGraphService.learnFromInteraction({
-          agentKey: agent?.key || 'camila',
-          agentName: agent?.name || 'Camila',
+          agentKey: agent.key,
+          agentName: agent.name || agent.key,
           companyId: cleanCompany,
           contact: { ...store?.contact, phone, id: conversation?.lead_id, conversationId: convId, sessionId: sessionId || conversation?.sessionId },
           message: customerMessage,
@@ -565,6 +582,7 @@ class EvolutionaryAgentOrchestrator {
       metadata: {
         agentKey: agent?.key || null,
         agentName: agent?.name || null,
+        sessionId: sessionId || conversation?.sessionId || conversation?.session_id || null,
         provider: providerUsed,
         model: modelUsed,
         routingMode: aiResultData?.routingMode || agent?.routingMode || 'AUTO',

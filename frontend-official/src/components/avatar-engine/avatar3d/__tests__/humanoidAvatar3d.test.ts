@@ -12,7 +12,7 @@ import {
   SLOT_LOWER_BODY_ITEMS,
   SLOT_UPPER_BODY_ITEMS,
 } from "../slotCatalog";
-import { resolveAvatarLook3D } from "../look3d";
+import { getAvatar3DSnapshotVersion, resolveAvatarLook3D } from "../look3d";
 import { buildHumanoidCharacter } from "../buildChibi";
 import {
   ALL_AVATAR_ANIM_STATES,
@@ -337,6 +337,7 @@ describe("Step 5 — Modular 3D Humanoid Rig, Slot Catalog, Animation FSM & Fall
           agentId: "joao-silva",
           body: "male",
           snapshotDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+          snapshotVersion: getAvatar3DSnapshotVersion({ agentId: "joao-silva", body: "male" }),
         },
         size: "md",
       }),

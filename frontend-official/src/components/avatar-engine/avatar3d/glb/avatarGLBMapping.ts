@@ -17,11 +17,14 @@ import { resolveAnimStateFromProps, type AvatarAnimState, type Movement3D } from
 export type GLBAnimationClipName =
   | "Idle"
   | "Walk"
+  | "Run"
   | "Celebrating"
   | "Interact"
   | "Wave"
   | "Thinking"
   | "Typing"
+  | "Alert"
+  | "Offline"
   | "Pose_Executive"
   | "Pose_Consultative"
   | "Pose_Peace"
@@ -178,8 +181,11 @@ export function resolveClipForState(animState: AvatarAnimState, poseId: PoseId):
       if (poseId === "pose_hero") return "Pose_Hero";
       return "Pose_Executive";
     case "attending":
+      return "Interact";
     case "error":
+      return "Alert";
     case "disconnected":
+      return "Offline";
     case "idle":
     default:
       return "Idle";
@@ -233,7 +239,7 @@ export function resolveGLBCompositionPlan(
   const opState = options?.operationalState ?? safeAvatar.animationState;
   const poseId: PoseId = options?.poseId || comp.poseId || "pose_executive";
   const animState = resolveAnimStateFromProps(movement, opState);
-  const clipName = resolveClipForState(animState, poseId);
+  const clipName = movement === "run" ? "Run" : resolveClipForState(animState, poseId);
 
   const isPeacePose = animState === "pose" && poseId === "pose_peace";
   const limbsNode: GLBCompositionPlan["limbsNode"] = upperSpec.shortSleeve

@@ -1,6 +1,25 @@
-export type EvolutionMainTab = "overview" | "memory" | "cognitive" | "results";
+export type EvolutionMainTab = "overview" | "timeline" | "memory" | "cognitive" | "results";
 
 export type LegacyEvolutionSubTab = "hub" | "brain" | "timeline" | "conversations";
+
+export type MemoryLayer =
+  | "conversation"
+  | "customer"
+  | "operational"
+  | "products"
+  | "experience"
+  | "patterns"
+  | "evolution";
+
+export const MEMORY_LAYER_META: Array<{ id: MemoryLayer; label: string }> = [
+  { id: "conversation", label: "Conversa" },
+  { id: "customer", label: "Cliente" },
+  { id: "operational", label: "Operacional" },
+  { id: "products", label: "Produtos" },
+  { id: "experience", label: "Experiências" },
+  { id: "patterns", label: "Padrões" },
+  { id: "evolution", label: "Evolução" },
+];
 
 export type PeriodFilter = "today" | "7d" | "30d" | "all" | "custom";
 
@@ -67,12 +86,40 @@ export interface MemoryOverviewResponse {
   pending?: {
     identifiedLearnings?: number | null;
     awaitingApproval?: number | null;
+    canaryActive?: number | null;
     totalPendingAnalysis?: number | null;
   };
   applied?: {
     provenImprovements?: number | null;
     activePlaybooks?: number | null;
   };
+  governance?: {
+    conversationsProcessed?: number | null;
+    learningEvents?: number | null;
+    memoriesCreated?: number | null;
+    memoriesUpdated?: number | null;
+    memoriesArchived?: number | null;
+    patternsIdentified?: number | null;
+    pendingProposals?: number | null;
+    canaryActive?: number | null;
+    approvedImprovements?: number | null;
+    publishedImprovements?: number | null;
+    revertedImprovements?: number | null;
+    evolvedAgents?: number | null;
+    processingFailures?: number | null;
+    completedWorkerRuns?: number | null;
+    recentJobRuns?: Array<{
+      id: number | string;
+      workerName: string;
+      status: string;
+      processedCount: number;
+      failedCount: number;
+      retryCount: number;
+      errorMessage?: string | null;
+      startedAt?: string | null;
+      finishedAt?: string | null;
+    }>;
+  } | null;
 }
 
 export interface EnterpriseMemoryItem {
@@ -81,12 +128,17 @@ export interface EnterpriseMemoryItem {
   agentKey?: string | null;
   sessionId?: string | null;
   memoryScope: MemoryScope | string;
+  memoryLayer?: MemoryLayer | string | null;
+  memoryLayerLabel?: string | null;
   category: MemoryCategory | string;
   categoryLabel?: string | null;
   title: string;
   content: string;
   origin?: string | null;
   provenance?: Record<string, any> | null;
+  sourceEventId?: number | null;
+  retentionUntil?: string | null;
+  archivedAt?: string | null;
   occurrences?: number | null;
   confidence?: number | null;
   status: MemoryStatus | string;
@@ -127,6 +179,12 @@ export interface CognitiveProposal {
   evidenceItems?: CognitiveEvidenceItem[];
   evidenceData?: Record<string, any> | null;
   impactMetrics?: Record<string, any> | null;
+  riskLevel?: "low_risk" | "admin_required" | string | null;
+  rolloutStage?: "none" | "evaluated" | "canary" | "active" | "rolled_back" | string | null;
+  canaryStartedAt?: string | null;
+  canaryMetrics?: Record<string, any> | null;
+  evaluationReport?: Record<string, any> | null;
+  rollbackReason?: string | null;
   stage: "identified" | "pending_approval" | "testing" | "applied" | "rejected" | "rolled_back" | string;
   status?: string | null;
   proposedPlaybookId?: number | string | null;
@@ -162,16 +220,35 @@ export interface AgentVersionItem {
   } | null;
 }
 
+export interface IntelligenceTimelineItem {
+  id: string;
+  kind: "experience_event" | "memory_node" | "learning_suggestion" | "agent_version" | "worker_run" | string;
+  timestamp: string;
+  title: string;
+  detail?: string | null;
+  companyId?: string | null;
+  agentKey?: string | null;
+  sessionId?: string | null;
+  conversationId?: string | number | null;
+  sourceEventId?: number | null;
+  riskLevel?: string | null;
+  rolloutStage?: string | null;
+  status?: string | null;
+}
+
 export interface CognitiveEvolutionResponse {
   success?: boolean;
   identified?: CognitiveProposal[];
   pendingApproval?: CognitiveProposal[];
+  canary?: CognitiveProposal[];
   applied?: CognitiveProposal[];
   history?: CognitiveProposal[];
   versions?: AgentVersionItem[];
+  timeline?: IntelligenceTimelineItem[];
   counts?: {
     identified?: number;
     pendingApproval?: number;
+    canary?: number;
     applied?: number;
     rolledBackOrRejected?: number;
   };

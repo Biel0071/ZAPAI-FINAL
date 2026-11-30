@@ -328,64 +328,142 @@ async function synthesizeIntelligentPersonaResponse({
     return `Trabalhamos com excelentes condições de pagamento! No PIX ou à vista você garante 5% de desconto especial sobre o valor total. No cartão de crédito, parcelamos em até 12x. Se você já tiver a lista dos produtos, posso calcular seu orçamento com o desconto aplicado agora mesmo!`;
   }
 
-  // 3. Detecção de Entrega / Frete / Prazos
-  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
-  if (isShippingQuery) {
-    return `Realizamos entregas com agilidade em toda a nossa região com veículos próprios e parceiros! Para pedidos acima de R$ 500,00 oferecemos condições de frete grátis ou subsidiado dependendo da localidade. Qual é o seu bairro ou CEP para eu verificar a rota e prazo certinho para você?`;
+  const targetStoreId = store?.id || agent?.storeId || null;
+
+  // 3. Detecção de Perguntas sobre Memória do Cliente / Conversa
+  const isMemoryQuery = /\b(qual\s+[eé]\s+o\s+meu\s+nome|quem\s+sou\s+eu|meu\s+nome|lembra\s+de\s+mim|de\s+onde\s+eu\s+sou)\b/i.test(norm);
+  if (isMemoryQuery && Array.isArray(history) && history.length > 0) {
+    let userName = null;
+    let userCity = null;
+    for (const h of history) {
+      const txt = h.content || h.text || '';
+      const nameMatch = txt.match(/meu nome [eé]\s+([A-Za-zÀ-ÖØ-öø-ÿ]+)/i) || txt.match(/sou\s+(?:o|a)?\s+([A-Za-zÀ-ÖØ-öø-ÿ]+)/i);
+      if (nameMatch && !userName) {
+        userName = nameMatch[1];
+      }
+      const cityMatch = txt.match(/(?:sou|moro)\s+(?:de|em)\s+([A-Za-zÀ-ÖØ-öø-ÿ\s]+)/i);
+      if (cityMatch && !userCity) {
+        userCity = cityMatch[1].trim();
+      }
+    }
+    if (userName) {
+      return `Você é o ${userName}${userCity ? ` de ${userCity}` : ''}! Como posso te ajudar hoje aqui na ${storeName}?`;
+    }
   }
 
-  // 4. Detecção de Cotação com Quantidades (QuoteEngine)
+  // 4. Detecção de Entrega / Frete / Prazos
+  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
+  if (isShippingQuery) {
+    const policies = store?.policies || 'Realizamos entregas com agilidade em toda a nossa região com veículos próprios e parceiros! Para pedidos acima de R$ 500,00 oferecemos condições de frete grátis ou subsidiado dependendo da localidade. Qual é o seu bairro ou CEP para eu verificar a rota e prazo certinho para você?';
+    return `${policies}\n\nQual é o seu bairro ou CEP para eu verificar a rota e o prazo exato para você?`;
+  }
+
+  // 5. Detecção de Cotação com Quantidades (QuoteEngine)
+  const isQuoteIntent = norm.includes('orçamento') || norm.includes('orcamento') || norm.includes('cotar') || norm.includes('cotação') || norm.includes('quanto fica');
   const hasQuantity = /\b(\d+)\s*(sacos?|unidades?|pe[cç]as?|metros?|m2|m3|latas?|barras?|tubos?|caixas?)?\b/i.test(norm);
-  if (hasQuantity || norm.includes('orçamento') || norm.includes('orcamento') || norm.includes('quanto fica')) {
+  if (isQuoteIntent || hasQuantity) {
     try {
       const items = quoteEngine.parseNaturalLanguageItems(message);
       if (items.length > 0) {
-        const quote = await quoteEngine.buildQuote(items, {
-          customerName: 'Cliente',
+        const quote = await quoteEngine.buildQuote({
           companyId,
-          storeId: store?.id || agent?.storeId
+          clientName: 'Cliente',
+          naturalText: message,
+          storeId: targetStoreId || 'store_vista_alegre',
+          storeName
         });
-        if (quote && quote.items && quote.items.length > 0) {
-          return quoteEngine.formatQuoteWhatsAppMessage(quote, agentName);
+        if (quote && (quote.resolvedItems?.length > 0 || quote.quote?.items?.length > 0)) {
+          return quote.formattedMessage;
         }
       }
     } catch (_) {}
   }
 
-  // 5. Detecção de Catálogo Geral ou "O que você vende / Quais itens você vende"
-  const isCatalogQuery = /\b(quais\s+itens|quais\s+produtos|o\s+que\s+voc[eê]s?\s+vendem?|o\s+que\s+tem|o\s+que\s+vende|qual\s+o\s+cat[aá]logo|itens\s+vende|trabalha\s+com|quais\s+s[aã]o\s+os\s+produtos|mostra\s+o\s+cat[aá]logo|ver\s+cat[aá]logo|lista\s+de\s+produtos)\b/i.test(norm)
+  // 5. Detecção de Catálogo Geral ou "O que você vende / Quais itens você vende / Qual é o catálogo"
+  const isCatalogQuery = /\b(quais\s+itens|quais\s+produtos|o\s+que\s+voc[eê]s?\s+vendem?|o\s+que\s+tem|o\s+que\s+vende|qual\s+o\s+cat[aá]logo|qual\s+[eé]\s+o\s+cat[aá]logo|itens\s+vende|trabalha\s+com|quais\s+s[aã]o\s+os\s+produtos|mostra\s+o\s+cat[aá]logo|ver\s+cat[aá]logo|lista\s+de\s+produtos|cat[aá]logo\s+completo)\b/i.test(norm)
     || norm.includes('quais itens')
     || norm.includes('quais produtos')
     || norm.includes('o que voce vende')
     || norm.includes('o que você vende')
     || norm.includes('qual o catalogo')
+    || norm.includes('qual e o catalogo')
     || norm.includes('qual é o catálogo');
 
   if (isCatalogQuery) {
     try {
-      const catalogItems = await productBrain.getStoreCatalog({ companyId, limit: 6 });
-      if (catalogItems && catalogItems.length > 0) {
-        let msg = `Temos uma linha completa e especializada aqui na *${storeName}*! Veja alguns dos nossos principais produtos e destaques do catálogo:\n\n`;
-        catalogItems.forEach(item => {
-          const priceStr = item.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-          const pixStr = item.pixPrice ? item.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : null;
-          msg += `• *${item.name}* — ${priceStr}${pixStr ? ` _(${pixStr} no PIX)_` : ''}\n`;
-        });
-        msg += `\nQual desses itens você gostaria de incluir no seu orçamento ou deseja consultar outro produto?`;
-        return msg;
-      }
+      const formattedCatalog = await productBrain.formatStoreCatalogResponse({
+        companyId,
+        storeId: targetStoreId,
+        storeName
+      });
+      if (formattedCatalog) return formattedCatalog;
     } catch (_) {}
   }
 
-  // 6. Detecção de Busca de Produtos Específicos (ProductBrain)
+  // 6. Detecção de Busca de Produtos Específicos e Perguntas Comerciais (ProductBrain)
   try {
-    const searchRes = await productBrain.searchProducts({ companyId, queryText: message, limit: 3 });
+    const isPhotoRequest = /\b(foto|fotos|imagem|imagens|foto do produto|pode mandar foto|manda foto|ver foto)\b/i.test(norm);
+    const isComparisonRequest = /\b(diferen[cç]a|modelos?|tamanhos?|op[cç][oõ]es|qual a diferen[cç]a|quais tamanhos|quais os tamanhos)\b/i.test(norm);
+    const isPriceRequest = /\b(quanto custa|qual o valor|qual o pre[cç]o|valor|pre[cç]o|tabela)\b/i.test(norm);
+
+    const searchRes = await productBrain.searchProducts({ companyId, storeId: targetStoreId, queryText: message, limit: 4 });
     const searchProducts = searchRes?.products || [];
+
     if (searchProducts.length > 0) {
-      const topProduct = searchProducts[0];
-      const prodCard = await productBrain.formatWhatsAppProductMessage({ companyId, productId: topProduct.id });
-      if (prodCard && prodCard.text) {
-        return prodCard.text;
+      // Caso 6A: Pergunta sobre tamanhos, modelos ou diferenças (ex: "quais tamanhos de caixas d'água?", "qual a diferença entre os modelos?")
+      if (isComparisonRequest || searchProducts.length > 1 && (norm.includes('tamanho') || norm.includes('modelo'))) {
+        let compMsg = `Aqui na *${storeName}*, temos as seguintes opções disponíveis no catálogo oficial:\n\n`;
+        searchProducts.forEach(p => {
+          const priceStr = p.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+          const pixStr = p.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+          compMsg += `📦 *${p.name}*\n   💰 Preço: ${priceStr} | ⚡ *${pixStr} no PIX (5% OFF)*\n   📊 Estoque: ${p.stock > 0 ? `${p.stock} unidades disponíveis` : 'Sob encomenda'}\n\n`;
+        });
+        compMsg += `Qual dessas opções melhor atende à sua necessidade ou obra? Posso calcular o orçamento com entrega para você!`;
+        return compMsg;
+      }
+
+      // Caso 6B: Solicitação de fotos do produto
+      if (isPhotoRequest) {
+        const top = searchProducts[0];
+        const card = await productBrain.formatWhatsAppProductMessage({ companyId, productId: top.id });
+        if (card && card.text) {
+          return `Aqui está o produto oficial com todos os detalhes e foto do nosso catálogo:\n\n${card.text}`;
+        }
+      }
+
+      // Caso 6C: Pergunta de preço direta ("quanto custa?")
+      if (isPriceRequest) {
+        const top = searchProducts[0];
+        const priceStr = top.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        const pixStr = top.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        return `O valor oficial de *${top.name}* aqui na *${storeName}* é *${priceStr}*. No pagamento à vista via PIX, você ganha 5% de desconto especial saindo por apenas *${pixStr}*! Temos ${top.stock} unidades em estoque a pronta entrega. Deseja incluir no seu pedido?`;
+      }
+
+      // Caso 6D: Pergunta de disponibilidade geral ("Vocês vendem tijolos?", "Tem cimento?", "Tem churrasqueira?")
+      const top = searchProducts[0];
+      const priceStr = top.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      const pixStr = top.pixPrice.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      let availMsg = `Sim! Aqui na *${storeName}* temos *${top.name}* a pronta entrega em nosso estoque (${top.stock} unidades disponíveis).\n\n`;
+      availMsg += `💰 Valor oficial: *${priceStr}*\n⚡ *No PIX (5% OFF): ${pixStr}*\n`;
+      if (top.description) {
+        availMsg += `📝 Detalhes: ${top.description}\n`;
+      }
+      availMsg += `\nQuantas unidades você precisa para o seu projeto? Posso calcular o frete e montar seu orçamento agora mesmo!`;
+      return availMsg;
+    } else {
+      // Se não encontrou o item procurado no catálogo desta loja:
+      const askingIfSells = /\b(voc[eê]s?\s+vendem?|tem\s+|trabalha\s+com|vende\s+|possuem?|dispon[ií]vel|cat[aá]logo)\b/i.test(norm);
+      const commercialKeywords = /\b(tijolo|cimento|areia|brita|telha|churrasqueira|caixa d'?agua|caixa|janela|porta|vidro|blindex|tinta|selador|grafiato|tubo|cabo|fio|disjuntor|furadeira|serra|betoneira|laser|viga|mourao|cobogo|pingadeira|iphone|celular|smartphone|notebook|roupa|carro)\b/i.test(norm);
+
+      if (askingIfSells || commercialKeywords) {
+        await productBrain.recordCatalogGap({ companyId, term: message });
+        const catSummary = await productBrain.getStoreCatalogSummary({ companyId, storeId: targetStoreId });
+        if (catSummary.hasProducts) {
+          const depts = catSummary.categories.map(c => c.name).join(', ');
+          return `Não trabalhamos com esse item no catálogo oficial da *${storeName}*. Nossos principais departamentos disponíveis são: *${depts}*. Posso te ajudar com algum produto dessas categorias ou fazer um orçamento personalizado para você?`;
+        } else {
+          return `No momento, a *${storeName}* ainda não possui produtos cadastrados em seu catálogo oficial. Gostaria de falar com nossa equipe para verificar disponibilidade sob encomenda?`;
+        }
       }
     }
   } catch (_) {}

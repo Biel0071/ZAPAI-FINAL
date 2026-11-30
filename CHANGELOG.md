@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased — retrato 3D e contexto obrigatório de empresa
+
+- Cards de atendentes geram um retrato temporário de rosto e ombros pelo compositor GLB a partir da aparência salva no Studio quando o snapshot está ausente ou desatualizado; snapshots atuais continuam prioritários e não há fallback visual para sprite.
+- Miniaturas GLB compartilham cache com limite e pedidos simultâneos do mesmo avatar são deduplicados; sem aparência salva ou suporte WebGL, a tela informa que o retrato não está disponível.
+- Memória do cliente e métricas/exemplos de evolução rejeitam contexto de empresa ausente antes de consultar ou gravar no banco, removendo o fallback implícito para `default`.
+
 ## Unreleased — PIX da loja e correções da auditoria
 
 - PIX por loja: cadastro em Atendente IA › Loja e dados comerciais; gerador BR Code padrão BACEN com CRC16; atalho PIX do Inbox, cobrança da conversa e `PaymentEngine` usam o cadastro e recusam quando não há PIX.

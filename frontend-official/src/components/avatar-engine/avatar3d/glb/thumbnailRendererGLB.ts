@@ -5,18 +5,31 @@
  */
 
 import * as THREE from "three";
-import { preloadAvatarGLBPacks, type AvatarGLBPacks } from "./avatarGLBPackCache";
+import { preloadAvatarGLBPacks, type AvatarGLBPacks, type GLBPackVariant } from "./avatarGLBPackCache";
 import { resolveGLBCompositionPlan } from "./avatarGLBMapping";
 import { composeGLBAvatarCharacter, type ComposedGLBCharacter } from "./avatarGLBCompositor";
 import { supportsWebGL } from "../webglSupport";
+import { getActiveAvatarEngine, isGLBAvatarEngine } from "../avatarEngineFlag";
+import { getAvatar3DSnapshotVersion } from "../look3d";
 import type { AvatarPreviewFocus } from "../../AvatarItemPreview";
 import type { AgentAvatarConfig } from "../../AvatarDefinition";
 
 const SIZE = 96;
+const MAX_THUMB_CACHE_SIZE = 160;
 const thumbCache = new Map<string, string>();
+const pendingPortraits = new Map<string, Promise<string | null>>();
 let offscreenRenderer: THREE.WebGLRenderer | null = null;
 let sharedScene: THREE.Scene | null = null;
 let sharedChar: ComposedGLBCharacter | null = null;
+
+function cacheThumbnail(key: string, dataUrl: string): void {
+  thumbCache.delete(key);
+  thumbCache.set(key, dataUrl);
+  if (thumbCache.size > MAX_THUMB_CACHE_SIZE) {
+    const oldestKey = thumbCache.keys().next().value;
+    if (oldestKey) thumbCache.delete(oldestKey);
+  }
+}
 
 function ensureOffscreenContext(packs: AvatarGLBPacks): {
   renderer: THREE.WebGLRenderer;
@@ -191,6 +204,65 @@ export function getCachedCatalogItemThumbnailGLB(cacheKey: string): string | nul
   return thumbCache.get(cacheKey) || null;
 }
 
+/** Renders the saved agent appearance as a face-and-shoulders GLB portrait. */
+export async function renderAvatarPortraitGLBAsync(
+  avatar: Partial<AgentAvatarConfig>,
+): Promise<string | null> {
+  const activeEngine = getActiveAvatarEngine();
+  if (!isGLBAvatarEngine(activeEngine) || typeof window === "undefined" || !supportsWebGL()) return null;
+
+  const glbVariant: GLBPackVariant =
+    activeEngine === "glb_aaa" ? "glb_aaa" : activeEngine === "glb" ? "glb" : "virtual_world";
+  const cacheKey = `${glbVariant}|agent-portrait|${getAvatar3DSnapshotVersion(avatar)}`;
+  const cached = thumbCache.get(cacheKey);
+  if (cached) return cached;
+  const pending = pendingPortraits.get(cacheKey);
+  if (pending) return pending;
+
+  const renderPromise = (async () => {
+    try {
+      const packs = await preloadAvatarGLBPacks(glbVariant);
+      const cachedAfterLoad = thumbCache.get(cacheKey);
+      if (cachedAfterLoad) return cachedAfterLoad;
+
+      const ctx = ensureOffscreenContext(packs);
+      if (!ctx) return null;
+
+      const plan = resolveGLBCompositionPlan(avatar, {
+        movement3D: "idle",
+        operationalState: "IDLE",
+      });
+      ctx.character.applyPlan(plan);
+      ctx.character.updateAnimation(0.02, 0);
+      ctx.character.root.updateMatrixWorld(true);
+
+      const camera = new THREE.PerspectiveCamera(27, 1, 0.05, 25);
+      if (glbVariant === "virtual_world") {
+        camera.position.set(0.14, 1.15, 1.32);
+        camera.lookAt(0, 1.13, 0);
+      } else {
+        camera.position.set(0, 1.51, 1.72);
+        camera.lookAt(0, 1.44, 0);
+      }
+      camera.updateMatrixWorld();
+
+      ctx.renderer.render(ctx.scene, camera);
+      const dataUrl = ctx.renderer.domElement.toDataURL("image/png");
+      if (dataUrl) cacheThumbnail(cacheKey, dataUrl);
+      return dataUrl || null;
+    } catch {
+      return null;
+    }
+  })();
+
+  pendingPortraits.set(cacheKey, renderPromise);
+  try {
+    return await renderPromise;
+  } finally {
+    if (pendingPortraits.get(cacheKey) === renderPromise) pendingPortraits.delete(cacheKey);
+  }
+}
+
 export async function renderCatalogItemThumbnailGLBAsync(params: {
   itemId: string;
   focus: AvatarPreviewFocus;
@@ -201,14 +273,17 @@ export async function renderCatalogItemThumbnailGLBAsync(params: {
   baseAvatar?: Partial<AgentAvatarConfig> | null;
 }): Promise<string | null> {
   const { itemId, focus, gender = "female", hairColor, skinTone, accentColor = "#10b981", baseAvatar } = params;
-  const cacheKey = `glb|${itemId}|${focus}|${gender}|${hairColor || ""}|${skinTone || ""}|${accentColor}`;
+  const activeEngine = getActiveAvatarEngine();
+  const glbVariant: GLBPackVariant =
+    activeEngine === "glb_aaa" ? "glb_aaa" : activeEngine === "glb" ? "glb" : "virtual_world";
+  const cacheKey = `${glbVariant}|${itemId}|${focus}|${gender}|${hairColor || ""}|${skinTone || ""}|${accentColor}`;
   const existing = thumbCache.get(cacheKey);
   if (existing) return existing;
 
   if (typeof window === "undefined" || !supportsWebGL()) return null;
 
   try {
-    const packs = await preloadAvatarGLBPacks();
+    const packs = await preloadAvatarGLBPacks(glbVariant);
     const ctx = ensureOffscreenContext(packs);
     if (!ctx) return null;
 
@@ -239,7 +314,7 @@ export async function renderCatalogItemThumbnailGLBAsync(params: {
     ctx.renderer.render(ctx.scene, camera);
     const dataUrl = ctx.renderer.domElement.toDataURL("image/png");
     if (dataUrl) {
-      thumbCache.set(cacheKey, dataUrl);
+      cacheThumbnail(cacheKey, dataUrl);
     }
     return dataUrl || null;
   } catch {

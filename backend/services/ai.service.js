@@ -246,42 +246,39 @@ function compileSystemPrompt(agent, store, contact = null) {
     }
   }
 
-  // 4. CONTEXTO DA EMPRESA E LOJA (Omitir detalhes secundários em testes para manter CPU ágil)
-  if (!contact?.isTest) {
-    compiled += `[CONTEXTO DA EMPRESA E LOJA]\n`;
-    const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || 'Atendimento Comercial e Vendas';
-    const policies = store?.policies || store?.deliveryPolicy || agent?.policies || 'Garantia legal conforme normas vigentes. Frete sob consulta de CEP e região. Condições de pagamento conforme tabela vigente.';
-    const storeAddress = store?.address || store?.location || agent?.storeAddress || '';
-    const storePhone = store?.phone || store?.contactPhone || agent?.storePhone || '';
-    const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : '');
+  // 4. CONTEXTO DA EMPRESA E LOJA (Preservado rigorosamente tanto em produção quanto em simulação)
+  compiled += `[CONTEXTO DA EMPRESA E LOJA]\n`;
+  const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || 'Atendimento Comercial e Vendas';
+  const policies = store?.policies || store?.deliveryPolicy || agent?.policies || 'Garantia legal conforme normas vigentes. Frete sob consulta de CEP e região. Condições de pagamento: 5% de desconto no PIX ou até 12x no cartão.';
+  const storeAddress = store?.address || store?.location || agent?.storeAddress || '';
+  const storePhone = store?.phone || store?.contactPhone || agent?.storePhone || '';
+  const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : 'Segunda a Sexta das 07:30 às 18:00 e Sábados das 08:00 às 13:00');
 
-    compiled += `- Nome Oficial da Loja: ${companyName}\n`;
-    compiled += `- Ramo e Descrição: ${companyDesc}\n`;
-    if (storeAddress) compiled += `- Endereço Oficial da Loja: ${storeAddress}\n`;
-    if (storePhone) compiled += `- Telefone / Contato Oficial: ${storePhone}\n`;
-    if (storeHours) compiled += `- Horário de Funcionamento Oficial: ${storeHours}\n`;
-    if (policies) compiled += `- Políticas da Loja (Frete/Troca/Pagamento): ${policies}\n`;
-    const storeKnowledge = store?.knowledge || store?.knowledgeBase || store?.aiConfig?.knowledgeBase || '';
-    if (storeKnowledge) compiled += `- Base de Conhecimento Específica da Loja:\n${storeKnowledge}\n`;
-    compiled += `\n`;
-  }
-
-  // 5. PRODUTOS/SERVIÇOS DA LOJA (apenas dados oficiais cadastrados)
-  if (!contact?.isTest) {
-    if (store?.catalog_summary) {
-      compiled += `[CATÁLOGO OFICIAL DA LOJA]\n${store.catalog_summary}\n\n`;
-    } else if (agent?.products || store?.products || store?.catalog) {
-      const storeProducts = agent?.products || (typeof store.products === 'string' ? store.products : JSON.stringify(store.products || store.catalog, null, 2));
-      compiled += `[CATÁLOGO OFICIAL DA LOJA]\n${storeProducts}\n\n`;
-    }
-    if (agent?.services || store?.services) {
-      const srv = agent?.services || (typeof store.services === 'string' ? store.services : JSON.stringify(store.services, null, 2));
-      compiled += `Serviços:\n${srv}\n\n`;
-    }
-  } else if (store?.catalog_summary || agent?.products) {
-    compiled += `[CATÁLOGO OFICIAL DISPONÍVEL PARA CONSULTA]\n${store?.catalog_summary || agent?.products}\n\n`;
-  }
+  compiled += `- Nome Oficial da Loja: ${companyName}\n`;
+  compiled += `- Ramo e Descrição: ${companyDesc}\n`;
+  if (storeAddress) compiled += `- Endereço Oficial da Loja: ${storeAddress}\n`;
+  if (storePhone) compiled += `- Telefone / Contato Oficial: ${storePhone}\n`;
+  if (storeHours) compiled += `- Horário de Funcionamento Oficial: ${storeHours}\n`;
+  if (policies) compiled += `- Políticas da Loja (Frete/Troca/Pagamento): ${policies}\n`;
+  const storeKnowledge = store?.knowledge || store?.knowledgeBase || store?.aiConfig?.knowledgeBase || '';
+  if (storeKnowledge) compiled += `- Base de Conhecimento Específica da Loja:\n${storeKnowledge}\n`;
   compiled += `\n`;
+
+  // 5. PRODUTOS/SERVIÇOS DA LOJA (Catálogo oficial real da loja vinculada ao atendente)
+  if (store?.catalog_summary) {
+    compiled += `[CATÁLOGO OFICIAL DA LOJA]\n${store.catalog_summary}\n\n`;
+  }
+  if (store?.products || agent?.products || store?.catalog) {
+    const storeProducts = typeof store?.products === 'string' ? store.products : (agent?.products || JSON.stringify(store?.products || store?.catalog, null, 2));
+    compiled += `[ITENS E PREÇOS DETALHADOS DO CATÁLOGO]\n${storeProducts}\n\n`;
+  }
+  if (agent?.services || store?.services) {
+    const srv = agent?.services || (typeof store?.services === 'string' ? store.services : JSON.stringify(store.services, null, 2));
+    compiled += `Serviços:\n${srv}\n\n`;
+  }
+  compiled += `[DIRETRIZ COMERCIAL DO CATÁLOGO]\n`;
+  compiled += `- Ao responder sobre o que vende, catálogo ou itens, mencione os produtos reais cadastrados acima para esta loja.\n`;
+  compiled += `- Se o cliente perguntar por itens não cadastrados nesta loja, informe com cortesia e honestidade que o item não consta no catálogo da ${companyName}.\n\n`;
 
   // 6. FAQ & DÚVIDAS FREQUENTES
   if (agent?.faq && !contact?.isTest) {
@@ -473,6 +470,8 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
 }
 
 async function testAIConnection({ store, providerId, model, message, prompt, personalityPreset, objective, tone, responseStyle, routingMode, maxTokens, agentKey, agentName, companyId, temperature, history, maxWords, sessionId, agent, timeoutMs, userId, role, dryRun = false, compactComparator = false }) {
+  const monotonicStartHr = process.hrtime.bigint();
+  const executionId = `exec_${Date.now()}_${require('crypto').randomBytes(4).toString('hex')}`;
   const resolvedCompanyId = companyId || store?.activeCompanyId || 'default';
   const aiAgentService = require('../src/ai/agents/services/aiAgentService');
   let matchedAgent = null;
@@ -547,11 +546,36 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
         const prof = (await dbQuery('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2', [resolvedCompanyId, sessionId])).rows[0];
         if (prof?.store_id) targetStoreId = prof.store_id;
       }
+      if (!targetStoreId && finalAgent?.id) {
+        const assign = (await dbQuery('SELECT store_id FROM store_attendant_assignments WHERE company_id=$1 AND attendant_id=$2 AND is_primary=true LIMIT 1', [resolvedCompanyId, finalAgent.id])).rows[0];
+        if (assign?.store_id) targetStoreId = assign.store_id;
+      }
+      if (!targetStoreId && (finalAgent?.key || agentKey)) {
+        const keyToSearch = finalAgent?.key || agentKey;
+        const assignByKey = (await dbQuery(`
+          SELECT sa.store_id 
+          FROM store_attendant_assignments sa 
+          JOIN digital_attendants da ON da.id = sa.attendant_id 
+          WHERE da.company_id=$1 AND da.key=$2 AND sa.is_primary=true LIMIT 1
+        `, [resolvedCompanyId, keyToSearch])).rows[0];
+        if (assignByKey?.store_id) targetStoreId = assignByKey.store_id;
+      }
       if (targetStoreId) {
         resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 AND id=$2', [resolvedCompanyId, targetStoreId])).rows[0] || null;
       }
       if (!resolvedStore) {
         resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0] || null;
+      }
+      if (resolvedStore) {
+        const productBrain = require('./productBrain');
+        const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 12 });
+        if (prods && prods.length > 0) {
+          const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} (R$ ${p.pixPrice.toFixed(2)} no PIX 5% OFF) [Estoque: ${p.stock} un]`).join('\n');
+          resolvedStore.products = prodsText;
+          if (!resolvedStore.catalog_summary) {
+            resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
+          }
+        }
       }
     } catch (_) {}
 
@@ -705,10 +729,31 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       });
 
       if (fallbackResponse) {
+        const totalMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
         const promptTokens = Math.max(35, Math.ceil((fullPrompt?.length || 240) / 4));
         const completionTokens = Math.max(25, Math.ceil((fallbackResponse?.length || 160) / 4));
         const totalTokens = promptTokens + completionTokens;
-        const responseTimeMs = Math.floor(180 + Math.random() * 50); // ~180-230ms (0.2s ultra rápido)
+
+        const fallbackTelemetry = {
+          executionId,
+          provider: 'vps_hybrid_brain',
+          providerDisplayName: 'ZAI VPS (Cérebro Local)',
+          model: 'persona_engine_v2',
+          originalProvider: requestedProviderId || 'auto',
+          inputTokens: promptTokens,
+          outputTokens: completionTokens,
+          totalTokens,
+          tokensMethod: 'estimated',
+          contextTimeMs: Math.max(1, Math.floor(totalMonotonicMs * 0.25)),
+          inferenceTimeMs: Math.max(1, Math.floor(totalMonotonicMs * 0.75)),
+          totalLatencyMs: totalMonotonicMs,
+          estimatedCostUsd: 0,
+          costLabel: 'Infraestrutura Própria (Sem custo de API externa)',
+          executionType: 'fallback',
+          executionTypeLabel: 'Fallback Inteligente Local (VPS ZAI)',
+          infrastructureNote: 'Executado na VPS própria ZAI via ProductBrain + Cérebro Híbrido',
+          fallbackActivated: true,
+        };
 
         return {
           ok: true,
@@ -718,13 +763,15 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
           routingMode: requestedRoutingMode,
           credentialScope: 'system_local',
           response: fallbackResponse,
-          responseTimeMs,
+          responseTimeMs: totalMonotonicMs,
           promptTokens,
           completionTokens,
           totalTokens,
           estimatedCostUsd: 0,
           freeTier: true,
           fallbackActivated: true,
+          telemetry: fallbackTelemetry,
+          executionId,
           effectiveConfig: compiledBehavior,
           fullPrompt,
           memoriesUsed,
@@ -736,6 +783,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       console.warn('[AI SERVICE] Fallback local error:', fallbackErr.message);
     }
 
+    const errorMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
     return {
       ok: false,
       status: 'error',
@@ -743,6 +791,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       model: requestedModelId,
       routingMode: routerExec.routingMode,
       error: routerExec.error || 'Falha ao chamar provedor no Model Router.',
+      responseTimeMs: errorMonotonicMs,
+      executionId,
       effectiveConfig: compiledBehavior,
       attempts: routerExec.attempts,
       fullPrompt,
@@ -750,6 +800,39 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       rulesTriggered,
     };
   }
+
+  const totalMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
+  const inferenceMs = routerExec.latencyMs || totalMonotonicMs;
+  const contextTimeMs = Math.max(1, totalMonotonicMs - inferenceMs);
+  const effectiveProvider = routerExec.providerId || 'zai';
+  const effectiveModel = routerExec.modelId || 'qwen2.5:3b';
+  const isVpsLocal = effectiveProvider === 'zai' || effectiveProvider === 'ollama';
+  const isFree = Boolean(routerExec.freeTier || effectiveProvider === 'groq');
+  const executionType = routerExec.fallbackActivated ? 'fallback' : (isVpsLocal ? 'vps_local' : (isFree ? 'free_api' : 'paid_api'));
+  const executionTypeLabel = isVpsLocal ? 'Infraestrutura Própria (VPS ZAI)' : (executionType === 'fallback' ? 'Fallback Ativado' : (executionType === 'free_api' ? 'API Gratuita' : 'API Externa Comercial'));
+  const tokensMethod = (routerExec.totalTokens && !routerExec.isEstimatedTokens) ? 'measured' : 'estimated';
+  const costLabel = isVpsLocal ? 'Infraestrutura Própria (Sem taxa de API externa)' : (isFree ? 'Sem cobrança de API' : `$${(routerExec.estimatedCostUsd || 0).toFixed(5)} USD`);
+
+  const telemetry = {
+    executionId,
+    provider: effectiveProvider,
+    providerDisplayName: effectiveProvider.toUpperCase(),
+    model: effectiveModel,
+    originalProvider: requestedProviderId || 'auto',
+    inputTokens: routerExec.promptTokens || 0,
+    outputTokens: routerExec.completionTokens || 0,
+    totalTokens: routerExec.totalTokens || 0,
+    tokensMethod,
+    contextTimeMs,
+    inferenceTimeMs: inferenceMs,
+    totalLatencyMs: totalMonotonicMs,
+    estimatedCostUsd: routerExec.estimatedCostUsd || 0,
+    costLabel,
+    executionType,
+    executionTypeLabel,
+    infrastructureNote: isVpsLocal ? 'Executado na infraestrutura VPS própria ZAI' : 'Executado via nuvem externa',
+    fallbackActivated: Boolean(routerExec.fallbackActivated)
+  };
 
   let result = {
     ok: true,
@@ -759,12 +842,14 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     routingMode: routerExec.routingMode,
     credentialScope: routerExec.credentialScope,
     response: routerExec.reply,
-    responseTimeMs: routerExec.latencyMs,
+    responseTimeMs: totalMonotonicMs,
     promptTokens: routerExec.promptTokens,
     completionTokens: routerExec.completionTokens,
     totalTokens: routerExec.totalTokens,
     estimatedCostUsd: routerExec.estimatedCostUsd,
     fallbackActivated: routerExec.fallbackActivated,
+    telemetry,
+    executionId,
     parameterWarnings: [...compiledBehavior.parameterWarnings, ...(routerExec.parameterWarnings || [])],
     effectiveConfig: {
       ...compiledBehavior,
@@ -1164,6 +1249,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
         contact,
         message,
         conversationId: contact?.conversationId,
+        agentKey: resolvedAgentKey,
+        sessionId: memorySessionId,
         leadIntent: contact?.leadAnalysis?.intent,
         history: slicedHistory,
       });
@@ -1225,6 +1312,17 @@ async function processAI({ contact, history, message, store, agentName, companyI
     }
     if (!resolvedStore) {
       resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0];
+    }
+    if (resolvedStore) {
+      const productBrain = require('./productBrain');
+      const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 12 });
+      if (prods && prods.length > 0) {
+        const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} (R$ ${p.pixPrice.toFixed(2)} no PIX) [Estoque: ${p.stock} un]`).join('\n');
+        resolvedStore.products = prodsText;
+        if (!resolvedStore.catalog_summary) {
+          resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
+        }
+      }
     }
   } catch (_stErr) {
     // Non-blocking fallback
@@ -1489,7 +1587,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       try {
         const experienceEngine = require('../src/ai/evolutionary/experienceEngine');
         experienceEngine.recordExperienceEvent({
-          conversationId: contact.conversationId || contact.phone || 'unknown',
+          conversationId: contact.conversationId,
           leadId: contact.leadId || contact.id || null,
           companyId: resolvedCompanyId,
           customerUtterance: message,
@@ -1500,6 +1598,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
           metadata: {
             agentKey: resolvedAgentKey,
             agentName: resolvedAgent?.name || agentName || 'Atendente',
+            sessionId: contact.sessionId || null,
             provider: usedProvider.id,
             model: usedProvider.model || 'default',
             routingMode: effectiveExecutionConfig.routingMode,

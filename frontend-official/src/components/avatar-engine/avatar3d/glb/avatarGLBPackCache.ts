@@ -6,23 +6,32 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
+export type GLBPackVariant = "virtual_world" | "glb" | "glb_aaa";
+
 export interface AvatarGLBPacks {
   rigTemplate: THREE.Object3D;
   animations: Record<string, THREE.AnimationClip>;
   catalogNodes: Record<string, THREE.Object3D>;
   boneInverses: Record<string, THREE.Matrix4>;
+  packVariant?: GLBPackVariant;
+  usedFallback?: boolean;
 }
 
-const PACK_BASE = "/models/zai-avatar";
-const PACK_URLS = {
-  rig: `${PACK_BASE}/rig_and_anims.glb`,
-  bodies: `${PACK_BASE}/bodies_and_heads.glb`,
-  wardrobe: `${PACK_BASE}/wardrobe_modular.glb`,
-  hairAcc: `${PACK_BASE}/hair_and_accessories.glb`,
-} as const;
+const PACK_BASE_VW = "/models/zai-avatar-vw";
+const PACK_BASE_STANDARD = "/models/zai-avatar";
+const PACK_BASE_AAA = "/models/zai-avatar-aaa";
 
-let cachedPacks: AvatarGLBPacks | null = null;
-let loadingPromise: Promise<AvatarGLBPacks> | null = null;
+function buildPackUrls(base: string) {
+  return {
+    rig: `${base}/rig_and_anims.glb`,
+    bodies: `${base}/bodies_and_heads.glb`,
+    wardrobe: `${base}/wardrobe_modular.glb`,
+    hairAcc: `${base}/hair_and_accessories.glb`,
+  } as const;
+}
+
+const cachedPacksByKind: Partial<Record<GLBPackVariant, AvatarGLBPacks>> = {};
+const loadingPromiseByKind: Partial<Record<GLBPackVariant, Promise<AvatarGLBPacks>>> = {};
 
 function indexSceneNodes(
   scene: THREE.Object3D,
@@ -62,59 +71,100 @@ function loadGLB(loader: GLTFLoader, url: string) {
   });
 }
 
-export async function preloadAvatarGLBPacks(): Promise<AvatarGLBPacks> {
-  if (cachedPacks) return cachedPacks;
-  if (loadingPromise) return loadingPromise;
+async function loadPackBatch(loader: GLTFLoader, urls: ReturnType<typeof buildPackUrls>, packVariant: GLBPackVariant, usedFallback: boolean): Promise<AvatarGLBPacks> {
+  const [rigGltf, bodiesGltf, wardrobeGltf, hairAccGltf] = await Promise.all([
+    loadGLB(loader, urls.rig),
+    loadGLB(loader, urls.bodies),
+    loadGLB(loader, urls.wardrobe),
+    loadGLB(loader, urls.hairAcc),
+  ]);
 
-  loadingPromise = (async () => {
-    const loader = new GLTFLoader();
-    const [rigGltf, bodiesGltf, wardrobeGltf, hairAccGltf] = await Promise.all([
-      loadGLB(loader, PACK_URLS.rig),
-      loadGLB(loader, PACK_URLS.bodies),
-      loadGLB(loader, PACK_URLS.wardrobe),
-      loadGLB(loader, PACK_URLS.hairAcc),
-    ]);
+  const catalogNodes: Record<string, THREE.Object3D> = {};
+  const boneInverses: Record<string, THREE.Matrix4> = {};
 
-    const catalogNodes: Record<string, THREE.Object3D> = {};
-    const boneInverses: Record<string, THREE.Matrix4> = {};
+  indexSceneNodes(bodiesGltf.scene, catalogNodes, boneInverses);
+  indexSceneNodes(wardrobeGltf.scene, catalogNodes, boneInverses);
+  indexSceneNodes(hairAccGltf.scene, catalogNodes, boneInverses);
+  indexSceneNodes(rigGltf.scene, {}, boneInverses);
 
-    indexSceneNodes(bodiesGltf.scene, catalogNodes, boneInverses);
-    indexSceneNodes(wardrobeGltf.scene, catalogNodes, boneInverses);
-    indexSceneNodes(hairAccGltf.scene, catalogNodes, boneInverses);
-    indexSceneNodes(rigGltf.scene, {}, boneInverses);
+  const anchor = rigGltf.scene.getObjectByName("Rig_Anchor");
+  if (anchor) anchor.visible = false;
 
-    // Hide Rig_Anchor permanently on template
-    const anchor = rigGltf.scene.getObjectByName("Rig_Anchor");
-    if (anchor) anchor.visible = false;
+  const animations: Record<string, THREE.AnimationClip> = {};
+  for (const clip of rigGltf.animations) {
+    animations[clip.name] = clip;
+  }
 
-    const animations: Record<string, THREE.AnimationClip> = {};
-    for (const clip of rigGltf.animations) {
-      animations[clip.name] = clip;
+  return {
+    rigTemplate: rigGltf.scene,
+    animations,
+    catalogNodes,
+    boneInverses,
+    packVariant,
+    usedFallback,
+  };
+}
+
+export async function preloadAvatarGLBPacks(engineKind: GLBPackVariant = "virtual_world"): Promise<AvatarGLBPacks> {
+  const cached = cachedPacksByKind[engineKind];
+  if (cached) return cached;
+  const inflight = loadingPromiseByKind[engineKind];
+  if (inflight) return inflight;
+
+  const loader = new GLTFLoader();
+  const promise = (async () => {
+    if (engineKind === "virtual_world") {
+      try {
+        const vwPacks = await loadPackBatch(loader, buildPackUrls(PACK_BASE_VW), "virtual_world", false);
+        cachedPacksByKind.virtual_world = vwPacks;
+        return vwPacks;
+      } catch {
+        const fallbackPacks = await loadPackBatch(loader, buildPackUrls(PACK_BASE_STANDARD), "glb", true);
+        cachedPacksByKind.glb = fallbackPacks;
+        cachedPacksByKind.virtual_world = fallbackPacks;
+        return fallbackPacks;
+      }
     }
-
-    const packs: AvatarGLBPacks = {
-      rigTemplate: rigGltf.scene,
-      animations,
-      catalogNodes,
-      boneInverses,
-    };
-    cachedPacks = packs;
-    return packs;
+    if (engineKind === "glb_aaa") {
+      try {
+        const aaaPacks = await loadPackBatch(loader, buildPackUrls(PACK_BASE_AAA), "glb_aaa", false);
+        cachedPacksByKind.glb_aaa = aaaPacks;
+        return aaaPacks;
+      } catch {
+        const fallbackPacks = await loadPackBatch(loader, buildPackUrls(PACK_BASE_STANDARD), "glb", true);
+        cachedPacksByKind.glb = fallbackPacks;
+        cachedPacksByKind.glb_aaa = fallbackPacks;
+        return fallbackPacks;
+      }
+    }
+    const standardPacks = await loadPackBatch(loader, buildPackUrls(PACK_BASE_STANDARD), "glb", false);
+    cachedPacksByKind.glb = standardPacks;
+    return standardPacks;
   })();
 
+  loadingPromiseByKind[engineKind] = promise;
   try {
-    return await loadingPromise;
+    return await promise;
   } catch (err) {
-    loadingPromise = null;
+    delete loadingPromiseByKind[engineKind];
     throw err;
   }
 }
 
-export function getLoadedAvatarGLBPacksSync(): AvatarGLBPacks | null {
-  return cachedPacks;
+export function getLoadedAvatarGLBPacksSync(engineKind: GLBPackVariant = "virtual_world"): AvatarGLBPacks | null {
+  return cachedPacksByKind[engineKind] || cachedPacksByKind.glb || null;
 }
 
 export function setAvatarGLBPacksForTests(packs: AvatarGLBPacks | null): void {
-  cachedPacks = packs;
-  loadingPromise = null;
+  delete cachedPacksByKind.virtual_world;
+  delete cachedPacksByKind.glb;
+  delete cachedPacksByKind.glb_aaa;
+  delete loadingPromiseByKind.virtual_world;
+  delete loadingPromiseByKind.glb;
+  delete loadingPromiseByKind.glb_aaa;
+  if (packs) {
+    cachedPacksByKind.virtual_world = packs;
+    cachedPacksByKind.glb = packs;
+    cachedPacksByKind.glb_aaa = packs;
+  }
 }

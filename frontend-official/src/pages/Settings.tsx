@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useCallback, useEffect, useState, useMemo } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
@@ -39,7 +39,12 @@ import { useUserRole } from "@/state/hooks/useUserRole";
 
 const ROLE_LABELS: Record<string, string> = { master: "Master da plataforma", admin: "Administrador", user: "Operador" };
 import { notify } from "@/core/services/notifyService";
-import { UnderConstruction } from "@/components/layout/UnderConstruction";
+import {
+  NotificationsSettingsPanel,
+  SecuritySettingsPanel,
+  WebhooksSettingsPanel,
+  DataStorageSettingsPanel,
+} from "@/components/settings/SettingsRealPanels";
 import { useTheme } from "next-themes";
 import { cn } from "@/core/lib/utils";
 import { BrandLogo } from "@/components/brand/BrandLogo";
@@ -80,9 +85,10 @@ function resolveAIEnabled(status: AIStatusResponse | null): boolean {
 
 export default function Settings() {
   const navigate = useNavigate();
-  const { username, role, session, isLoading } = useAdminAuth();
-  const { role: sessionRole } = useUserRole();
+  const { username, role, session, isLoading, logout } = useAdminAuth();
+  const { role: sessionRole, isLoading: isRoleLoading } = useUserRole();
   const canOpenPlatformHub = role === "master" || sessionRole === "master";
+  const isAdminOrMaster = canOpenPlatformHub || role === "admin" || sessionRole === "admin";
   const [selectedCompanyContext, setSelectedCompanyContext] = useState(() => {
     try { return window.localStorage.getItem("zai_admin_company_context") || ""; } catch { return ""; }
   });
@@ -90,14 +96,21 @@ export default function Settings() {
   const settingsViewModel = useMemo(() => createSettingsLovableViewModel(), []);
   const tabParam = searchParams.get("tab") || searchParams.get("section");
 
-  const isMasterIndex = (idx: number) => (idx >= 8 && idx <= 19) || idx === 21;
-  const isCompanyAdminSection = (idx: number) => [1, 2, 5].includes(idx);
-  const canViewUserSection = (idx: number) => !isCompanyAdminSection(idx) || canOpenPlatformHub || role === "admin";
+  const isMasterIndex = useCallback((idx: number) => (idx >= 8 && idx <= 19) || idx === 21, []);
+  const isAdminOperationalIndex = useCallback((idx: number) => idx === 11 || idx === 18, []);
+  const canAccessMasterSection = useCallback(
+    (idx: number) => canOpenPlatformHub || (isAdminOrMaster && isAdminOperationalIndex(idx)),
+    [canOpenPlatformHub, isAdminOrMaster, isAdminOperationalIndex],
+  );
+  const canViewUserSection = useCallback(
+    (idx: number) => ![1, 2, 5].includes(idx) || isAdminOrMaster,
+    [isAdminOrMaster],
+  );
 
   const [activeSection, setActiveSection] = useState<number>(() => {
     if (tabParam) {
       const found = settingsViewModel.sections.findIndex((s) => s.id === tabParam);
-      if (found !== -1 && (canOpenPlatformHub || !isMasterIndex(found)) && canViewUserSection(found)) return found;
+      if (found !== -1 && (canAccessMasterSection(found) || !isMasterIndex(found)) && canViewUserSection(found)) return found;
     }
     return 0;
   });
@@ -111,11 +124,11 @@ export default function Settings() {
   });
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || isRoleLoading) return;
     if (tabParam) {
       const found = settingsViewModel.sections.findIndex((s) => s.id === tabParam);
       if (found !== -1) {
-        if (!canOpenPlatformHub && isMasterIndex(found)) {
+        if (!canAccessMasterSection(found) && isMasterIndex(found)) {
           setActiveSection(0);
           setSettingsMode("user");
           setSearchParams({ tab: settingsViewModel.sections[0]?.id || "perfil" }, { replace: true });
@@ -130,7 +143,18 @@ export default function Settings() {
         setSettingsMode(canOpenPlatformHub && isMasterIndex(found) ? "master" : "user");
       }
     }
-  }, [isLoading, tabParam, settingsViewModel.sections, activeSection, canOpenPlatformHub, canViewUserSection, setSearchParams]);
+  }, [
+    isLoading,
+    isRoleLoading,
+    tabParam,
+    settingsViewModel.sections,
+    activeSection,
+    canOpenPlatformHub,
+    canAccessMasterSection,
+    isMasterIndex,
+    canViewUserSection,
+    setSearchParams,
+  ]);
 
   const handleSectionChange = (index: number) => {
     setActiveSection(index);
@@ -553,7 +577,8 @@ export default function Settings() {
     },
     { title: "Personalização", indices: [6, 7] },
     { title: "Inteligência Artificial", indices: [20] },
-  ], [canViewUserSection]);
+    ...(isAdminOrMaster ? [{ title: "Operação & Saúde", indices: [11, 18] }] : []),
+  ], [canViewUserSection, isAdminOrMaster]);
 
   const masterNavGroups = useMemo(() => [
     {
@@ -821,6 +846,20 @@ export default function Settings() {
 
       {activeSection === 2 && <React.Suspense fallback={<div role="status" className="p-8 text-center text-sm text-muted-foreground">Carregando equipe…</div>}><CompanyTeamPage adminHeaders={companyContextHeaders} /></React.Suspense>}
 
+              {activeSection === 3 && <NotificationsSettingsPanel />}
+
+              {activeSection === 4 && (
+                <SecuritySettingsPanel
+                  username={username}
+                  roleLabel={ROLE_LABELS[role] || ROLE_LABELS[sessionRole] || "Operador"}
+                  session={session}
+                  onLogout={() => {
+                    logout();
+                    navigate("/login", { replace: true });
+                  }}
+                />
+              )}
+
               {activeSection === 5 && (
                 <Card className="glass-card">
                   <CardHeader><CardTitle className="font-display">Plano e licença</CardTitle></CardHeader>
@@ -936,6 +975,14 @@ export default function Settings() {
                 </Card>
               )}
 
+              {activeSection === 9 && <WebhooksSettingsPanel />}
+
+              {activeSection === 10 && (
+                <DataStorageSettingsPanel
+                  onNavigateTab={(tabId) => setSearchParams({ tab: tabId })}
+                />
+              )}
+
               {((activeSection >= 11 && activeSection <= 19) || activeSection === 21) && (
                 <Card className="glass-card overflow-hidden w-full max-w-full min-w-0">
                   <React.Suspense fallback={<div className="flex h-32 items-center justify-center text-muted-foreground text-sm">Carregando painel...</div>}>
@@ -963,15 +1010,6 @@ export default function Settings() {
                       {activeSection === 21 && <MasterAIProvidersPage />}
                     </div>
                   </React.Suspense>
-                </Card>
-              )}
-
-              {![0, 1, 2, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].includes(activeSection) && (
-                <Card className="glass-card">
-                  <UnderConstruction
-                    title={settingsViewModel.sections[activeSection]?.label || "Módulo em Desenvolvimento"}
-                    description={`A seção de configurações "${settingsViewModel.sections[activeSection]?.label || "Configurações"}" está em fase de construção pela nossa equipe de engenharia e estará disponível em breve no ambiente SaaS.`}
-                  />
                 </Card>
               )}
             </div>

@@ -178,6 +178,8 @@ async function getLogs(store, sessionId, verifiedCompanyId) {
 async function getMetrics(store, sessionId, verifiedCompanyId) {
   const companyId = requireCompany(verifiedCompanyId);
   let tokensToday = 0;
+  let tokensTotal = 0;
+  let tokens30d = 0;
   let promptTokensToday = 0;
   let completionTokensToday = 0;
   let messagesToday = 0;
@@ -188,7 +190,7 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
 
   if (store?.databaseEnabled !== false) {
     try {
-      // 1. Get tokens consumed today from ai_logs
+      // 1. Get tokens consumed today + cumulative from ai_logs
       const scope = logScope(companyId, sessionId);
       const todayRes = await query(`SELECT COALESCE(SUM(a.total_tokens), 0) AS total,
         COALESCE(SUM(a.prompt_tokens), 0) AS prompt, COALESCE(SUM(a.completion_tokens), 0) AS completion,
@@ -205,6 +207,21 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
         avgLatencyMs = row.avg_latency != null ? Math.round(Number(row.avg_latency)) : null;
       }
 
+      try {
+        const totalRes = await query(
+          `SELECT COALESCE(SUM(a.total_tokens), 0) AS tokens_total,
+                  COALESCE(SUM(a.total_tokens) FILTER (WHERE a.timestamp >= NOW() - INTERVAL '30 days'), 0) AS tokens_30d
+           ${scope.sql}`,
+          scope.params
+        );
+        if (totalRes.rows.length > 0) {
+          tokensTotal = Number(totalRes.rows[0].tokens_total || 0);
+          tokens30d = Number(totalRes.rows[0].tokens_30d || 0);
+        }
+      } catch {
+        /* ignore cumulative aggregation fallback */
+      }
+
       // If ai_logs has 0 tokens today, check today's AI messages in the messages table
       if (tokensToday === 0 || messagesToday === 0) {
         try {
@@ -214,7 +231,7 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
                COALESCE(SUM(LENGTH(COALESCE(text, content, ''))), 0)::int AS total_chars
              FROM messages
              WHERE (LOWER(COALESCE(sender, '')) IN ('ai', 'bot', 'assistant') OR message_origin = 'ai')
-               AND COALESCE(created_at, timestamp) >= CURRENT_DATE
+               AND (COALESCE(created_at, timestamp) AT TIME ZONE 'UTC') >= DATE_TRUNC('day', NOW())
                AND ($1::text IS NULL OR company_id = $1)
                AND ($2::text IS NULL OR session_id = $2)`,
             [companyId, sessionId && sessionId !== 'all' ? sessionId : null]
@@ -271,6 +288,8 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
 
       return {
         tokensToday,
+        tokens30d,
+        tokensTotal,
         promptTokensToday,
         completionTokensToday,
         messagesToday,
@@ -322,6 +341,8 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
 
   return {
     tokensToday,
+    tokens30d,
+    tokensTotal,
     promptTokensToday,
     completionTokensToday,
     messagesToday,

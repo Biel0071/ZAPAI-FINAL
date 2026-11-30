@@ -118,6 +118,7 @@ export function OverviewTabPanel({
   const periodMetrics = data.periodMetrics;
   const pending = data.pending;
   const applied = data.applied;
+  const governance = data.governance;
 
   const aiTurns = periodMetrics?.aiTurnsExecuted;
   const continuedTurns = periodMetrics?.customerContinuedTurns;
@@ -335,6 +336,91 @@ export function OverviewTabPanel({
           </CardContent>
         </Card>
       </div>
+
+      {/* 5. GOVERNANÇA AUTÔNOMA & WORKERS EM BACKGROUND */}
+      <Card className="border-border/80 bg-card/85 shadow-sm">
+        <CardHeader className="pb-3 border-b border-border/50">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
+                <Activity className="h-4 w-4 text-emerald-400" />
+                Workers em Background, Canário & Governança Real
+              </CardTitle>
+              <CardDescription className="text-xs text-muted-foreground">
+                Execução contínua fora da UI, rastreamento de falhas e promoções com rollback automático.
+              </CardDescription>
+            </div>
+            {governance && (
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[10px] font-mono",
+                  (governance.processingFailures || 0) > 0
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                )}
+              >
+                {formatNumber(governance.completedWorkerRuns)} ciclos • {formatNumber(governance.processingFailures)} falhas
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="p-4 space-y-4">
+          {!governance ? (
+            <p className="text-xs text-muted-foreground">
+              Telemetria dos workers em background indisponível para esta consulta.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <MetricTile label="Eventos Aprendizado" value={formatNumber(governance.learningEvents)} icon={<Sparkles className="h-4 w-4" />} />
+                <MetricTile label="Memórias Atualizadas" value={formatNumber(governance.memoriesUpdated)} icon={<Brain className="h-4 w-4" />} />
+                <MetricTile label="Padrões Identificados" value={formatNumber(governance.patternsIdentified)} icon={<GitBranch className="h-4 w-4" />} />
+                <MetricTile label="Em Canário Ativo" value={formatNumber(governance.canaryActive)} icon={<Activity className="h-4 w-4" />} accentClass="border-amber-500/30 bg-amber-500/10 text-amber-400" />
+                <MetricTile label="Versões / Revertidas" value={`${formatNumber(governance.publishedImprovements)} / ${formatNumber(governance.revertedImprovements)}`} icon={<Layers className="h-4 w-4" />} />
+                <MetricTile label="Agentes Evoluídos" value={formatNumber(governance.evolvedAgents)} icon={<CheckCircle2 className="h-4 w-4" />} />
+              </div>
+
+              {Array.isArray(governance.recentJobRuns) && governance.recentJobRuns.length > 0 ? (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Execuções recentes dos workers duráveis
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {governance.recentJobRuns.slice(0, 6).map((job) => (
+                      <div key={job.id} className="rounded-lg border border-border/60 bg-background/40 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-mono font-semibold text-foreground">{job.workerName}</span>
+                          <p className="text-[10px] text-muted-foreground truncate">
+                            {job.errorMessage || `${job.processedCount} processado(s) • tentativas: ${job.retryCount + 1}`}
+                          </p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px] shrink-0",
+                            job.status === "completed"
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                              : job.status === "running"
+                                ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
+                                : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                          )}
+                        >
+                          {job.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Ainda não há execuções de workers registradas no banco para esta empresa.
+                </p>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

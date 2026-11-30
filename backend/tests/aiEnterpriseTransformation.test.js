@@ -224,6 +224,16 @@ describe('ZAI Enterprise AI Agent Transformation — Backend Suite', () => {
     const initialVersion = versions[versions.length - 1];
     assert.equal(initialVersion.summary.personalityPreset, 'consultivo_amigavel');
 
+    await query(
+      `INSERT INTO ai_agent_versions(company_id, session_id, agent_key, snapshot, reason)
+       VALUES ($1, 'whatsapp-a', 'tester_v1', '{}'::jsonb, 'automatic_style'),
+              ($1, 'whatsapp-b', 'tester_v1', '{}'::jsonb, 'automatic_style')`,
+      [TEST_COMPANY_A]
+    );
+    const scopedVersions = await aiAgentService.listAgentVersions(TEST_COMPANY_A, 'tester_v1', 10, 'whatsapp-a');
+    assert.ok(scopedVersions.length > 0);
+    assert.ok(scopedVersions.every((version) => version.session_id === 'whatsapp-a'));
+
     const restored = await aiAgentService.restoreAgentVersion(TEST_COMPANY_A, 'tester_v1', initialVersion.id, { username: 'qa_rollback' });
     assert.equal(restored.personalityPreset, 'consultivo_amigavel');
     assert.equal(restored.temperature, 0.65);
@@ -310,7 +320,15 @@ describe('ZAI Enterprise AI Agent Transformation — Backend Suite', () => {
       actor: { username: 'supervisor_a' },
     });
     assert.equal(approved.stage, 'applied');
-    assert.ok(approved.proposed_playbook_id);
+    assert.equal(approved.proposed_playbook_id, null, 'Atendente específico recebe memória no escopo do agente, nunca um playbook global.');
+    await assert.rejects(
+      aiMemoryEvolutionService.approveProposal({
+        companyId: TEST_COMPANY_A,
+        proposalId: prop2.proposal.id,
+        actor: { username: 'supervisor_a' },
+      }),
+      /já foi aplicada/
+    );
 
     const rolledBack = await aiMemoryEvolutionService.rollbackProposal({
       companyId: TEST_COMPANY_A,
@@ -319,8 +337,11 @@ describe('ZAI Enterprise AI Agent Transformation — Backend Suite', () => {
     });
     assert.equal(rolledBack.stage, 'rolled_back');
 
-    const pbStatus = (await query(`SELECT status FROM ai_playbooks WHERE id = $1`, [approved.proposed_playbook_id])).rows[0]?.status;
-    assert.equal(pbStatus, 'archived', 'Rollback must archive the generated playbook');
+    const approvedMemory = (await query(
+      `SELECT status FROM agent_memory_nodes WHERE company_id = $1 AND agent_key = $2 AND label = $3 AND provenance->>'source' = 'approved_evolution' ORDER BY id DESC LIMIT 1`,
+      [TEST_COMPANY_A, 'camila', 'Responder dúvida de prazo por CEP']
+    )).rows[0];
+    assert.equal(approvedMemory?.status, 'disabled', 'Rollback disables only the agent-scoped approved memory.');
   });
 
   it('selects candidates across AUTO, FAST, QUALITY, LOCAL, SPECIFIC modes without requiring personal API keys for PROVEDOR ZAI', async () => {

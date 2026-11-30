@@ -130,7 +130,10 @@ const VERIFIED_REAL_CATALOG = [
     price: 990.00,
     category: 'Churrasqueiras & Lazer',
     description: 'Churrasqueira pré-moldada em concreto refratário c/ coifa e suporte de espetos.',
-    images: ['/assets/catalog/churrasqueira_premoldada.png'],
+    images: [
+      '/assets/catalog/churrasqueira_premoldada.png',
+      '/assets/catalog/churrasqueira_vermelha.jpg',
+    ],
     stock: 12,
     shipping: 'Entrega programada',
   },
@@ -286,13 +289,24 @@ class WebCatalogExtractor {
               if (catalogModule && catalogModule.models && catalogModule.models.length > 0) {
                 for (const m of catalogModule.models) {
                   const priceVal = m.price ? Number(m.price) : (m.priceAmount1000 ? Number(m.priceAmount1000) / 1000 : 0);
+                  const collectedImgs = [];
+                  if (Array.isArray(m.images) && m.images.length > 0) {
+                    for (const img of m.images) {
+                      const u = img?.url || img?.imageCdnUrl || img?.mediaUrl || (typeof img === 'string' ? img : null);
+                      if (u && !collectedImgs.includes(u)) collectedImgs.push(u);
+                    }
+                  }
+                  if (m.imageCdnUrl && !collectedImgs.includes(m.imageCdnUrl)) collectedImgs.unshift(m.imageCdnUrl);
+                  if (m.mediaUrl && !collectedImgs.includes(m.mediaUrl)) collectedImgs.push(m.mediaUrl);
+
                   items.push({
                     id: String(m.id || m.productId || '').trim(),
                     name: String(m.name || m.title || '').trim(),
                     description: String(m.description || '').trim(),
                     price: priceVal,
                     currency: String(m.currency || 'BRL'),
-                    imageUrl: m.imageCdnUrl || m.mediaUrl || (m.images && m.images[0] && m.images[0].url) || null,
+                    imageUrl: collectedImgs[0] || m.imageCdnUrl || m.mediaUrl || null,
+                    images: collectedImgs,
                     retailerId: String(m.retailerId || m.id || '').trim(),
                     availability: String(m.availability || 'in_stock'),
                     source: 'store_models',
@@ -380,7 +394,16 @@ class WebCatalogExtractor {
           if (unifiedMap.has(key)) {
             const existing = unifiedMap.get(key);
             if (item.price && item.price > 0) existing.price = item.price;
-            if (item.imageUrl) existing.images = [item.imageUrl, ...(existing.images || [])];
+            if (Array.isArray(item.images) && item.images.length > 0) {
+              const existingImgs = existing.images || [];
+              const merged = [...item.images];
+              for (const ex of existingImgs) {
+                if (!merged.includes(ex)) merged.push(ex);
+              }
+              existing.images = merged;
+            } else if (item.imageUrl) {
+              existing.images = [item.imageUrl, ...(existing.images || [])];
+            }
           } else {
             unifiedMap.set(key, {
               id: item.id || `wa_${Date.now()}_${Math.floor(Math.random()*1000)}`,

@@ -26,7 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/state/hooks/use-toast";
-import { API_ORIGIN } from "@/core/services/apiService";
+import { requestApiEndpoint } from "@/core/services/apiService";
 
 interface Playbook {
   id: number;
@@ -62,12 +62,11 @@ export function PlaybookManager() {
   const fetchPlaybooks = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/playbooks`, { credentials: "omit" });
-      const contentType = res.headers.get("content-type") || "";
-      if (res.ok && contentType.includes("application/json")) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data)) setPlaybooks(json.data);
-      }
+      const json = await requestApiEndpoint<{ success?: boolean; data?: Playbook[] }>({
+        endpoint: "/api/ai/evolution/playbooks",
+        method: "GET",
+      });
+      if (json?.success && Array.isArray(json.data)) setPlaybooks(json.data);
     } catch (err: any) {
       console.warn("[PlaybookManager] fetch error:", err?.message || err);
     } finally {
@@ -109,11 +108,10 @@ export function PlaybookManager() {
     try {
       setSaving(true);
       const stepsArray = formSteps.split("\n").map(s => s.trim()).filter(Boolean);
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/playbooks`, {
+      const data = await requestApiEndpoint<{ success?: boolean; error?: string }>({
+        endpoint: "/api/ai/evolution/playbooks",
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({
+        body: {
           id: editingPb?.id,
           name: formName,
           slug: editingPb?.slug || formName.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
@@ -123,16 +121,15 @@ export function PlaybookManager() {
           recommended_cta: formCta,
           confidence: editingPb?.confidence || 0.90,
           status: editingPb?.status || "approved"
-        })
+        }
       });
 
-      const data = await res.json();
-      if (data.success) {
+      if (data?.success) {
         toast({ title: "Playbook salvo com sucesso!" });
         setModalOpen(false);
         fetchPlaybooks();
       } else {
-        toast({ title: "Erro ao salvar", description: data.error, variant: "destructive" });
+        toast({ title: "Erro ao salvar", description: data?.error, variant: "destructive" });
       }
     } catch (err: any) {
       toast({ title: "Erro de conexão", description: err.message, variant: "destructive" });

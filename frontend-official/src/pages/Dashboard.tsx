@@ -63,7 +63,7 @@ export default function Dashboard() {
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => normalizeTab(searchParams.get("tab")));
   const [activeMapScope, setActiveMapScope] = useState<DashboardMapScope>("regions");
-  const [dateRange, setDateRange] = useState<DashboardDateRange>("today");
+  const [dateRange, setDateRange] = useState<DashboardDateRange>("30days");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [timeStart, setTimeStart] = useState("");
@@ -121,7 +121,7 @@ export default function Dashboard() {
       await forceRefresh();
       const [status, metrics] = await Promise.all([
         apiService.getAIStatus().catch(() => null),
-        apiService.getAIMetrics().catch(() => null),
+        apiService.getAIMetrics(effectiveSessionId).catch(() => null),
       ]);
       setAiStatus(status);
       setAiMetrics(metrics);
@@ -132,7 +132,7 @@ export default function Dashboard() {
         message: error instanceof Error ? error.message : "Falha ao carregar status do dashboard",
       });
     }
-  }, [forceRefresh]);
+  }, [forceRefresh, effectiveSessionId]);
 
   useEffect(() => {
     void loadStatus();

@@ -20,6 +20,12 @@ function simpleHash(str = '') {
   return Math.abs(hash);
 }
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para consultar os playbooks.');
+  return cleanCompany;
+}
+
 class PlaybookEngine {
   constructor(dbPool = pool) {
     this.pool = dbPool;
@@ -28,8 +34,8 @@ class PlaybookEngine {
   /**
    * Match an approved or testing playbook for the current conversation situation
    */
-  async matchPlaybook({ companyId = 'default', message = '', intent = '', conversationId = '' }) {
-    const cleanCompany = String(companyId || 'default');
+  async matchPlaybook({ companyId, message = '', intent = '', conversationId = '' } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cleanMsg = String(message || '').toLowerCase();
     const cleanIntent = String(intent || '').toLowerCase();
 
@@ -122,13 +128,14 @@ class PlaybookEngine {
   /**
    * List all playbooks for management UI
    */
-  async listPlaybooks(companyId = 'default') {
+  async listPlaybooks(companyId) {
+    const cleanCompany = requireCompanyContext(companyId);
     const res = await this.pool.query(
       `SELECT id, name, slug, trigger_condition, goal, steps, recommended_cta, confidence, continuity_boost_pct, status, created_at, updated_at
        FROM ai_playbooks
        WHERE company_id = $1
        ORDER BY confidence DESC, id ASC`,
-      [String(companyId || 'default')]
+      [cleanCompany]
     );
     return res.rows;
   }

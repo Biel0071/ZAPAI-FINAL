@@ -28,6 +28,116 @@ export type GLBSlotKey =
   | "acc_prop"
   | "acc_back";
 
+/** Canonical bone retarget map across KayKit, Quaternius UBC, Mixamo, Epic Skeleton, and VRM rigs. */
+export const BONE_RETARGET_MAP: Record<string, string> = {
+  root: "root",
+  hips: "hips",
+  pelvis: "hips",
+  j_bip_c_hips: "hips",
+  spine: "spine",
+  spine_01: "spine",
+  j_bip_c_spine: "spine",
+  chest: "chest",
+  spine1: "chest",
+  spine2: "chest",
+  spine_02: "chest",
+  upperchest: "chest",
+  j_bip_c_chest: "chest",
+  j_bip_c_upperchest: "chest",
+  neck: "neck",
+  neck_01: "neck",
+  j_bip_c_neck: "neck",
+  head: "head",
+  j_bip_c_head: "head",
+  "shoulder.l": "shoulder.l",
+  leftshoulder: "shoulder.l",
+  clavicle_l: "shoulder.l",
+  "shoulder_l": "shoulder.l",
+  j_bip_l_shoulder: "shoulder.l",
+  "upperarm.l": "upperarm.l",
+  leftarm: "upperarm.l",
+  upperarm_l: "upperarm.l",
+  j_bip_l_upperarm: "upperarm.l",
+  "lowerarm.l": "lowerarm.l",
+  leftforearm: "lowerarm.l",
+  lowerarm_l: "lowerarm.l",
+  j_bip_l_lowerarm: "lowerarm.l",
+  "hand.l": "hand.l",
+  lefthand: "hand.l",
+  hand_l: "hand.l",
+  j_bip_l_hand: "hand.l",
+  "shoulder.r": "shoulder.r",
+  rightshoulder: "shoulder.r",
+  clavicle_r: "shoulder.r",
+  shoulder_r: "shoulder.r",
+  j_bip_r_shoulder: "shoulder.r",
+  "upperarm.r": "upperarm.r",
+  rightarm: "upperarm.r",
+  upperarm_r: "upperarm.r",
+  j_bip_r_upperarm: "upperarm.r",
+  "lowerarm.r": "lowerarm.r",
+  rightforearm: "lowerarm.r",
+  lowerarm_r: "lowerarm.r",
+  j_bip_r_lowerarm: "lowerarm.r",
+  "hand.r": "hand.r",
+  righthand: "hand.r",
+  hand_r: "hand.r",
+  j_bip_r_hand: "hand.r",
+  "upperleg.l": "upperleg.l",
+  leftupleg: "upperleg.l",
+  thigh_l: "upperleg.l",
+  upperleg_l: "upperleg.l",
+  j_bip_l_upperleg: "upperleg.l",
+  "lowerleg.l": "lowerleg.l",
+  leftleg: "lowerleg.l",
+  calf_l: "lowerleg.l",
+  lowerleg_l: "lowerleg.l",
+  j_bip_l_lowerleg: "lowerleg.l",
+  "foot.l": "foot.l",
+  leftfoot: "foot.l",
+  foot_l: "foot.l",
+  j_bip_l_foot: "foot.l",
+  "toes.l": "toes.l",
+  lefttoebase: "toes.l",
+  ball_l: "toes.l",
+  j_bip_l_toebase: "toes.l",
+  "upperleg.r": "upperleg.r",
+  rightupleg: "upperleg.r",
+  thigh_r: "upperleg.r",
+  upperleg_r: "upperleg.r",
+  j_bip_r_upperleg: "upperleg.r",
+  "lowerleg.r": "lowerleg.r",
+  rightleg: "lowerleg.r",
+  calf_r: "lowerleg.r",
+  lowerleg_r: "lowerleg.r",
+  j_bip_r_lowerleg: "lowerleg.r",
+  "foot.r": "foot.r",
+  rightfoot: "foot.r",
+  foot_r: "foot.r",
+  j_bip_r_foot: "foot.r",
+  "toes.r": "toes.r",
+  righttoebase: "toes.r",
+  ball_r: "toes.r",
+  j_bip_r_toebase: "toes.r",
+};
+
+export const MORPH_RETARGET_ALIASES: Record<string, string[]> = {
+  expr_blink: ["eyeBlinkLeft", "eyeBlinkRight", "Blink"],
+  expr_wink: ["eyeBlinkLeft"],
+  expr_smile: ["mouthSmileLeft", "mouthSmileRight", "Joy"],
+  expr_open_smile: ["mouthSmileLeft", "mouthSmileRight", "jawOpen"],
+  expr_talk_a: ["jawOpen", "aa", "A"],
+  expr_talk_o: ["mouthFunnel", "oh", "O"],
+};
+
+export function normalizeBoneName(rawName: string): string {
+  const stripped = String(rawName || "")
+    .replace(/^mixamorig:/i, "")
+    .trim()
+    .toLowerCase();
+  return BONE_RETARGET_MAP[stripped] || stripped;
+}
+
 interface MountedSlotState {
   nodeName: string | null;
   object: THREE.Object3D | null;
@@ -48,6 +158,20 @@ function disposeSlotObject(obj: THREE.Object3D | null): void {
   });
 }
 
+function resolveBoneByRetarget(
+  bonesByName: Record<string, THREE.Bone>,
+  boneName: string,
+): THREE.Bone | undefined {
+  return bonesByName[boneName] || bonesByName[normalizeBoneName(boneName)];
+}
+
+function resolveInverseByRetarget(
+  boneInverses: Record<string, THREE.Matrix4>,
+  boneName: string,
+): THREE.Matrix4 | undefined {
+  return boneInverses[boneName] || boneInverses[normalizeBoneName(boneName)];
+}
+
 function rebindAndStyleSubtree(
   node: THREE.Object3D,
   bonesByName: Record<string, THREE.Bone>,
@@ -59,9 +183,11 @@ function rebindAndStyleSubtree(
     const sm = child as THREE.SkinnedMesh;
     if (sm.isSkinnedMesh && sm.skeleton) {
       const oldSkel = sm.skeleton;
-      const newBones = oldSkel.bones.map((b) => bonesByName[b.name] || b);
+      const newBones = oldSkel.bones.map((b) => resolveBoneByRetarget(bonesByName, b.name) || b);
       const newInverses = oldSkel.bones.map((b, i) =>
-        boneInverses[b.name] ? boneInverses[b.name].clone() : oldSkel.boneInverses[i]?.clone() || new THREE.Matrix4(),
+        resolveInverseByRetarget(boneInverses, b.name)?.clone()
+        || oldSkel.boneInverses[i]?.clone()
+        || new THREE.Matrix4(),
       );
       sm.bind(new THREE.Skeleton(newBones, newInverses), new THREE.Matrix4());
       sm.frustumCulled = false;
@@ -194,7 +320,12 @@ export function composeGLBAvatarCharacter(
   const bonesByName: Record<string, THREE.Bone> = {};
   rigClone.traverse((o) => {
     if ((o as THREE.Bone).isBone) {
-      bonesByName[o.name] = o as THREE.Bone;
+      const bone = o as THREE.Bone;
+      bonesByName[bone.name] = bone;
+      const canonical = normalizeBoneName(bone.name);
+      if (canonical && !bonesByName[canonical]) {
+        bonesByName[canonical] = bone;
+      }
     }
   });
 
@@ -299,9 +430,14 @@ export function composeGLBAvatarCharacter(
       const inf = sm.morphTargetInfluences;
       if (!dict || !inf) continue;
       for (const [k, v] of Object.entries(m)) {
-        const idx = dict[k];
-        if (idx !== undefined) {
-          inf[idx] = v;
+        const directIdx = dict[k];
+        if (directIdx !== undefined) {
+          inf[directIdx] = v;
+        } else {
+          for (const alias of MORPH_RETARGET_ALIASES[k] || []) {
+            const aliasIdx = dict[alias];
+            if (aliasIdx !== undefined) inf[aliasIdx] = v;
+          }
         }
       }
     }

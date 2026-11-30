@@ -34,7 +34,7 @@ function getCompanyId(req) {
   if (req.authTenantId) return req.authTenantId;
   const devBypass = String(process.env.NODE_ENV || 'development').toLowerCase() !== 'production'
     && String(process.env.ALLOW_DEV_AUTH_BYPASS || '').toLowerCase() === 'true';
-  return devBypass ? req.tenantId || 'default' : null;
+  return devBypass ? req.tenantId || null : null;
 }
 
 router.use((req, res, next) => {
@@ -42,6 +42,28 @@ router.use((req, res, next) => {
     return res.status(401).json({ success: false, error: 'Authenticated tenant required.' });
   }
   return next();
+});
+
+function requireCompanyAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Authenticated tenant required.' });
+
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return res.status(403).json({ success: false, error: 'Company administrator access required.' });
+  }
+  return next();
+}
+
+router.use((req, res, next) => {
+  const operationalRequest = (req.method === 'POST' && req.path === '/feedback')
+    || (req.method === 'GET' && req.path === '/playbooks/match')
+    || (req.method === 'GET' && /^\/context\/[^/]+$/.test(req.path));
+  if (operationalRequest) return next();
+  return requireCompanyAdmin(req, res, next);
 });
 
 // 1. GET /api/ai/evolution/metrics
@@ -256,10 +278,14 @@ router.get('/suggestions', async (req, res) => {
 router.post('/suggestions/:id/approve', async (req, res) => {
   try {
     const companyId = getCompanyId(req);
+    const approvedBy = String(req.auth?.username || req.auth?.sub || '').trim();
+    if (!approvedBy) {
+      return res.status(401).json({ success: false, error: 'Authenticated actor required.' });
+    }
     const result = await learningEngine.approveSuggestion({
       suggestionId: req.params.id,
       companyId,
-      approvedBy: req.user?.username || 'owner'
+      approvedBy,
     });
     res.json({ success: result.ok, ...result });
   } catch (err) {

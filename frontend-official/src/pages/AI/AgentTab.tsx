@@ -60,6 +60,8 @@ import { useToast } from "@/state/hooks/use-toast";
 import { AICharacterViewer, type AgentRuntimeState } from "@/components/evolution/AICharacterViewer";
 import { AgentWorkspace } from "@/components/ai/workspace/AgentWorkspace";
 import { AvatarEditorModal } from "@/components/avatar-engine/AvatarEditorModal";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
+import { AIAssistantAvatar } from "@/components/brand/AIAssistantAvatar";
 import { cn } from "@/core/lib/utils";
 
 export const OBJECTIVES = [
@@ -672,16 +674,24 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
         <div className="flex items-center gap-3 min-w-0">
           <div className="relative shrink-0">
             <div className="w-10 h-10 rounded-xl overflow-hidden bg-primary/10 border border-primary/30 flex items-center justify-center shadow-inner">
-              <img
-                src={
-                  activeWorkspaceAgent?.avatarUrl ||
-                  (activeWorkspaceAgent?.avatarConfig?.catalogSpriteId
-                    ? `/assets/avatar_factory/catalog/${activeWorkspaceAgent?.avatarConfig?.catalogSpriteId}_clean.png`
-                    : "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png")
-                }
-                alt={activeWorkspaceAgent.name}
-                className="w-full h-full object-cover object-top"
-              />
+              {activeWorkspaceAgent?.isPlatformAssistant ? (
+                <AIAssistantAvatar
+                  name="ZAIBOT"
+                  role="Assistente operacional do sistema"
+                  avatarUrl="/assets/mascot/zaibot_avatar.png"
+                  status={activeWorkspaceAgent.active ? "online" : "offline"}
+                  size="sm"
+                  layout="avatar-only"
+                  className="h-full w-full"
+                />
+              ) : (
+                <AgentAvatarPortrait
+                  avatarConfig={activeWorkspaceAgent?.avatarConfig}
+                  name={activeWorkspaceAgent?.name || "Atendente"}
+                  state={activeWorkspaceAgent?.active ? "WORKING" : "IDLE"}
+                  className="h-full w-full"
+                />
+              )}
             </div>
             <span className={cn("absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-background", aiEnabled ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground/50")} />
           </div>
@@ -693,7 +703,7 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground truncate">
-              {activeWorkspaceAgent.role || "Especialista em Vendas & Orçamentos"} • {activeWorkspaceAgent.storeName || "Depósito Mais • Matriz"}
+              {activeWorkspaceAgent.role || "Função não definida"} • {activeWorkspaceAgent.storeName || "Loja não vinculada"}
             </p>
           </div>
         </div>

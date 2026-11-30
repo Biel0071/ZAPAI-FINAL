@@ -8,79 +8,94 @@ function getStore(req) {
   return req.app.locals.store;
 }
 
-function getBusinessHours(req, res) {
-  return res.status(200).json(aiConfigService.getBusinessHoursSettings());
+async function getBusinessHours(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantBusinessHoursSettings(companyId);
+    return res.status(200).json(settings);
+  } catch (error) {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar o horário comercial.' });
+  }
 }
 
 async function saveBusinessHours(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveBusinessHoursSettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantBusinessHoursSettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save business hours.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save business hours.' });
   }
 }
 
-function getAbsenceMessage(req, res) {
-  return res.status(200).json(aiConfigService.getAbsenceMessageSettings());
+async function getAbsenceMessage(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantAbsenceMessageSettings(companyId);
+    return res.status(200).json(settings);
+  } catch (error) {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar a mensagem de ausência.' });
+  }
 }
 
 async function saveAbsenceMessage(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveAbsenceMessageSettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantAbsenceMessageSettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save absence message.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save absence message.' });
   }
 }
 
-function getMemory(req, res) {
-  return res.status(200).json(aiConfigService.getMemorySettings(getStore(req)));
+async function getMemory(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantMemorySettings(companyId);
+    return res.status(200).json(settings);
+  } catch {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar as configurações de memória da empresa.' });
+  }
 }
 
 async function saveMemory(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveMemorySettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantMemorySettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save memory settings.' });
+    console.error('[aiConfigController] saveMemory failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível salvar as configurações de memória da empresa.' });
   }
 }
 
 async function getAdvancedAI(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    if (!req.authTenantId) return res.status(401).json({ error: 'Authentication required.' });
-    const settings = aiConfigService.getAdvancedAISettings(getStore(req));
-    const { rows } = await query('SELECT provider, model, enabled, api_key FROM provider_keys WHERE tenant_id=$1 ORDER BY id DESC', [req.authTenantId]);
+    const settings = await aiConfigService.getTenantAdvancedAISettings(companyId);
+    const { rows } = await query('SELECT provider, model, enabled, api_key FROM provider_keys WHERE tenant_id=$1 ORDER BY id DESC', [companyId]);
     const providers = rows.map(row => ({ id: row.provider, name: row.provider, model: row.model, active: row.enabled, configured: Boolean(row.api_key), hasApiKey: Boolean(row.api_key), apiKey: maskApiKey(decrypt(row.api_key)), apiKeyMasked: maskApiKey(decrypt(row.api_key)) }));
     return res.status(200).json({ ...settings, providers });
   } catch (error) {
-    return res.status(503).json({ error: 'Não foi possível consultar os provedores de IA.' });
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar os provedores de IA.' });
   }
 }
 
 async function saveAdvancedAI(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveAdvancedAISettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantAdvancedAISettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save advanced AI settings.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save advanced AI settings.' });
   }
 }
 
@@ -800,45 +815,55 @@ async function updateAIRouterPolicy(req, res) {
 
 async function getMemoryAnalytics(req, res) {
   try {
-    const store = getStore(req);
-    const companyId = getCompanyId(req);
-    const tenantId = req.authTenantId || companyId;
+    const tenantId = String(req.authTenantId || '').trim();
+    if (!tenantId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
     let entries = [];
     if (req.query.sessionId) {
       entries = await aiMemoryEngine.searchPersisted(tenantId, req.query.sessionId);
     } else {
-      const dbRes = await query('SELECT * FROM ai_conversation_memory WHERE company_id = $1 ORDER BY last_updated DESC LIMIT 100', [tenantId]).catch(() => ({ rows: [] }));
+      const dbRes = await query(
+        'SELECT * FROM ai_conversation_memory WHERE company_id = $1 ORDER BY last_updated DESC LIMIT 100',
+        [tenantId]
+      );
       entries = dbRes.rows || [];
     }
     const analytics = aiMemoryEngine.getMemoryAnalytics({ conversationMemory: entries });
-
-    let totalNodes = 0;
-    let totalEdges = 0;
-    try {
-      const nodesRes = await query('SELECT COUNT(*)::int AS count FROM agent_memory_nodes WHERE company_id = $1', [companyId]);
-      totalNodes = Number(nodesRes.rows[0]?.count || 0);
-      const edgesRes = await query('SELECT COUNT(*)::int AS count FROM agent_memory_edges WHERE company_id = $1', [companyId]);
-      totalEdges = Number(edgesRes.rows[0]?.count || 0);
-    } catch (_) {}
+    const sessionId = String(req.query.sessionId || '').trim() || null;
+    const aggregateRes = await query(`
+      SELECT
+        COUNT(DISTINCT COALESCE(NULLIF(contact_id, ''), NULLIF(phone, '')))::int AS total_contacts,
+        COALESCE(SUM(
+          CASE WHEN COALESCE(metrics->>'totalMessages', '') ~ '^[0-9]+$'
+            THEN (metrics->>'totalMessages')::int ELSE 0 END
+        ), 0)::int AS total_messages,
+        COALESCE(SUM(
+          CASE WHEN COALESCE(metrics->>'audioRequests', '') ~ '^[0-9]+$'
+            THEN (metrics->>'audioRequests')::int ELSE 0 END
+        ), 0)::int AS total_audio_requests
+      FROM ai_conversation_memory
+      WHERE company_id = $1 AND ($2::text IS NULL OR session_id = $2)
+    `, [tenantId, sessionId]);
+    const totals = aggregateRes.rows[0] || {};
 
     return res.status(200).json({
       success: true,
       data: {
         ...analytics,
-        totalNodes,
-        totalEdges,
+        totalContacts: Number(totals.total_contacts || 0),
+        totalMessages: Number(totals.total_messages || 0),
+        totalAudioRequests: Number(totals.total_audio_requests || 0),
       },
     });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message || 'Failed to load memory analytics.' });
+    console.error('[aiConfigController] getMemoryAnalytics failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar as métricas de memória agora.' });
   }
 }
 
 async function searchMemory(req, res) {
   try {
-    const store = getStore(req);
-    const companyId = getCompanyId(req);
-    const tenantId = req.authTenantId || companyId;
+    const tenantId = String(req.authTenantId || '').trim();
+    if (!tenantId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
     const queryStr = req.query?.q || '';
     let results = [];
     if (req.query.sessionId) {
@@ -849,12 +874,13 @@ async function searchMemory(req, res) {
         WHERE company_id = $1
           AND (name ILIKE $2 OR phone ILIKE $2 OR summary ILIKE $2) 
         ORDER BY last_updated DESC LIMIT 100
-      `, [tenantId, '%' + String(queryStr).slice(0, 200) + '%']).catch(() => ({ rows: [] }));
+      `, [tenantId, '%' + String(queryStr).slice(0, 200) + '%']);
       results = dbRes.rows || [];
     }
     return res.status(200).json({ success: true, data: results });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message || 'Memory search failed.' });
+    console.error('[aiConfigController] searchMemory failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar a memória agora.' });
   }
 }
 

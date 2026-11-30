@@ -668,6 +668,30 @@ function validateStyle(value) {
   if (['short_natural','elaborate'].includes(value?.responseStyle)) result.responseStyle=value.responseStyle;
   return result;
 }
+function inferValidatedLowRiskTone(samples) {
+  const byConversation = new Map();
+  for (const sample of samples || []) {
+    const conversationId = String(sample?.conversation_id || '').trim();
+    const correction = String(sample?.human_correction_text || '').toLowerCase();
+    if (!conversationId || !correction) continue;
+
+    let tone = null;
+    if (/\b(?:mais simp[aá]tic[oa]|mais amig[aá]vel|tom amig[aá]vel|mais acolhedor[oa])\b/.test(correction)) tone = 'friendly';
+    else if (/\b(?:mais profissional|tom profissional|mais formal|tom formal)\b/.test(correction)) tone = 'professional';
+    else if (/\b(?:mais neutr[oa]|tom neutro|sem emojis?)\b/.test(correction)) tone = 'neutral';
+    if (tone) byConversation.set(conversationId, { tone, eventId: sample.id });
+  }
+
+  const evidence = [...byConversation.entries()];
+  if (evidence.length < 3) return null;
+  const tones = new Set(evidence.map(([, item]) => item.tone));
+  if (tones.size !== 1) return null;
+  return {
+    tone: evidence[0][1].tone,
+    conversationCount: evidence.length,
+    eventIds: evidence.map(([, item]) => item.eventId),
+  };
+}
 async function withSessionStyle(agent,companyId,sessionId) {
   const {query}=require('../../../infrastructure/config/database');
   const row=(await query('SELECT style FROM ai_session_agent_styles WHERE company_id=$1 AND session_id=$2 AND agent_key=$3',[companyId,sessionId,agent.key])).rows[0];
@@ -724,18 +748,26 @@ async function evolveSessionStyles() {
         await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify(scope)]);
         const enabled=(await c.query(`SELECT evolution_mode FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2 FOR UPDATE`,scope.slice(0,2))).rows[0];
         if(enabled?.evolution_mode!=='limited'){await c.query('COMMIT');continue;}
-        const rows=(await c.query(`SELECT id,text,content FROM messages WHERE company_id=$1 AND session_id=$2
-          AND from_me=TRUE AND (message_origin='human' OR message_origin='unknown') AND memory_projected=TRUE ORDER BY id DESC LIMIT 100`,scope.slice(0,2))).rows;
-        const count=Number((await c.query(`SELECT COUNT(*) AS n FROM messages WHERE company_id=$1 AND session_id=$2 AND from_me=TRUE AND (message_origin='human' OR message_origin='unknown') AND memory_projected=TRUE`,scope.slice(0,2))).rows[0].n);
+        const rows=(await c.query(`SELECT DISTINCT ON (conversation_id) id,conversation_id,human_correction_text
+          FROM ai_experience_events
+          WHERE company_id=$1 AND metadata->>'sessionId'=$2 AND LOWER(metadata->>'agentKey')=LOWER($3)
+            AND feedback_rating='corrected' AND feedback_category='tone'
+            AND COALESCE(human_correction_text,'')<>''
+          ORDER BY conversation_id,id DESC
+          LIMIT 500`,scope.slice(0,3))).rows;
+        const evidence=inferValidatedLowRiskTone(rows);
         const previous=(await c.query('SELECT * FROM ai_session_agent_styles WHERE company_id=$1 AND session_id=$2 AND agent_key=$3',scope)).rows[0];
-        if(count-(previous?.observed_count || 0)<10){await c.query('COMMIT');continue;}
-        const lengths=rows.map(r=>String(r.content || r.text || '').split(/\s+/).length);
-        const style={responseStyle:lengths.reduce((a,b)=>a+b,0)/lengths.length>60 ? 'elaborate':'short_natural'};
+        if(!evidence || validateStyle(previous?.style).tone===evidence.tone){await c.query('COMMIT');continue;}
+        const style={...validateStyle(previous?.style),tone:evidence.tone};
         if(!previous) await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,reason) VALUES($1,$2,$3,$4,'baseline')`,[...scope,JSON.stringify(validateStyle(agent))]);
         await c.query(`INSERT INTO ai_session_agent_styles(company_id,session_id,agent_key,style,observed_count) VALUES($1,$2,$3,$4,$5)
-          ON CONFLICT(company_id,session_id,agent_key) DO UPDATE SET style=EXCLUDED.style,observed_count=EXCLUDED.observed_count`,[...scope,JSON.stringify(style),count]);
-        if(JSON.stringify(previous?.style)!==JSON.stringify(style)) await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,evidence,reason)
-          VALUES($1,$2,$3,$4,$5,'automatic_style')`,[...scope,JSON.stringify(style),JSON.stringify(rows.map(r=>r.id))]);
+          ON CONFLICT(company_id,session_id,agent_key) DO UPDATE SET style=EXCLUDED.style,observed_count=EXCLUDED.observed_count`,[...scope,JSON.stringify(style),evidence.conversationCount]);
+        await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,evidence,reason)
+          VALUES($1,$2,$3,$4,$5,'automatic_style')`,[
+          ...scope,
+          JSON.stringify(style),
+          JSON.stringify({ distinctConversations: evidence.conversationCount, experienceEventIds: evidence.eventIds }),
+        ]);
         await c.query('COMMIT');
       }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
     }
@@ -761,7 +793,7 @@ async function updateAgentAvatar(tenantId, key, avatarConfigOrPayload, personali
   const mergedAvatarConfig = {
     ...(existing.avatarConfig || {}),
     ...avatarConfig,
-    version: Math.max(2, Number(avatarConfig?.version || existing.avatarConfig?.version || 2)),
+    ...(avatarConfig?.version || existing.avatarConfig?.version ? { version: Math.max(2, Number(avatarConfig?.version || existing.avatarConfig?.version || 2)) } : {}),
   };
 
   const updatedAgent = {
@@ -809,12 +841,12 @@ async function updateAgentAvatar(tenantId, key, avatarConfigOrPayload, personali
   return result;
 }
 
-async function listAgentVersions(companyId, agentKey, limit = 30) {
+async function listAgentVersions(companyId, agentKey, limit = 30, sessionId = null) {
   const normalizedTenantId = normalizeTenantId(companyId);
   const normalizedKey = String(agentKey || '').trim().toLowerCase();
   const { query } = require('../../../infrastructure/config/database');
   const res = await query(
-    `SELECT id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at,
+    `SELECT id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
             jsonb_build_object(
               'name', snapshot->>'name',
               'personalityPreset', snapshot->>'personalityPreset',
@@ -829,9 +861,10 @@ async function listAgentVersions(companyId, agentKey, limit = 30) {
             ) AS summary
      FROM ai_agent_versions
      WHERE company_id = $1 AND agent_key = $2
+       AND ($4::text IS NULL OR session_id = $4)
      ORDER BY created_at DESC, id DESC
      LIMIT $3`,
-    [normalizedTenantId, normalizedKey, Math.min(100, Math.max(1, Number(limit) || 30))]
+    [normalizedTenantId, normalizedKey, Math.min(100, Math.max(1, Number(limit) || 30)), sessionId ? String(sessionId).trim() : null]
   );
   return res.rows || [];
 }
@@ -912,7 +945,7 @@ async function unequipAgentItem(tenantId, key, slot) {
 }
 
 const serviceExports = {
-  validateSessions, sessionKnowledge, getStoreKnowledge, assignAgentToSession, validateStyle, withSessionStyle, restoreSessionStyle, evolveSessionStyles,
+  validateSessions, sessionKnowledge, getStoreKnowledge, assignAgentToSession, validateStyle, inferValidatedLowRiskTone, withSessionStyle, restoreSessionStyle, evolveSessionStyles,
   buildPersonalityPrompt,
   cloneAgent,
   createAgent,

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import Dashboard from "@/pages/Dashboard";
-import { createDashboardLovableViewModel } from "@/core/adapters/lovable/dashboardAdapter";
+import { createDashboardLovableViewModel, normalizePhoneDdd } from "@/core/adapters/lovable/dashboardAdapter";
 import type { Conversation } from "@/core/services/apiService";
 
 vi.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark", setTheme: vi.fn() }) }));
@@ -337,6 +337,66 @@ describe("Dashboard 2 Grand Hubs Unification", () => {
       expect(text).toContain("Leads na Região (1)");
       expect(text).toContain("Lead Ativo Hoje");
       expect(text).not.toContain("Lead Antigo Tocado Em Massa");
+    } finally {
+      hoisted.state.conversations = originalConversations;
+    }
+  });
+
+  it("ignores WhatsApp @lid and @g.us identifiers in DDD parsing while aggregating valid DDD-only leads without inventing coordinates", () => {
+    expect(normalizePhoneDdd("34682011959520@lid")).toBeNull();
+    expect(normalizePhoneDdd("120363419754695036@g.us")).toBeNull();
+    expect(normalizePhoneDdd("5531999991111")).toBe("31");
+    expect(normalizePhoneDdd("31999991111")).toBe("31");
+
+    const vm = createDashboardLovableViewModel({
+      conversations: [
+        {
+          id: "lid-conv",
+          phone: "34682011959520@lid",
+          contactName: "LID Lead",
+          updatedAt: new Date().toISOString(),
+        } as any,
+        {
+          id: "ddd-only-conv",
+          phone: "5531988887777",
+          contactName: "Lead BH DDD",
+          updatedAt: new Date().toISOString(),
+        } as any,
+      ],
+      metrics: null,
+      sessions: [{ id: "main", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+    });
+
+    expect(vm.map.dddRows.map((r) => r.label)).toEqual(["DDD 31"]);
+    expect(vm.map.points).toHaveLength(1);
+    expect(vm.map.leadPins).toHaveLength(0);
+  });
+
+  it("keeps the interactive map rendered and shows Operação: Saudável when Hoje is empty but WhatsApp is online", async () => {
+    const originalConversations = [...hoisted.state.conversations];
+    hoisted.state.conversations = [];
+
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={["/dashboard?tab=map"]}>
+            <Dashboard />
+          </MemoryRouter>
+        );
+      });
+
+      const todayBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Hoje"
+      );
+      await act(async () => {
+        todayBtn?.click();
+      });
+
+      expect(container.querySelector('[data-testid="map-container"]')).not.toBeNull();
+      expect(container.textContent || "").toContain("Operação: Saudável");
+      expect(container.textContent || "").toContain("Nenhum lead com geografia válida");
     } finally {
       hoisted.state.conversations = originalConversations;
     }

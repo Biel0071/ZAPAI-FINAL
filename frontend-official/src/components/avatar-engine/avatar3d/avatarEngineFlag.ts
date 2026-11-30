@@ -1,24 +1,30 @@
 /**
- * Feature flag & safe runtime rollback switch between Avatar Engine 2.0 ("glb")
- * and preserved procedural Three.js engine ("procedural").
+ * Feature flag & safe runtime rollback switch between ZAI Virtual World ("virtual_world"),
+ * legacy KayKit/Quaternius GLB ("glb" / "glb_aaa"), and preserved procedural engine ("procedural").
  *
  * Resolution priority:
- *  1. Query parameter `?avatarEngine=procedural|glb`
+ *  1. Query parameter `?avatarEngine=virtual_world|procedural|glb|glb_aaa`
  *  2. localStorage `"zai_avatar_engine"`
  *  3. Vite env `VITE_AVATAR_ENGINE`
- *  4. Default: `"glb"`
+ *  4. Default: `"virtual_world"`
  */
 
-export type AvatarEngineKind = "glb" | "procedural";
+export type AvatarEngineKind = "virtual_world" | "glb" | "glb_aaa" | "procedural";
 
 const STORAGE_KEY = "zai_avatar_engine";
 
 export function normalizeAvatarEngineKind(raw?: string | null): AvatarEngineKind | null {
   if (!raw) return null;
   const val = raw.trim().toLowerCase();
+  if (val === "virtual_world" || val === "vw" || val === "habbo" || val === "v4") return "virtual_world";
   if (val === "procedural" || val === "v1" || val === "legacy") return "procedural";
+  if (val === "glb_aaa" || val === "aaa" || val === "v3") return "glb_aaa";
   if (val === "glb" || val === "v2" || val === "modular") return "glb";
   return null;
+}
+
+export function isGLBAvatarEngine(engine: AvatarEngineKind): boolean {
+  return engine === "virtual_world" || engine === "glb" || engine === "glb_aaa";
 }
 
 export function getActiveAvatarEngine(): AvatarEngineKind {
@@ -47,7 +53,7 @@ export function getActiveAvatarEngine(): AvatarEngineKind {
     // Ignore non-Vite test runtime
   }
 
-  return "glb";
+  return "virtual_world";
 }
 
 export function setAvatarEnginePreference(engine: AvatarEngineKind | null): void {

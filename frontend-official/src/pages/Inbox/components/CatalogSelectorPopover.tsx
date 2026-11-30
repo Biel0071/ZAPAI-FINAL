@@ -88,11 +88,7 @@ export const FALLBACK_STORE_PRODUCTS: CatalogProduct[] = [
     stock: 150,
     images: [
       "/assets/catalog/bloco_10_100un.png",
-      "/assets/catalog/bloco_10_100un_2.png",
-      "/assets/catalog/bloco_10_100un_3.png",
-      "/assets/catalog/real/bloco_10_100un.png",
-      "/assets/catalog/real/bloco_10_100un_2.png",
-      "/assets/catalog/real/bloco_10_100un_3.png"
+      "/assets/catalog/blocos.png",
     ],
     whatsapp_url: OFFICIAL_STORE_CATALOG_URL,
     promotions: "Lote com 100 unidades",
@@ -345,7 +341,10 @@ export const FALLBACK_STORE_PRODUCTS: CatalogProduct[] = [
     price: 990.00,
     category: "Churrasqueiras & Lazer",
     stock: 12,
-    images: ["/assets/catalog/churrasqueira_premoldada.png"],
+    images: [
+      "/assets/catalog/churrasqueira_premoldada.png",
+      "/assets/catalog/churrasqueira_vermelha.jpg",
+    ],
     whatsapp_url: OFFICIAL_STORE_CATALOG_URL,
     promotions: "Entrega programada",
     condition: "Novo",
@@ -355,9 +354,11 @@ export const FALLBACK_STORE_PRODUCTS: CatalogProduct[] = [
 
 export const getCatalogImageUrl = (raw?: string) => {
   if (!raw) return "";
+  if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") || raw.startsWith("blob:")) {
+    return raw;
+  }
   const base = raw.replace("/assets/catalog/real/", "/assets/catalog/");
-  return base.includes("?") ? base : `${base}?v=real_v4`;
-  return base.includes("?") ? base : `${base}?v=real_v6_authentic`;
+  return base.includes("?") ? base : `${base}?v=real_v7`;
 };
 
 export function formatProductMessage(product: CatalogProduct, customNote?: string): string {

@@ -1224,4 +1224,79 @@ router.get('/master/ai-providers/audit-log', requireMasterAdmin, async (req, res
   }
 });
 
+router.get('/master/attendants', requireMasterAdmin, async (req, res) => {
+  try {
+    const { query: dbQuery } = require('../../infrastructure/config/database');
+    const targetCompany = req.query.companyId ? String(req.query.companyId).trim() : null;
+    let sql = `
+      SELECT da.id, da.company_id, da.key, da.name, da.role, da.status, da.active,
+             da.personality_type, da.ai_provider, da.ai_model, da.temperature,
+             da.avatar_url, da.character, da.created_at, da.updated_at,
+             c.name AS company_name,
+             sa.store_id,
+             ca.session_id,
+             s.phone_number AS session_phone,
+             s.status AS session_status
+      FROM digital_attendants da
+      LEFT JOIN companies c ON c.id = da.company_id
+      LEFT JOIN store_attendant_assignments sa ON sa.attendant_id = da.id AND sa.company_id = da.company_id
+      LEFT JOIN connection_attendant_assignments ca ON ca.attendant_id = da.id AND ca.company_id = da.company_id
+      LEFT JOIN sessions s ON s.session_id = ca.session_id AND s.company_id = da.company_id
+    `;
+    const params = [];
+    if (targetCompany) {
+      sql += ' WHERE da.company_id = $1';
+      params.push(targetCompany);
+    }
+    sql += ' ORDER BY da.company_id ASC, da.created_at ASC';
+    const result = await dbQuery(sql, params);
+    return res.status(200).json({ success: true, attendants: result.rows, total: result.rowCount });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao listar atendentes no painel master.' });
+  }
+});
+
+router.post('/master/attendants/transfer', requireMasterAdmin, async (req, res) => {
+  try {
+    const { query: dbQuery } = require('../../infrastructure/config/database');
+    const { attendantKey, fromCompanyId, toCompanyId, targetStoreId } = req.body || {};
+    if (!attendantKey || !fromCompanyId || !toCompanyId) {
+      return res.status(400).json({ success: false, error: 'attendantKey, fromCompanyId e toCompanyId são obrigatórios.' });
+    }
+    const checkAtt = await dbQuery('SELECT id, name FROM digital_attendants WHERE key = $1 AND company_id = $2', [attendantKey, fromCompanyId]);
+    if (checkAtt.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'Atendente não encontrado na empresa de origem.' });
+    }
+    const attId = checkAtt.rows[0].id;
+
+    // Remove legacy assignments in origin
+    await dbQuery('DELETE FROM store_attendant_assignments WHERE attendant_id = $1 AND company_id = $2', [attId, fromCompanyId]);
+    await dbQuery('DELETE FROM connection_attendant_assignments WHERE attendant_id = $1 AND company_id = $2', [attId, fromCompanyId]);
+
+    // Update company_id
+    await dbQuery('UPDATE digital_attendants SET company_id = $1, updated_at = NOW() WHERE id = $2', [toCompanyId, attId]);
+
+    if (targetStoreId) {
+      await dbQuery(
+        `INSERT INTO store_attendant_assignments (id, company_id, store_id, attendant_id, is_primary)
+         VALUES ($1, $2, $3, $4, true)
+         ON CONFLICT (company_id, store_id, attendant_id) DO NOTHING`,
+        [`transfer_${Date.now()}`, toCompanyId, targetStoreId, attId]
+      );
+    }
+
+    await logAdminAction(req, 'attendant_transferred', {
+      attendantKey,
+      attendantId: attId,
+      fromCompanyId,
+      toCompanyId,
+      targetStoreId
+    });
+
+    return res.status(200).json({ success: true, message: `Atendente ${attendantKey} transferido com sucesso para ${toCompanyId}.` });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao transferir atendente.' });
+  }
+});
+
 module.exports = router;

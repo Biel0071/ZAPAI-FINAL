@@ -44,20 +44,26 @@ async function getMetrics(req, res) {
         if (!owned.rowCount) return res.status(404).json({ error: 'Conexão não encontrada.' });
       }
       const params = [companyId, sessionId, start.toISOString(), end.toISOString()];
-      const [messageRows, conversationRows, connectedRows, memoryRows] = await Promise.all([
+      const [messageRows, conversationRows, openQueueRows, connectedRows, memoryRows] = await Promise.all([
         pool.query(`SELECT COUNT(*)::int AS messages,
           COUNT(*) FILTER (WHERE LOWER(COALESCE(sender, '')) IN ('ai','bot','assistant') OR message_origin='ai')::int AS ai_responses,
           COUNT(DISTINCT conversation_id)::int AS active_chats
           FROM messages WHERE company_id=$1 AND ($2::text IS NULL OR session_id=$2)
-          AND timestamp >= $3::timestamp AND timestamp <= $4::timestamp`, params),
+          AND (COALESCE(timestamp, created_at) AT TIME ZONE 'UTC') >= $3::timestamptz
+          AND (COALESCE(timestamp, created_at) AT TIME ZONE 'UTC') <= $4::timestamptz`, params),
         pool.query(`SELECT COUNT(*)::int AS conversations,COUNT(DISTINCT lead_id)::int AS leads
           FROM conversations WHERE company_id=$1 AND ($2::text IS NULL OR session_id=$2)
-          AND created_at >= $3::timestamp AND created_at <= $4::timestamp`, params),
+          AND COALESCE(last_message_at, updated_at AT TIME ZONE 'UTC', created_at AT TIME ZONE 'UTC') >= $3::timestamptz
+          AND COALESCE(last_message_at, updated_at AT TIME ZONE 'UTC', created_at AT TIME ZONE 'UTC') <= $4::timestamptz`, params),
+        pool.query(`SELECT COUNT(*)::int AS open_conversations
+          FROM conversations WHERE company_id=$1 AND ($2::text IS NULL OR session_id=$2)
+          AND LOWER(COALESCE(status, 'open')) NOT IN ('archived', 'closed', 'deleted', 'resolved')`, [companyId, sessionId]),
         pool.query(`SELECT COUNT(*)::int AS sessions FROM sessions WHERE company_id=$1 AND status='connected' AND ($2::text IS NULL OR session_id=$2)`, [companyId, sessionId]),
         pool.query(`SELECT COUNT(*)::int AS count FROM agent_memory_nodes WHERE ($1::text IS NULL OR company_id=$1)`, [companyId]).catch(() => ({ rows: [{ count: 0 }] })),
       ]);
       const messages = messageRows.rows[0];
       const conversations = conversationRows.rows[0];
+      const openConversations = Number(openQueueRows.rows[0]?.open_conversations ?? 0);
       let aiMemories = Number(memoryRows.rows[0]?.count ?? 0);
       if (aiMemories === 0) {
         try {
@@ -70,6 +76,8 @@ async function getMetrics(req, res) {
         messages: messages.messages,
         aiResponses: messages.ai_responses,
         activeChats: messages.active_chats,
+        openConversations,
+        inboxQueue: openConversations,
         totalConversations: conversations.conversations,
         newLeads: conversations.leads,
         leads: conversations.leads,
@@ -104,6 +112,8 @@ async function getMetrics(req, res) {
     return res.status(200).json({
       activeConversations: Number(snapshot?.activeConversations) || 0,
       activeChats: Number(snapshot?.activeConversations) || 0,
+      openConversations: Number(snapshot?.activeConversations) || 0,
+      inboxQueue: Number(snapshot?.activeConversations) || 0,
       aiResponses: Number(snapshot?.aiResponses) || 0,
       generatedAt: snapshot?.generatedAt || new Date().toISOString(),
       leads: Number(snapshot?.totalConversations) || 0,

@@ -193,25 +193,25 @@ function resolveRuntimeLabel(runtimeStatus: "online" | "offline" | "reconnecting
   return runtimeStatus === "online" ? "Online" : runtimeStatus === "reconnecting" ? "Reconectando" : "Offline";
 }
 
-function normalizePhoneDdd(phone: string | undefined): string | null {
-  const digits = String(phone ?? "").replace(/\D/g, "");
-  if (!digits) return null;
-  const normalized = digits.startsWith("55") && digits.length >= 12 ? digits.slice(2) : digits;
-  const ddd = normalized.slice(0, 2);
-  return DDD_METADATA[ddd] ? ddd : null;
-}
-
-function getDeterministicOffset(identifier: string | number, salt: number): [number, number] {
-  const str = String(identifier || salt);
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+export function normalizePhoneDdd(phone: string | undefined): string | null {
+  const raw = String(phone ?? "").trim().toLowerCase();
+  if (!raw || raw.includes("@lid") || raw.includes("@g.us") || raw.includes("@broadcast") || raw.includes("@newsletter")) {
+    return null;
   }
-  const positiveHash = Math.abs(hash) + salt * 37;
-  const angle = (positiveHash % 360) * (Math.PI / 180);
-  // Raio entre ~0.035 e ~0.15 graus (~3.5km a 16km em torno do polo regional do DDD)
-  const radius = 0.035 + ((positiveHash >> 3) % 115) * 0.001;
-  return [Math.sin(angle) * radius, Math.cos(angle) * radius];
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return null;
+
+  let local = "";
+  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
+    local = digits.slice(2);
+  } else if (!digits.startsWith("55") && (digits.length === 10 || digits.length === 11)) {
+    local = digits;
+  } else {
+    return null;
+  }
+
+  const ddd = local.slice(0, 2);
+  return DDD_METADATA[ddd] ? ddd : null;
 }
 
 function buildAggregates(conversations: Conversation[]) {
@@ -298,7 +298,7 @@ function buildAggregates(conversations: Conversation[]) {
     .map(([stateCode, entry]) => ({
       id: `state-${stateCode}`,
       label: entry.meta.stateName,
-      meta: `${stateCode} • ${entry.meta.region} • ${entry.ddds.size} DDDs`,
+      meta: `${stateCode} • ${entry.meta.region} • ${entry.ddds.size} ${entry.ddds.size === 1 ? "DDD" : "DDDs"}`,
       count: entry.count,
       share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
       lat: entry.meta.lat,
@@ -310,7 +310,7 @@ function buildAggregates(conversations: Conversation[]) {
     .map(([region, entry]) => ({
       id: `region-${region}`,
       label: region,
-      meta: `${entry.states.size} estados ativos`,
+      meta: `${entry.states.size} ${entry.states.size === 1 ? "estado ativo" : "estados ativos"}`,
       count: entry.count,
       share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
       lat: REGION_COORDINATES[region]?.lat,

@@ -12,7 +12,8 @@ const LazyZaiAvatarGLB = React.lazy(() => import("./glb/ZaiAvatarGLB"));
 const LazyZaiAvatarProcedural = React.lazy(() => import("./ZaiAvatar3D"));
 
 export function ZaiAvatarStage(props: ZaiAvatar3DProps) {
-  const engine = useMemo(() => getActiveAvatarEngine(), []);
+  const activeFlag = useMemo(() => getActiveAvatarEngine(), []);
+  const engine = props.engineOverride ?? activeFlag;
 
   if (engine === "procedural") {
     return (
@@ -26,6 +27,7 @@ export function ZaiAvatarStage(props: ZaiAvatar3DProps) {
     <React.Suspense fallback={props.fallback ?? null}>
       <LazyZaiAvatarGLB
         {...props}
+        engineOverride={engine}
         fallback={
           <React.Suspense fallback={props.fallback ?? null}>
             <LazyZaiAvatarProcedural {...props} />

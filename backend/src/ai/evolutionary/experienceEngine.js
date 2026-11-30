@@ -22,7 +22,7 @@ class ExperienceEngine {
   async recordExperienceEvent({
     conversationId,
     leadId = null,
-    companyId = 'default',
+    companyId,
     customerUtterance = '',
     intentDetected = null,
     strategyApplied = null,
@@ -30,6 +30,10 @@ class ExperienceEngine {
     aiReply = '',
     metadata = {}
   }) {
+    const cleanConversationId = String(conversationId || '').trim();
+    const cleanCompanyId = String(companyId || '').trim();
+    if (!cleanConversationId || !cleanCompanyId) return null;
+
     try {
       const res = await this.pool.query(
         `INSERT INTO ai_experience_events (
@@ -39,9 +43,9 @@ class ExperienceEngine {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, FALSE, $9, NOW())
         RETURNING id`,
         [
-          String(conversationId || 'unknown'),
+          cleanConversationId,
           leadId ? Number(leadId) : null,
-          String(companyId || 'default'),
+          cleanCompanyId,
           String(customerUtterance || ''),
           intentDetected || null,
           strategyApplied || null,
@@ -60,44 +64,78 @@ class ExperienceEngine {
   /**
    * Register that customer replied to the AI message
    */
-  async registerCustomerReaction({ conversationId, companyId = 'default', responseTimeSeconds = 30 }) {
+  async registerCustomerReaction({ conversationId, companyId, sessionId, responseTimeSeconds = 30 }) {
+    const cleanConversationId = String(conversationId || '').trim();
+    const cleanCompanyId = String(companyId || '').trim();
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanConversationId || !cleanCompanyId || !cleanSessionId) {
+      return { ok: false, skipped: 'missing_scope' };
+    }
+
     try {
-      await this.pool.query(
+      const result = await this.pool.query(
         `UPDATE ai_experience_events
          SET customer_replied = TRUE,
              customer_replied_seconds = $3
          WHERE id = (
            SELECT id FROM ai_experience_events
            WHERE conversation_id = $1 AND company_id = $2
+             AND metadata->>'sessionId' = $4
            ORDER BY created_at DESC LIMIT 1
-         )`,
-        [String(conversationId), String(companyId || 'default'), Number(responseTimeSeconds) || 30]
+         ) AND company_id = $2
+         RETURNING id`,
+        [cleanConversationId, cleanCompanyId, Number(responseTimeSeconds) || 30, cleanSessionId]
       );
+      return result.rows[0] ? { ok: true, eventId: result.rows[0].id } : { ok: false, skipped: 'experience_not_found' };
     } catch (err) {
       console.error('[ExperienceEngine] registerCustomerReaction error:', err.message);
+      return { ok: false, error: 'write_failed' };
     }
   }
 
   /**
    * Register that a human operator intervened or corrected the AI
    */
-  async registerHumanIntervention({ conversationId, companyId = 'default', humanText = '', reason = 'operator_takeover' }) {
+  async registerHumanIntervention({ conversationId, companyId, sessionId, humanText = '', reason = 'operator_takeover' }) {
+    const cleanConversationId = String(conversationId || '').trim();
+    const cleanCompanyId = String(companyId || '').trim();
+    const cleanSessionId = String(sessionId || '').trim();
+    const cleanHumanText = String(humanText || '').trim();
+    if (!cleanConversationId || !cleanCompanyId || !cleanSessionId) {
+      return { ok: false, skipped: 'missing_scope' };
+    }
+    if (!cleanHumanText) return { ok: false, skipped: 'empty_correction' };
+
     try {
-      await this.pool.query(
+      const result = await this.pool.query(
         `UPDATE ai_experience_events
          SET human_intervened = TRUE,
              human_correction_text = $3,
              feedback_rating = 'corrected',
-             feedback_category = $4
+             feedback_category = $4,
+             metadata = COALESCE(metadata, '{}'::jsonb) || $6::jsonb
          WHERE id = (
            SELECT id FROM ai_experience_events
            WHERE conversation_id = $1 AND company_id = $2
+             AND metadata->>'sessionId' = $5
            ORDER BY created_at DESC LIMIT 1
-         )`,
-        [String(conversationId), String(companyId || 'default'), String(humanText || ''), String(reason || 'operator_takeover')]
+         ) AND company_id = $2
+         RETURNING id`,
+        [
+          cleanConversationId,
+          cleanCompanyId,
+          cleanHumanText,
+          String(reason || 'operator_takeover'),
+          cleanSessionId,
+          JSON.stringify({ sessionId: cleanSessionId, interventionSource: String(reason || 'operator_takeover') }),
+        ]
       );
+      return result.rows[0]
+        ? { ok: true, eventId: result.rows[0].id }
+        : { ok: false, skipped: 'experience_not_found' };
     } catch (err) {
       console.error('[ExperienceEngine] registerHumanIntervention error:', err.message);
+      return { ok: false, error: 'write_failed' };
     }
   }
 
@@ -150,22 +188,30 @@ class ExperienceEngine {
   /**
    * Find past experiences where the customer responded or deal advanced
    */
-  async findSimilarExperiences({ companyId = 'default', message = '', intent = '', limit = 2 }) {
-    try {
-      const cleanCompany = String(companyId || 'default');
-      const cleanMsg = String(message || '').toLowerCase();
+  async findSimilarExperiences({ companyId, agentKey, sessionId, message = '', intent = '', limit = 2 }) {
+    const cleanCompany = String(companyId || '').trim();
+    const cleanAgentKey = String(agentKey || '').trim();
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanCompany || !cleanAgentKey || !cleanSessionId) return [];
 
-      // Find events with positive feedback or customer reply, without human intervention
+    try {
+      // A customer reply is engagement, not proof that the answer was correct.
       const res = await this.pool.query(
-        `SELECT customer_utterance, ai_reply, strategy_applied, feedback_rating
+        `SELECT customer_utterance,
+                CASE WHEN feedback_rating = 'corrected' THEN human_correction_text ELSE ai_reply END AS ai_reply,
+                strategy_applied, feedback_rating
          FROM ai_experience_events
          WHERE company_id = $1
-           AND (customer_replied = TRUE OR feedback_rating = 'positive')
-           AND human_intervened = FALSE
-           AND length(ai_reply) > 20
+           AND metadata->>'agentKey' = $2
+           AND metadata->>'sessionId' = $3
+           AND COALESCE(metadata->>'provenance', '') <> 'manual_attendance'
+           AND (feedback_rating = 'positive'
+             OR (feedback_rating = 'corrected' AND NULLIF(BTRIM(human_correction_text), '') IS NOT NULL)
+             OR funnel_outcome IN ('won', 'closed_won', 'converted', 'payment_confirmed', 'completed'))
+           AND length(CASE WHEN feedback_rating = 'corrected' THEN COALESCE(human_correction_text, '') ELSE COALESCE(ai_reply, '') END) > 20
          ORDER BY id DESC
-         LIMIT $2`,
-        [cleanCompany, limit]
+           LIMIT $4`,
+        [cleanCompany, cleanAgentKey, cleanSessionId, Number(limit) || 2]
       );
 
       return res.rows;
@@ -183,7 +229,7 @@ class ExperienceEngine {
       return '';
     }
 
-    let prompt = `### [CAMADA 4: EXPERIÊNCIAS ANTERIORES DE SUCESSO (Aprendizado Prático)]\n`;
+    let prompt = `### [CAMADA 4: EVIDÊNCIAS VALIDADAS (Aprendizado Prático)]\n`;
     experiences.forEach((exp, idx) => {
       prompt += `Exemplo ${idx + 1}:\n`;
       prompt += `  Cliente: "${exp.customer_utterance}"\n`;

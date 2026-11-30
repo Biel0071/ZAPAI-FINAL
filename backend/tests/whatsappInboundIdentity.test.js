@@ -41,9 +41,9 @@ function loadMessageServiceWithStubs(stubs) {
 }
 
 test('realtime persistence carries WhatsApp ID and remote JID into the durable message row', async () => {
-  let savedPayload;
+  const savedPayloads = [];
   const enterpriseStub = {
-    persistInboundMessage: async (payload) => { savedPayload = payload; return { message: { id: 'db-1' } }; },
+    persistInboundMessage: async (payload) => { savedPayloads.push(payload); return { message: { id: 'db-1' } }; },
   };
   const enterprisePathFromPipeline = require.resolve('../services/enterprise/message-service');
   require.cache[enterprisePathFromPipeline] = {
@@ -55,6 +55,7 @@ test('realtime persistence carries WhatsApp ID and remote JID into the durable m
 
   const { persistRealtimeMessage } = require('../services/whatsapp/inbound/pipeline');
   await persistRealtimeMessage({
+    companyId: 'tenant-a',
     sessionId: 'main',
     incomingMessage: {
       key: { id: 'wa-message-1', remoteJid: '5511999990000@s.whatsapp.net', fromMe: false },
@@ -63,10 +64,35 @@ test('realtime persistence carries WhatsApp ID and remote JID into the durable m
     },
   });
 
-  assert.equal(savedPayload.externalMessageId, 'wa-message-1');
-  assert.equal(savedPayload.remoteJid, '5511999990000@s.whatsapp.net');
-  assert.equal(savedPayload.timestamp, '2024-10-04T00:00:00.000Z');
-  assert.ok(Number.isFinite(Date.parse(savedPayload.receivedAt)));
+  assert.equal(savedPayloads[0].companyId, 'tenant-a');
+  assert.equal(savedPayloads[0].sessionId, 'main');
+  assert.equal(savedPayloads[0].externalMessageId, 'wa-message-1');
+  assert.equal(savedPayloads[0].remoteJid, '5511999990000@s.whatsapp.net');
+  assert.equal(savedPayloads[0].timestamp, '2024-10-04T00:00:00.000Z');
+  assert.ok(Number.isFinite(Date.parse(savedPayloads[0].receivedAt)));
+
+  await persistRealtimeMessage({
+    companyId: 'tenant-b',
+    sessionId: 'support',
+    incomingMessage: {
+      key: { id: 'wa-message-tenant-b', remoteJid: '5511888880000@s.whatsapp.net', fromMe: false },
+      message: { conversation: 'mensagem da outra empresa' },
+    },
+  });
+  assert.equal(savedPayloads[1].companyId, 'tenant-b');
+  assert.equal(savedPayloads[1].sessionId, 'support');
+
+  await assert.rejects(
+    persistRealtimeMessage({
+      sessionId: 'unscoped',
+      incomingMessage: {
+        key: { id: 'wa-message-unscoped', remoteJid: '5511777770000@s.whatsapp.net', fromMe: false },
+        message: { conversation: 'mensagem sem empresa validada' },
+      },
+    }),
+    /empresa da sessão/i,
+  );
+  assert.equal(savedPayloads.length, 2);
 });
 
 test('enterprise persistence stores remote JID alongside the WhatsApp message ID', async () => {

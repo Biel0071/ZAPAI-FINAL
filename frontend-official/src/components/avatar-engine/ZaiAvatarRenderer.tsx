@@ -27,8 +27,10 @@ import {
   inferGenderFromConfig,
   normalizeAvatarComposition,
 } from "./avatar3d/slotCatalog";
+import { getAvatar3DSnapshotVersion } from "./avatar3d/look3d";
 
 export type AvatarCropFocus =
+  | "portrait"
   | "hair"
   | "face"
   | "outfit"
@@ -103,6 +105,7 @@ const OUTFIT_VECTOR_COLORS: Record<string, { body: string; trim: string; inner?:
 };
 
 const CROP_VIEWBOXES: Record<AvatarCropFocus, string> = {
+  portrait: "8 12 124 118",
   full: "0 0 140 238",
   hair: "18 4 104 96",
   face: "24 14 92 86",
@@ -764,7 +767,11 @@ export const ZaiAvatarRenderer: React.FC<ZaiAvatarRendererProps> = React.memo(({
     currentState === "THINKING" ||
     currentState === "SUCCESS";
 
-  const rawBranding = avatar?.branding || (avatar as any)?.storeBranding || {};
+  const rawBranding = (avatar?.branding || {}) as Partial<StoreBranding> & {
+    primaryBrandColor?: string;
+    secondaryBrandColor?: string;
+    logoUrl?: string;
+  };
   const branding: StoreBranding = {
     storeName: rawBranding.storeName || "ZAI CRM",
     primaryColor: rawBranding.primaryColor || rawBranding.primaryBrandColor || "#10b981",
@@ -779,7 +786,10 @@ export const ZaiAvatarRenderer: React.FC<ZaiAvatarRendererProps> = React.memo(({
   const isAlert = currentState === "ALERT" || currentState === "ERROR";
   const spriteId = avatar?.baseSpriteId || resolveBaseSpriteForAvatar(avatar || {});
   const spriteUrl = `/assets/avatar_factory/catalog/${spriteId}_clean.png`;
-  const hasSnapshot = Boolean(avatar?.snapshotDataUrl && cropFocus === "full");
+  const hasCurrentSnapshot = Boolean(
+    avatar?.snapshotDataUrl && avatar.snapshotVersion === getAvatar3DSnapshotVersion(avatar),
+  );
+  const hasSnapshot = Boolean(hasCurrentSnapshot && (cropFocus === "full" || cropFocus === "portrait"));
 
   return (
     <div
@@ -789,7 +799,7 @@ export const ZaiAvatarRenderer: React.FC<ZaiAvatarRendererProps> = React.memo(({
       data-avatar-gender={resolvedGender}
       className={cn(
         "relative flex flex-col items-center justify-end select-none transition-all group",
-        sizeConfig.container,
+        cropFocus === "portrait" ? "w-full h-full" : sizeConfig.container,
         onClick && "cursor-pointer hover:scale-105",
         className,
       )}
@@ -853,8 +863,20 @@ export const ZaiAvatarRenderer: React.FC<ZaiAvatarRendererProps> = React.memo(({
               src={avatar.snapshotDataUrl}
               alt={avatar?.agentId || "Avatar 3D"}
               data-avatar-snapshot="true"
-              className="w-full h-full object-contain drop-shadow-xl select-none"
+              className={cn(
+                "w-full h-full drop-shadow-xl select-none",
+                cropFocus === "portrait" ? "object-cover object-center" : "object-contain",
+              )}
             />
+          ) : cropFocus === "portrait" ? (
+            <div
+              data-avatar-portrait-pending="true"
+              role="img"
+              aria-label="Retrato 3D indisponível para esta versão do avatar"
+              className="flex h-full w-full items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[9px] font-medium text-muted-foreground"
+            >
+              Retrato 3D indisponível
+            </div>
           ) : (
             <ModularLayerAvatar
               avatar={renderedAvatar}

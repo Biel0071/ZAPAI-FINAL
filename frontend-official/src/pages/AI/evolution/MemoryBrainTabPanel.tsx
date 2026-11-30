@@ -40,6 +40,7 @@ import {
   type WhatsAppSessionOption,
   MEMORY_CATEGORY_BY_ID,
   MEMORY_CATEGORY_META,
+  MEMORY_LAYER_META,
   MEMORY_SCOPE_LABELS,
   formatConfidencePct,
   formatDateTime,
@@ -94,6 +95,7 @@ export function MemoryBrainTabPanel({
 
   // Filters
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [layerFilter, setLayerFilter] = useState<string>("all");
   const [scopeFilter, setScopeFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("active");
   const [searchInput, setSearchInput] = useState<string>("");
@@ -138,6 +140,8 @@ export function MemoryBrainTabPanel({
         agentKey: agentKey && agentKey !== "all" ? agentKey : undefined,
         sessionId: sessionId && sessionId !== "all" ? sessionId : undefined,
         category: categoryFilter !== "all" ? categoryFilter : undefined,
+        memoryLayer: layerFilter !== "all" ? layerFilter : undefined,
+        includeArchived: statusFilter === "archived" || statusFilter === "all",
         search: debouncedSearch || undefined,
         status: statusFilter,
         scope: scopeFilter,
@@ -156,7 +160,7 @@ export function MemoryBrainTabPanel({
     } finally {
       if (reqId === requestIdRef.current) setIsLoading(false);
     }
-  }, [agentKey, sessionId, categoryFilter, debouncedSearch, statusFilter, scopeFilter, refreshTrigger]);
+  }, [agentKey, sessionId, categoryFilter, layerFilter, debouncedSearch, statusFilter, scopeFilter, refreshTrigger]);
 
   useEffect(() => {
     void loadMemories();
@@ -437,6 +441,38 @@ export function MemoryBrainTabPanel({
             })}
           </div>
 
+          {/* 7 MEMORY LAYERS FILTER */}
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Camadas da memória">
+            <span className="text-[11px] font-semibold text-muted-foreground mr-1">Camada:</span>
+            <button
+              type="button"
+              onClick={() => setLayerFilter("all")}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer",
+                layerFilter === "all"
+                  ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-300"
+                  : "border-border/70 bg-background/40 text-muted-foreground hover:text-foreground"
+              )}
+            >
+              Todas as 7 camadas
+            </button>
+            {MEMORY_LAYER_META.map((layer) => (
+              <button
+                key={layer.id}
+                type="button"
+                onClick={() => setLayerFilter(layer.id)}
+                className={cn(
+                  "px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer",
+                  layerFilter === layer.id
+                    ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-300"
+                    : "border-border/70 bg-background/40 text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {layer.label}
+              </button>
+            ))}
+          </div>
+
           {/* SEARCH, SCOPE & STATUS FILTERS */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
             <div className="lg:col-span-5 relative">
@@ -479,6 +515,7 @@ export function MemoryBrainTabPanel({
                 [
                   { id: "active", label: "Ativas" },
                   { id: "disabled", label: "Desativadas" },
+                  { id: "archived", label: "Arquivadas" },
                   { id: "all", label: "Todas" },
                 ] as const
               ).map((opt) => (
@@ -583,6 +620,11 @@ export function MemoryBrainTabPanel({
                       <Badge variant="outline" className="text-[10px] border-border/70 text-muted-foreground">
                         {scopeLabel}
                       </Badge>
+                      {mem.memoryLayerLabel && (
+                        <Badge variant="outline" className="text-[10px] border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+                          {mem.memoryLayerLabel}
+                        </Badge>
+                      )}
                     </div>
 
                     <span className="text-[11px] font-mono text-muted-foreground">
@@ -632,6 +674,18 @@ export function MemoryBrainTabPanel({
                       <Clock className="h-3 w-3 text-muted-foreground shrink-0" />
                       <span className="truncate">Atualizada: {formatDateTime(mem.updatedAt)}</span>
                     </div>
+                    {mem.retentionUntil && (
+                      <div className="flex items-center gap-1.5 truncate">
+                        <Clock className="h-3 w-3 text-amber-400 shrink-0" />
+                        <span className="truncate">Retenção: {formatDateTime(mem.retentionUntil)}</span>
+                      </div>
+                    )}
+                    {mem.sourceEventId != null && (
+                      <div className="flex items-center gap-1.5 truncate">
+                        <Smartphone className="h-3 w-3 text-emerald-400 shrink-0" />
+                        <span className="truncate font-mono">Evento #{mem.sourceEventId}</span>
+                      </div>
+                    )}
                   </div>
                 </CardContent>
 
@@ -651,6 +705,25 @@ export function MemoryBrainTabPanel({
                       className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
                     >
                       <Edit3 className="h-3 w-3 mr-1" /> Editar
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isToggling}
+                      onClick={async () => {
+                        setTogglingId(mem.id);
+                        try {
+                          await apiService.archiveEnterpriseMemory?.(mem.id, mem.status !== "archived");
+                          await loadMemories();
+                          onDataChanged?.();
+                        } finally {
+                          setTogglingId(null);
+                        }
+                      }}
+                      className="h-7 px-2 text-xs text-muted-foreground hover:text-amber-300"
+                    >
+                      {mem.status === "archived" ? "Restaurar" : "Arquivar"}
                     </Button>
                     <Button
                       type="button"

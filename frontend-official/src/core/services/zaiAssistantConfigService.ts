@@ -72,7 +72,7 @@ export const DEFAULT_ZAI_ASSISTANT_CONFIG: ZaiAssistantConfig = {
     proactivity: 70,
     formality: 65,
     greetingMessage:
-      "Olá! Sou o ZAIBOT, seu assistente interno do sistema ZAI.\nPosso consultar atendentes, conexões, lojas, fila e uso de IA. Como posso ajudar agora?",
+      "Olá! Sou o ZAIBOT, seu assistente interno do sistema ZAI. Posso consultar atendentes, conexões, lojas, fila e uso de IA. Como posso ajudar agora?",
   },
 };
 

@@ -200,7 +200,7 @@ async function ensureSessionPath(sessionName) {
 
 // --- Realtime store helpers (media preview, store upsert, history load) ---
 
-async function buildMediaEventPayload(msg = {}) {
+async function buildMediaEventPayload(msg = {}, companyId) {
   const chatId = msg?.key?.remoteJid || null;
 
   if (!isValidRealtimeChatId(chatId)) {
@@ -217,7 +217,7 @@ async function buildMediaEventPayload(msg = {}) {
   let mediaUrl = null;
 
   try {
-    const downloaded = await downloadMedia(mediaMessage, mediaType);
+    const downloaded = await downloadMedia(mediaMessage, mediaType, companyId);
     mediaUrl = downloaded?.url || downloaded?.filePath || null;
   } catch {
     mediaUrl = null;
@@ -2172,6 +2172,7 @@ async function createStableSession({
               result = await persistRealtimeMessage({
                 incomingMessage,
                 sessionId: normalizedSessionName,
+                companyId: session.companyId,
               });
               if (result?.message?.id) {
                 dbId = result.message.id;
@@ -2213,12 +2214,21 @@ async function createStableSession({
                 }
                 try {
                   const experienceEngine = require('../../../src/ai/evolutionary/experienceEngine');
-                  experienceEngine.registerHumanIntervention({
-                    conversationId: targetConvId,
-                    companyId: process.env.DEFAULT_COMPANY_ID || 'default',
-                    humanText: extractMessageText(incomingMessage),
-                    reason: 'manual_phone_takeover'
-                  }).catch(() => {});
+                  const persistedConversationId = result?.conversation?.id || result?.message?.conversationId;
+                  const persistedCompanyId = result?.conversation?.company_id || result?.conversation?.companyId;
+                  const sessionCompanyId = String(session.companyId || '').trim();
+                  if (persistedConversationId && sessionCompanyId
+                    && (!persistedCompanyId || String(persistedCompanyId) === sessionCompanyId)) {
+                    experienceEngine.registerHumanIntervention({
+                      conversationId: persistedConversationId,
+                      companyId: sessionCompanyId,
+                      sessionId: normalizedSessionName,
+                      humanText: extractMessageText(incomingMessage),
+                      reason: 'manual_phone_takeover'
+                    }).catch(() => {});
+                  } else {
+                    console.warn('[WHATSAPP] Manual intervention learning skipped: persisted tenant/session scope is unavailable.');
+                  }
                 } catch (_) {}
                 console.log(`[WHATSAPP] Manual phone message detected for ${normalizedChatId}. Human takeover activated for ${humanTimeoutMs}ms.`);
               } else {
@@ -2297,12 +2307,13 @@ async function createStableSession({
           console.error('[WHATSAPP] inbound persistence pipeline failed:', error?.message || error);
         }
 
-        if (result?.conversation?.id) {
+        if (result?.conversation?.id && session.companyId) {
           try {
             const experienceEngine = require('../../../src/ai/evolutionary/experienceEngine');
             experienceEngine.registerCustomerReaction({
               conversationId: result.conversation.id,
-              companyId: result.conversation.company_id || 'default',
+              companyId: session.companyId,
+              sessionId: normalizedSessionName,
               responseTimeSeconds: 30
             }).catch(() => {});
           } catch (_) {}
@@ -2337,7 +2348,8 @@ async function createStableSession({
           result = await persistInboundMessageFallback(
             normalizedSessionName,
             incomingMessage,
-            inboundDebugPayload
+            inboundDebugPayload,
+            session.companyId
           );
         }
       }
@@ -2427,7 +2439,7 @@ async function createStableSession({
         (io || global.io)?.emit('new_media', realtimeMediaPayload);
       }
 
-      const mediaPayload = await buildMediaEventPayload(incomingMessage);
+      const mediaPayload = await buildMediaEventPayload(incomingMessage, session.companyId);
 
       if (mediaPayload && !isDuplicateOutgoing) {
         (io || global.io)?.emit('media', mediaPayload);

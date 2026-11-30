@@ -16,6 +16,7 @@ import {
   normalizeAvatarEngineKind,
   setAvatarEnginePreference,
 } from "../avatarEngineFlag";
+import { getVirtualWorldThumbnailUrl } from "../../AvatarItemPreview";
 import { resolveGLBCompositionPlan } from "../glb/avatarGLBMapping";
 import type { AvatarGLBPacks } from "../glb/avatarGLBPackCache";
 import { composeGLBAvatarCharacter } from "../glb/avatarGLBCompositor";
@@ -136,11 +137,18 @@ describe("Avatar Engine 2.0 — Feature Flag, Modular Mapping & Live Slot Isolat
     }
   });
 
-  it("supports safe instant rollback between GLB and procedural engine via query/localStorage flag", () => {
-    expect(getActiveAvatarEngine()).toBe("glb");
+  it("supports safe instant rollback between Virtual World, GLB, and procedural engine via query/localStorage flag", () => {
+    expect(getActiveAvatarEngine()).toBe("virtual_world");
+    expect(normalizeAvatarEngineKind("virtual_world")).toBe("virtual_world");
+    expect(normalizeAvatarEngineKind("vw")).toBe("virtual_world");
+    expect(normalizeAvatarEngineKind("habbo")).toBe("virtual_world");
     expect(normalizeAvatarEngineKind("procedural")).toBe("procedural");
     expect(normalizeAvatarEngineKind("legacy")).toBe("procedural");
     expect(normalizeAvatarEngineKind("glb")).toBe("glb");
+
+    expect(getVirtualWorldThumbnailUrl("hair_01")).toBe("/thumbnails/zai-avatar-vw/hair_01.png");
+    expect(getVirtualWorldThumbnailUrl("headset_pro")).toBe("/thumbnails/zai-avatar-vw/headset_pro.png");
+    expect(getVirtualWorldThumbnailUrl("acc_01")).toBeNull();
 
     setAvatarEnginePreference("procedural");
     expect(getActiveAvatarEngine()).toBe("procedural");
@@ -148,6 +156,8 @@ describe("Avatar Engine 2.0 — Feature Flag, Modular Mapping & Live Slot Isolat
     if (typeof window !== "undefined") {
       window.history.replaceState({}, "", "/?avatarEngine=glb");
       expect(getActiveAvatarEngine()).toBe("glb");
+      window.history.replaceState({}, "", "/?avatarEngine=virtual_world");
+      expect(getActiveAvatarEngine()).toBe("virtual_world");
       window.history.replaceState({}, "", "/?avatarEngine=procedural");
       expect(getActiveAvatarEngine()).toBe("procedural");
     }

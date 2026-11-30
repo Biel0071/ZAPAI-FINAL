@@ -87,6 +87,8 @@ export function ContactsView({
   onContactScopeChange,
 }: ContactsViewProps) {
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [kanbanColumnLimits, setKanbanColumnLimits] = useState<Record<string, number>>({});
+  const KANBAN_INITIAL_LIMIT = 25;
   const allFilteredSelected = viewModel.contacts.length > 0 && viewModel.contacts.every(c => selectedIds.has(c.id));
 
   const segmentLabels: Record<string, string> = {
@@ -132,6 +134,8 @@ export function ContactsView({
     ready_to_buy: "Pronto para Comprar",
     closed: "Venda Fechada",
     lost: "Perdido",
+    suporte: "Suporte",
+    support: "Suporte",
   };
 
   return (
@@ -637,6 +641,9 @@ export function ContactsView({
                     const stageContacts = viewModel.contacts.filter(
                       (c: any) => (c.funnelStage || "new_lead") === stage
                     );
+                    const limit = kanbanColumnLimits[stage] ?? KANBAN_INITIAL_LIMIT;
+                    const visibleStageContacts = stageContacts.slice(0, limit);
+                    const remainingStageContacts = Math.max(0, stageContacts.length - visibleStageContacts.length);
                     return (
                       <div
                         key={stage}
@@ -667,7 +674,7 @@ export function ContactsView({
                           </Badge>
                         </div>
                         <div className="flex-1 space-y-2 overflow-y-auto max-h-[600px] scrollbar-thin">
-                          {stageContacts.map((contact: any) => {
+                          {visibleStageContacts.map((contact: any) => {
                             const hasConv = Boolean(contact.conversationId);
                             return (
                               <div
@@ -743,6 +750,22 @@ export function ContactsView({
                             <p className="text-center text-[10px] text-muted-foreground/60 py-8">
                               Arraste um lead para cá
                             </p>
+                          )}
+                          {remainingStageContacts > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="w-full h-7 text-[11px] rounded-lg"
+                              onClick={() =>
+                                setKanbanColumnLimits((prev) => ({
+                                  ...prev,
+                                  [stage]: (prev[stage] ?? KANBAN_INITIAL_LIMIT) + KANBAN_INITIAL_LIMIT,
+                                }))
+                              }
+                            >
+                              Mostrar mais (+{remainingStageContacts})
+                            </Button>
                           )}
                         </div>
                       </div>

@@ -33,6 +33,7 @@ import {
 
 interface CognitiveEvolutionTabPanelProps {
   agentKey: string;
+  sessionId?: string;
   refreshTrigger?: number;
   onDataChanged?: () => void;
 }
@@ -105,6 +106,7 @@ function formatImpactLabel(proposal: CognitiveProposal): string {
 
 export function CognitiveEvolutionTabPanel({
   agentKey,
+  sessionId,
   refreshTrigger = 0,
   onDataChanged,
 }: CognitiveEvolutionTabPanelProps) {
@@ -127,7 +129,8 @@ export function CognitiveEvolutionTabPanel({
       }
       const res = await apiService.getCognitiveEvolution(
         agentKey && agentKey !== "all" ? agentKey : undefined,
-        60
+        60,
+        sessionId && sessionId !== "all" ? sessionId : undefined
       );
       if (reqId !== requestIdRef.current) return;
       if ((res as any)?.success === false) {
@@ -141,7 +144,7 @@ export function CognitiveEvolutionTabPanel({
     } finally {
       if (reqId === requestIdRef.current) setIsLoading(false);
     }
-  }, [agentKey, refreshTrigger]);
+  }, [agentKey, sessionId, refreshTrigger]);
 
   useEffect(() => {
     void loadPipeline();
@@ -418,7 +421,18 @@ export function CognitiveEvolutionTabPanel({
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="outline" className="text-[10px] border-orange-500/40 bg-orange-500/10 text-orange-300">
-                            {proposal.stage === "testing" ? "Em validação" : "Aguardando aprovação"}
+                            {proposal.rolloutStage === "canary" ? "Canário Ativo" : proposal.stage === "testing" ? "Em validação" : "Aguardando aprovação"}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px]",
+                              proposal.riskLevel === "low_risk"
+                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                            )}
+                          >
+                            {proposal.riskLevel === "low_risk" ? "Baixo Risco (Auto-Canário)" : "Requer Admin"}
                           </Badge>
                           {proposal.patternType && (
                             <Badge variant="outline" className="text-[10px] font-mono border-border/70 text-muted-foreground">
@@ -430,6 +444,14 @@ export function CognitiveEvolutionTabPanel({
                           </Badge>
                         </div>
                         <h4 className="text-sm font-bold text-foreground">{proposal.title}</h4>
+                        {proposal.evaluationReport?.riskReason && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Avaliação: {String(proposal.evaluationReport.riskReason)}
+                            {typeof proposal.evaluationReport.sampleCount === "number"
+                              ? ` • ${proposal.evaluationReport.sampleCount} exemplo(s) anonimizado(s)`
+                              : ""}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -644,10 +666,13 @@ export function CognitiveEvolutionTabPanel({
                               </span>
                             )}
                             <span className="text-[10px] text-muted-foreground">
-                              • Responsável: {item.approvedBy || "—"}
+                              • Responsável: {item.approvedBy || "auto_canary_monitor"}
                             </span>
                           </div>
                           <p className="font-semibold text-foreground">{item.title}</p>
+                          {item.rollbackReason && (
+                            <p className="text-[11px] text-amber-300/90">Motivo: {item.rollbackReason}</p>
+                          )}
                         </div>
                         <span className="text-[11px] font-mono text-muted-foreground shrink-0">
                           {formatDateTime(item.rolledBackAt || item.updatedAt)}

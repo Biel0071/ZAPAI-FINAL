@@ -117,10 +117,11 @@ export interface AgentAvatarConfig {
   catalogSpriteId?: string;
   baseSpriteId?: string;
   rotationY?: number;
-  movement3D?: "idle" | "walk" | "wave" | "pose" | "spin360";
+  movement3D?: "idle" | "walk" | "run" | "wave" | "pose" | "spin360";
   poseId?: string;
   renderStyle?: "3d_enterprise" | "chibi_25d";
   snapshotDataUrl?: string;
+  snapshotVersion?: string;
   compositionVersion?: number;
   slots?: {
     hair?: string;

@@ -47,6 +47,7 @@ import { SafeRender } from "@/components/system/SafeRender";
 import { HistoryBootstrapPanel } from '@/components/evolution/HistoryBootstrapPanel';
 import { WebBridgeCard } from "@/components/connections/WebBridgeCard";
 import { BrandLogo } from "@/components/brand/BrandLogo";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 
 type SessionAutomationItem = {
   id: string;
@@ -92,6 +93,7 @@ interface Session extends SessionInfo {
     status: string;
     active: boolean;
     avatar?: string;
+    avatarConfig?: any;
   } | null;
 }
 
@@ -901,17 +903,15 @@ export default function Connections() {
                           {session.linkedAgent ? (
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2.5 min-w-0">
-                                <img
-                                  src={session.linkedAgent.avatar || "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png"}
-                                  alt={session.linkedAgent.name}
-                                  className="h-8 w-8 rounded-full border border-emerald-500/40 object-contain bg-background shrink-0"
-                                  onError={(e) => {
-                                    (e.target as HTMLImageElement).src = "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png";
-                                  }}
+                                <AgentAvatarPortrait
+                                  avatarConfig={session.linkedAgent.avatarConfig}
+                                  name={session.linkedAgent.name}
+                                  state={session.linkedAgent.active ? "WORKING" : "IDLE"}
+                                  className="h-8 w-8 rounded-full border border-emerald-500/40 bg-background"
                                 />
                                 <div className="min-w-0">
                                   <p className="text-xs font-bold text-foreground truncate">{session.linkedAgent.name}</p>
-                                  <p className="text-[10px] text-emerald-400 truncate font-medium">{session.linkedAgent.role || "Especialista em Vendas"}</p>
+                                  <p className="text-[10px] text-emerald-400 truncate font-medium">{session.linkedAgent.role || "Função não definida"}</p>
                                 </div>
                               </div>
 

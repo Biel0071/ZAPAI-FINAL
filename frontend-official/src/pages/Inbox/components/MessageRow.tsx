@@ -189,8 +189,10 @@ function parseCatalogCard(text: string, message?: ChatMessage, mediaUrl?: string
       image = "/assets/catalog/cimento_liz.png";
     } else if (lowerTitle.includes("cimento") || lowerTitle.includes("argamassa")) {
       image = "/assets/catalog/cimento_cp2.png";
-    } else if (lowerTitle.includes("churrasqueira") && (lowerTitle.includes("75") || lowerTitle.includes("prem"))) {
+    } else if (lowerTitle.includes("churrasqueira") && lowerTitle.includes("75")) {
       image = "/assets/catalog/churras_75.jpg";
+    } else if (lowerTitle.includes("churrasqueira") && (lowerTitle.includes("vermelh") || lowerTitle.includes("tijolinho"))) {
+      image = "/assets/catalog/churrasqueira_vermelha.jpg";
     } else if (lowerTitle.includes("churrasqueira")) {
       image = "/assets/catalog/churrasqueira_premoldada.png";
     } else if (lowerTitle.includes("telha") && (lowerTitle.includes("ceram") || lowerTitle.includes("cerâm"))) {
@@ -239,9 +241,8 @@ function parseCatalogCard(text: string, message?: ChatMessage, mediaUrl?: string
   if (galleryImages.length === 0) {
     if (lowerTitle.includes("bloco")) {
       galleryImages = [
-        "/assets/catalog/real/bloco_10_100un.png",
-        "/assets/catalog/real/bloco_10_100un_2.png",
-        "/assets/catalog/real/bloco_10_100un_3.png"
+        "/assets/catalog/bloco_10_100un.png",
+        "/assets/catalog/blocos.png",
       ];
     } else if (image) {
       galleryImages = [image];
@@ -973,9 +974,8 @@ export const MessageRow = memo(function MessageRow({
                   price: parsedCatalog.price,
                   description: parsedCatalog.description || "Bloco de concreto estrutural 10x19x39 cm - lote com 100 unidades.",
                   images: parsedCatalog.images && parsedCatalog.images.length > 0 ? parsedCatalog.images : [
-                    "/assets/catalog/real/bloco_10_100un.png",
-                    "/assets/catalog/real/bloco_10_100un_2.png",
-                    "/assets/catalog/real/bloco_10_100un_3.png"
+                    "/assets/catalog/bloco_10_100un.png",
+                    "/assets/catalog/blocos.png",
                   ],
                   shipping: parsedCatalog.shipping || "Pronta entrega",
                   code: parsedCatalog.code || "BLOC-10-100",
@@ -1027,9 +1027,8 @@ export const MessageRow = memo(function MessageRow({
                           price: parsedCatalog.price,
                           description: parsedCatalog.description || "Bloco de concreto estrutural 10x19x39 cm - lote com 100 unidades.",
                           images: parsedCatalog.images && parsedCatalog.images.length > 0 ? parsedCatalog.images : [
-                            "/assets/catalog/real/bloco_10_100un.png",
-                            "/assets/catalog/real/bloco_10_100un_2.png",
-                            "/assets/catalog/real/bloco_10_100un_3.png"
+                            "/assets/catalog/bloco_10_100un.png",
+                            "/assets/catalog/blocos.png",
                           ],
                           shipping: parsedCatalog.shipping || "Pronta entrega",
                           code: parsedCatalog.code || "BLOC-10-100",
