@@ -212,10 +212,7 @@ export function WebhooksSettingsPanel() {
   const loadWebhooks = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await requestApiEndpoint<{ webhooks?: WebhookItem[] }>({
-        endpoint: "/api/integrations/webhooks",
-        method: "GET",
-      });
+      const res = await requestApiEndpoint<{ webhooks?: WebhookItem[] }>("/api/integrations/webhooks", "GET");
       setWebhooks(Array.isArray(res?.webhooks) ? res.webhooks : []);
     } catch (error) {
       notify.error(error instanceof Error ? error.message : "Erro ao carregar webhooks.");
@@ -235,10 +232,10 @@ export function WebhooksSettingsPanel() {
     }
     setSaving(true);
     try {
-      await requestApiEndpoint({
-        endpoint: "/api/integrations/webhooks",
-        method: "POST",
-        body: { url: url.trim(), events: selectedEvents, secret: secret.trim() },
+      await requestApiEndpoint("/api/integrations/webhooks", "POST", {
+        url: url.trim(),
+        events: selectedEvents,
+        secret: secret.trim(),
       });
       setUrl("");
       setSecret("");
@@ -253,10 +250,7 @@ export function WebhooksSettingsPanel() {
 
   const handleDelete = async (id: string) => {
     try {
-      await requestApiEndpoint({
-        endpoint: `/api/integrations/webhooks/${encodeURIComponent(id)}`,
-        method: "DELETE",
-      });
+      await requestApiEndpoint(`/api/integrations/webhooks/${encodeURIComponent(id)}`, "DELETE");
       notify.success("Webhook removido.");
       await loadWebhooks();
     } catch (error) {
@@ -353,11 +347,25 @@ export function DataStorageSettingsPanel({ onNavigateTab }: { onNavigateTab: (ta
     setLoading(true);
     try {
       const [resPayload, healthPayload] = await Promise.all([
-        requestApiEndpoint<SystemResourcesPayload>({ endpoint: "/api/system/resources", method: "GET" }).catch(() => null),
-        requestApiEndpoint<HealthPayload>({ endpoint: "/api/health", method: "GET" }).catch(() => null),
+        requestApiEndpoint<SystemResourcesPayload | SystemResourcesPayload["data"]>("/api/system/resources", "GET").catch(() => null),
+        requestApiEndpoint<HealthPayload & { system?: { database?: { status?: string }; sessions?: { connected?: number } } }>("/api/health", "GET").catch(() => null),
       ]);
-      setResources(resPayload?.data || null);
-      setHealth(healthPayload || null);
+      const normalizedResources =
+        resPayload && typeof resPayload === "object" && "data" in resPayload && resPayload.data
+          ? resPayload.data
+          : (resPayload as SystemResourcesPayload["data"] | null);
+      const normalizedHealth: HealthPayload | null =
+        healthPayload && typeof healthPayload === "object"
+          ? {
+              database:
+                healthPayload.database ||
+                healthPayload.system?.database ||
+                (healthPayload.system?.sessions ? { status: "online" } : undefined),
+              system: healthPayload.system,
+            }
+          : null;
+      setResources(normalizedResources || null);
+      setHealth(normalizedHealth);
     } finally {
       setLoading(false);
     }

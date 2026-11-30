@@ -48,17 +48,14 @@ vi.mock("@/core/runtime/diagnostics/Diagnostics", () => ({
 }));
 
 vi.mock("@/core/services/apiService", () => ({
-  requestApiEndpoint: vi.fn().mockImplementation(async ({ endpoint }: { endpoint: string }) => {
+  requestApiEndpoint: vi.fn().mockImplementation(async (endpoint: string) => {
     if (endpoint === "/api/integrations/webhooks") return { webhooks: [] };
     if (endpoint === "/api/system/resources") {
       return {
-        ok: true,
-        data: {
-          cpu: { percent: 12, cores: 4 },
-          memory: { usedPercent: 45, usedMb: 1800, totalMb: 4000 },
-          disk: { usedPercent: 60, free: 20e9, total: 50e9 },
-          process: { heapUsedMb: 85, rssMb: 140 },
-        },
+        cpu: { percent: 12, cores: 4 },
+        memory: { usedPercent: 45, usedMb: 1800, totalMb: 4000 },
+        disk: { usedPercent: 60, free: 20e9, total: 50e9 },
+        process: { heapUsedMb: 85, rssMb: 140 },
       };
     }
     if (endpoint === "/api/health") {
@@ -147,6 +144,12 @@ describe("Settings functional panels & deep-link routing", () => {
         </MemoryRouter>
       );
     });
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(container.querySelector('[data-testid="settings-data-panel"]')).not.toBeNull();
+    expect(container.textContent).toContain("Online");
+    expect(container.textContent).toContain("45% usado");
+    expect(container.textContent).toContain("60% usado");
   });
 });

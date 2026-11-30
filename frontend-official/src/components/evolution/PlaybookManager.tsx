@@ -62,11 +62,12 @@ export function PlaybookManager() {
   const fetchPlaybooks = async () => {
     try {
       setLoading(true);
-      const json = await requestApiEndpoint<{ success?: boolean; data?: Playbook[] }>({
-        endpoint: "/api/ai/evolution/playbooks",
-        method: "GET",
-      });
-      if (json?.success && Array.isArray(json.data)) setPlaybooks(json.data);
+      const json = await requestApiEndpoint<Playbook[] | { success?: boolean; data?: Playbook[] }>(
+        "/api/ai/evolution/playbooks",
+        "GET",
+      );
+      const rows = Array.isArray(json) ? json : (json?.success && Array.isArray(json.data) ? json.data : null);
+      if (rows) setPlaybooks(rows);
     } catch (err: any) {
       console.warn("[PlaybookManager] fetch error:", err?.message || err);
     } finally {
@@ -108,10 +109,10 @@ export function PlaybookManager() {
     try {
       setSaving(true);
       const stepsArray = formSteps.split("\n").map(s => s.trim()).filter(Boolean);
-      const data = await requestApiEndpoint<{ success?: boolean; error?: string }>({
-        endpoint: "/api/ai/evolution/playbooks",
-        method: "POST",
-        body: {
+      const data = await requestApiEndpoint<Playbook | { success?: boolean; error?: string }>(
+        "/api/ai/evolution/playbooks",
+        "POST",
+        {
           id: editingPb?.id,
           name: formName,
           slug: editingPb?.slug || formName.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
@@ -121,15 +122,15 @@ export function PlaybookManager() {
           recommended_cta: formCta,
           confidence: editingPb?.confidence || 0.90,
           status: editingPb?.status || "approved"
-        }
-      });
+        },
+      );
 
-      if (data?.success) {
+      if (data && !("error" in data && data.error)) {
         toast({ title: "Playbook salvo com sucesso!" });
         setModalOpen(false);
         fetchPlaybooks();
       } else {
-        toast({ title: "Erro ao salvar", description: data?.error, variant: "destructive" });
+        toast({ title: "Erro ao salvar", description: (data as any)?.error, variant: "destructive" });
       }
     } catch (err: any) {
       toast({ title: "Erro de conexão", description: err.message, variant: "destructive" });

@@ -72,11 +72,12 @@ export function OfficialKnowledgeManager() {
     try {
       setLoading(true);
       const endpoint = `/api/ai/evolution/official-knowledge${search ? `?q=${encodeURIComponent(search)}` : ""}`;
-      const json = await requestApiEndpoint<{ success?: boolean; data?: OfficialKnowledgeItem[] }>({
+      const json = await requestApiEndpoint<OfficialKnowledgeItem[] | { success?: boolean; data?: OfficialKnowledgeItem[] }>(
         endpoint,
-        method: "GET",
-      });
-      if (json?.success && Array.isArray(json.data)) setItems(json.data);
+        "GET",
+      );
+      const rows = Array.isArray(json) ? json : (json?.success && Array.isArray(json.data) ? json.data : null);
+      if (rows) setItems(rows);
     } catch (err: any) {
       console.warn("[OfficialKnowledgeManager] fetch error:", err?.message || err);
     } finally {
@@ -116,10 +117,10 @@ export function OfficialKnowledgeManager() {
 
     try {
       setSaving(true);
-      const data = await requestApiEndpoint<{ success?: boolean; error?: string }>({
-        endpoint: "/api/ai/evolution/official-knowledge",
-        method: "POST",
-        body: {
+      const data = await requestApiEndpoint<OfficialKnowledgeItem | { success?: boolean; error?: string; id?: number }>(
+        "/api/ai/evolution/official-knowledge",
+        "POST",
+        {
           id: editingItem?.id,
           category: formCategory,
           key: formKey,
@@ -127,15 +128,15 @@ export function OfficialKnowledgeManager() {
           raw_text: formRawText,
           tags: formTags.split(",").map(t => t.trim()).filter(Boolean),
           is_active: true
-        }
-      });
+        },
+      );
 
-      if (data?.success) {
+      if (data && !("error" in data && data.error)) {
         toast({ title: "Conhecimento Oficial Salvo com Sucesso!" });
         setModalOpen(false);
         fetchItems();
       } else {
-        toast({ title: "Erro ao salvar", description: data?.error, variant: "destructive" });
+        toast({ title: "Erro ao salvar", description: (data as any)?.error, variant: "destructive" });
       }
     } catch (err: any) {
       toast({ title: "Erro de conexão", description: err.message, variant: "destructive" });
@@ -147,10 +148,7 @@ export function OfficialKnowledgeManager() {
   const handleDelete = async (id: number) => {
     if (!confirm("Tem certeza que deseja remover este item oficial?")) return;
     try {
-      await requestApiEndpoint({
-        endpoint: `/api/ai/evolution/official-knowledge/${id}`,
-        method: "DELETE",
-      });
+      await requestApiEndpoint(`/api/ai/evolution/official-knowledge/${id}`, "DELETE");
       toast({ title: "Item removido" });
       fetchItems();
     } catch (err: any) {
