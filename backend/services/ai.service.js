@@ -1937,13 +1937,15 @@ async function transcribeAudio({ mediaUrl, companyId }) {
       language: 'pt'
     };
 
-    const sttRes = await axios.post(`${apiPlatformUrl}/v1/audio`, payload, {
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiPlatformKey
-      },
-      timeout: 45000
-    });
+    const sttRes = await enqueueApiPlatformStt(() =>
+      axios.post(`${apiPlatformUrl}/v1/audio`, payload, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiPlatformKey
+        },
+        timeout: 120000
+      })
+    );
 
     const transcribed = sttRes.data?.result?.text ?? sttRes.data?.text;
     if (typeof transcribed === 'string') {
@@ -2007,6 +2009,14 @@ async function transcribeAudio({ mediaUrl, companyId }) {
   }
 
   throw new Error('Nenhum serviço de transcrição (API Platform, Groq ou OpenAI) conseguiu processar o áudio.');
+}
+
+let apiPlatformSttQueue = Promise.resolve();
+
+function enqueueApiPlatformStt(task) {
+  const next = apiPlatformSttQueue.then(task, task);
+  apiPlatformSttQueue = next.catch(() => {});
+  return next;
 }
 
 async function describeImage({ mediaUrl, companyId }) {

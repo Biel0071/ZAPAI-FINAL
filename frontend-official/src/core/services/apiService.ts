@@ -2294,7 +2294,7 @@ export const apiService = {
       endpoint: "/ai/transcribe",
       method: "POST",
       body: { mediaUrl, companyId: opts.companyId, messageId: opts.messageId },
-      timeoutMs: 90_000,
+      timeoutMs: 120_000,
     });
   },
 

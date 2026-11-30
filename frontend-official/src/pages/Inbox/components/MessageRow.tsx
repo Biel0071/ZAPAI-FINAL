@@ -422,24 +422,32 @@ function parseOrderCard(text: string, message: ChatMessage): ParsedOrderItem | n
 }
 
 const AUTO_STT_ATTEMPTED_IDS = new Set<string>();
-const MAX_AUTO_STT_CONCURRENT = 2;
+const MAX_AUTO_STT_CONCURRENT = 1;
 let activeAutoSttCount = 0;
-const autoSttPendingQueue: Array<() => void> = [];
+const autoSttPendingQueue: Array<{ task: () => Promise<void>; isCancelled: () => boolean; onSkipped?: () => void }> = [];
 
-function scheduleAutoTranscriptionTask(task: () => Promise<void>) {
-  const run = () => {
+function drainAutoSttQueue() {
+  while (activeAutoSttCount < MAX_AUTO_STT_CONCURRENT && autoSttPendingQueue.length > 0) {
+    const entry = autoSttPendingQueue.shift()!;
+    if (entry.isCancelled()) {
+      entry.onSkipped?.();
+      continue;
+    }
     activeAutoSttCount += 1;
-    void task().finally(() => {
+    void entry.task().finally(() => {
       activeAutoSttCount = Math.max(0, activeAutoSttCount - 1);
-      const next = autoSttPendingQueue.shift();
-      if (next) next();
+      drainAutoSttQueue();
     });
-  };
-  if (activeAutoSttCount < MAX_AUTO_STT_CONCURRENT) {
-    run();
-  } else {
-    autoSttPendingQueue.push(run);
   }
+}
+
+function scheduleAutoTranscriptionTask(
+  task: () => Promise<void>,
+  isCancelled: () => boolean = () => false,
+  onSkipped?: () => void
+) {
+  autoSttPendingQueue.push({ task, isCancelled, onSkipped });
+  drainAutoSttQueue();
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -581,24 +589,31 @@ export const MessageRow = memo(function MessageRow({
 
     let cancelled = false;
     setIsTranscribing(true);
-    scheduleAutoTranscriptionTask(async () => {
-      try {
-        const res = await apiService.transcribeAudio(mediaUrl, { messageId: msgKey });
-        const text = typeof res?.text === "string" ? res.text.trim() : "";
-        if (!cancelled && text) {
-          setTranscription(text);
-          try {
-            localStorage.setItem(cacheKey, text);
-          } catch {}
+    scheduleAutoTranscriptionTask(
+      async () => {
+        try {
+          const res = await apiService.transcribeAudio(mediaUrl, { messageId: msgKey });
+          const text = typeof res?.text === "string" ? res.text.trim() : "";
+          if (!cancelled && text) {
+            setTranscription(text);
+            try {
+              localStorage.setItem(cacheKey, text);
+            } catch {}
+          }
+        } catch {
+          // Allow retry on transient network/timeout failure if user revisits
+          AUTO_STT_ATTEMPTED_IDS.delete(msgKey);
+        } finally {
+          if (!cancelled) {
+            setIsTranscribing(false);
+          }
         }
-      } catch {
-        // Keep silent on automatic background attempt; user can retry manually if needed
-      } finally {
-        if (!cancelled) {
-          setIsTranscribing(false);
-        }
+      },
+      () => cancelled,
+      () => {
+        AUTO_STT_ATTEMPTED_IDS.delete(msgKey);
       }
-    });
+    );
 
     return () => {
       cancelled = true;
