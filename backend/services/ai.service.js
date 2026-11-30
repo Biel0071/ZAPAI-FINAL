@@ -1926,7 +1926,8 @@ async function transcribeAudio({ mediaUrl, companyId }) {
   }
 
   // 2. PRIMARY: Transcribe using API Platform audio engine when configured in env
-  const apiPlatformUrl = (process.env.API_PLATFORM_AUDIO_URL || process.env.API_PLATFORM_URL || '').replace(/\/+$/, '');
+  const rawApiPlatformUrl = (process.env.API_PLATFORM_AUDIO_URL || process.env.API_PLATFORM_URL || '').replace(/\/+$/, '');
+  const apiPlatformUrl = rawApiPlatformUrl.replace(/\/v1\/audio$/i, '');
   const apiPlatformKey = process.env.API_PLATFORM_KEY || process.env.GRG_AIPLATFORM_KEY || process.env.VPS_AI_API_KEY || '';
 
   if (apiPlatformUrl) try {

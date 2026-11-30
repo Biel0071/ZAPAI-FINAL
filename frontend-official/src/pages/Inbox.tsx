@@ -234,9 +234,16 @@ export default function Inbox() {
         window.requestAnimationFrame(() => {
           if (state.messageInputRef.current) {
             state.messageInputRef.current.style.height = "auto";
-            state.messageInputRef.current.focus();
+            if (!state.messageInputRef.current.disabled) {
+              state.messageInputRef.current.focus({ preventScroll: true });
+            }
           }
         });
+        window.setTimeout(() => {
+          if (state.messageInputRef.current && !state.messageInputRef.current.disabled) {
+            state.messageInputRef.current.focus({ preventScroll: true });
+          }
+        }, 60);
         state.setConversations((prev) =>
           prev.map((conversation) =>
             String(conversation.id) === normalizedId

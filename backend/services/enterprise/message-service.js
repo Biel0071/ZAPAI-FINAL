@@ -86,11 +86,13 @@ async function persistInboundMessage(payload = {}) {
     origin: payload.origin || (payload.fromMe ? 'human' : 'client'),
   });
 
+  const isGroupChat = String(conversation.remote_jid || conversation.remoteJid || phone || '').endsWith('@g.us');
   const updatedConversation = await conversationRepository.updateConversationState(conversation.id, {
     lastMessage: messagePreview,
     lastMessageType: messageType,
     session_id: sessionId,
     status: 'open',
+    ...(!isGroupChat ? { archived: false, archived_at: null } : {}),
     unreadCount: payload.fromMe ? 0 : (Number(conversation.unreadCount) || 0) + 1,
     last_message_at: payload.timestamp || payload.receivedAt || new Date().toISOString(),
   });

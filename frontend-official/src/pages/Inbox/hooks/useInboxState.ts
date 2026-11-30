@@ -1044,14 +1044,6 @@ export function useInboxState() {
 
   useEffect(() => {
     if (!selectedConversationId) return;
-    const frame = window.requestAnimationFrame(() => {
-      messageInputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [selectedConversationId, mobileScreen]);
-
-  useEffect(() => {
-    if (!selectedConversationId) return;
     const snapshot = saveDraftToStorage(selectedConversationId, messageInput);
     setDraftsByConversationId((prev) => {
       if (!snapshot) {
@@ -1264,8 +1256,11 @@ export function useInboxState() {
             limit: CONVERSATIONS_PAGE_SIZE,
             sessionId: conversationSessionId ?? undefined,
           });
-        const persistedConversations = filterConversationsForSession(loadPersistedConversations(), conversationSessionId);
-        const combinedConversations = [...persistedConversations, ...conversationsData]
+        const serverConversations = Array.isArray(conversationsData) ? conversationsData : [];
+        const persistedConversations = serverConversations.length > 0
+          ? []
+          : filterConversationsForSession(loadPersistedConversations(), conversationSessionId);
+        const combinedConversations = [...serverConversations, ...persistedConversations]
           .filter((conversation) => !isOwnSessionConversation(conversation));
         const mergedDirectory = mergeContactDirectory(contactDirectoryRef.current, combinedConversations);
         contactDirectoryRef.current = mergedDirectory;
@@ -1277,14 +1272,18 @@ export function useInboxState() {
         const dbPinnedIds = normalizedConversations
           .filter((c: any) => Boolean(c.is_pinned || c.pinned))
           .map((c) => String(c.id));
-        if (dbPinnedIds.length > 0) {
+        if (serverConversations.length > 0) {
+          setPinnedChatIds(dbPinnedIds);
+        } else if (dbPinnedIds.length > 0) {
           setPinnedChatIds((prev) => Array.from(new Set([...prev, ...dbPinnedIds])));
         }
 
         const dbArchivedIds = normalizedConversations
           .filter((c: any) => Boolean(c.archived || c.status === "archived"))
           .map((c) => String(c.id));
-        if (dbArchivedIds.length > 0) {
+        if (serverConversations.length > 0) {
+          setArchivedChatIds(dbArchivedIds);
+        } else if (dbArchivedIds.length > 0) {
           setArchivedChatIds((prev) => Array.from(new Set([...prev, ...dbArchivedIds])));
         }
 
@@ -1295,17 +1294,19 @@ export function useInboxState() {
           localStorage.setItem("zapai_inbox_active_session", conversationSessionId);
         }
         setSelectedConversationId((currentId) => {
-          if (currentId && normalizedConversations.some((conversation) => normalizeId(conversation.id) === normalizeId(currentId))) {
+          const activeList = normalizedConversations.filter((c: any) => !c.archived && c.status !== "archived");
+          const fallbackTop = activeList[0] ?? normalizedConversations[0];
+          if (currentId && activeList.some((conversation) => normalizeId(conversation.id) === normalizeId(currentId))) {
             return normalizeId(currentId);
           }
           const lastScope = localStorage.getItem("zapai_inbox_last_chat_scope");
           if (lastScope) {
-            const match = normalizedConversations.find(
+            const match = activeList.find(
               (conversation) => getConversationScope({ phone: conversation.phone, sessionId: conversation.sessionId }) === lastScope,
             );
             if (match) return normalizeId(match.id);
           }
-          return normalizeId(normalizedConversations[0]?.id) || null;
+          return normalizeId(fallbackTop?.id) || null;
         });
         void loadConversationControls(normalizedConversations);
         void refreshConversationCounts(conversationSessionId || undefined);
@@ -1581,9 +1582,18 @@ export function useInboxState() {
           updateConversationMessageStore(normalizedConversationId, mergedWithCache, hasMore);
 
           if (isSelectedConversation) {
-            const incomingCount = countNewMessageEntries(messagesRef.current, mergedWithCache);
-            if (incomingCount > 0) {
-              setPendingBackgroundUpdates((prev) => Math.max(prev, incomingCount));
+            if (autoScrollRef.current) {
+              // Keep opened chat synchronized with server messages (e.g. today's messages replacing stale cache)
+              setMessagesForConversation(normalizedConversationId, mergedWithCache);
+              setHasMoreMessages(hasMore);
+              setPendingBackgroundUpdates(0);
+              setMessagesLoadFailed(false);
+              scheduleScrollToBottom("auto");
+            } else {
+              const incomingCount = countNewMessageEntries(messagesRef.current, mergedWithCache);
+              if (incomingCount > 0) {
+                setPendingBackgroundUpdates((prev) => Math.max(prev, incomingCount));
+              }
             }
           }
 
@@ -1753,10 +1763,10 @@ export function useInboxState() {
       }
     }
 
-    // Paint cached data first, then reconcile the selected conversation with
-    // the API in the background. If messages already exist, revalidate silently without skeletons.
+    // Paint cached data first, then always fetch fresh messages from the server
+    // for the newly selected conversation so today's messages never wait behind cache TTL.
     const hasExisting = storeMessages.length > 0 || (cached && cached.messages && cached.messages.length > 0);
-    void loadConversationMessagesRef.current(normalizedId, { background: hasExisting });
+    void loadConversationMessagesRef.current(normalizedId, { force: true, background: hasExisting });
 
     autoScrollRef.current = true;
     setPendingBackgroundUpdates(0);
@@ -2201,6 +2211,28 @@ export function useInboxState() {
 
   const canUseBackend = inboxRuntimeState === "ONLINE" || inboxRuntimeState === "DEGRADED";
   const canSendMessages = canUseBackend && isWhatsappConnected && !selectedConversation?.isBlocked;
+
+  const focusComposerInput = useCallback(() => {
+    const textarea = messageInputRef.current;
+    if (!textarea || textarea.disabled) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active !== textarea) {
+      if (active.closest("[role='dialog'], [data-radix-popper-content-wrapper], [data-chat-search]")) return;
+      if (active.tagName === "INPUT" || (active.tagName === "TEXTAREA" && active !== textarea)) return;
+    }
+    textarea.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedConversation?.id || !canSendMessages || isRecording) return;
+    if (isMobile && mobileScreen !== "chat") return;
+    const frame = window.requestAnimationFrame(() => focusComposerInput());
+    const timer = window.setTimeout(focusComposerInput, 60);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [selectedConversation?.id, canSendMessages, isRecording, isMobile, mobileScreen, focusComposerInput]);
 
   // Poll in degraded fallback only if WS is offline
   useEffect(() => {

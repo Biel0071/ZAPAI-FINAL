@@ -489,6 +489,18 @@ class WebBridgeSessionManager {
       console.warn('[WEB-BRIDGE-AUTO-SYNC] Falha ao disparar auto-sync de catálogo:', catErr.message);
     }
 
+    // Auto-detecção de respostas rápidas do WhatsApp Web em background ao autenticar o WebBridge
+    try {
+      const webQuickReplyExtractor = require('./WebQuickReplyExtractor');
+      setTimeout(() => {
+        webQuickReplyExtractor.extractQuickReplies(sessionId, session.companyId || 'default')
+          .then(res => console.log(`[WEB-BRIDGE-AUTO-SYNC] Respostas rápidas detectadas (${sessionId}): extracted=${res.extracted}, created=${res.created}`))
+          .catch(err => console.warn(`[WEB-BRIDGE-AUTO-SYNC] Aviso ao detectar respostas rápidas:`, err.message));
+      }, 2500);
+    } catch (qrErr) {
+      console.warn('[WEB-BRIDGE-AUTO-SYNC] Falha ao iniciar extrator de respostas rápidas:', qrErr.message);
+    }
+
     // Auto-sync contínuo e escuta em tempo real diretamente do Store do WhatsApp Web
     try {
       const webBridgeStoreSync = require('./WebBridgeStoreSync');

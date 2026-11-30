@@ -219,6 +219,8 @@ export interface ChatMessage {
   mimetype?: string | null;
   emoji?: string;
   whatsappMessageId?: string | null;
+  transcription?: string | null;
+  analysis_json?: Record<string, any> | null;
 }
 
 export interface Contact {
@@ -2286,13 +2288,15 @@ export const apiService = {
       method: "POST",
     }),
 
-  transcribeAudio: (mediaUrl: string, companyId?: string) =>
-    request<{ text: string }>({
+  transcribeAudio: (mediaUrl: string, companyIdOrOpts?: string | { companyId?: string; messageId?: string | number }) => {
+    const opts = typeof companyIdOrOpts === "string" ? { companyId: companyIdOrOpts } : (companyIdOrOpts || {});
+    return request<{ text: string; messageId?: string | number; saved?: boolean }>({
       endpoint: "/ai/transcribe",
       method: "POST",
-      body: { mediaUrl, companyId },
+      body: { mediaUrl, companyId: opts.companyId, messageId: opts.messageId },
       timeoutMs: 90_000,
-    }),
+    });
+  },
 
   testAIProviders: () =>
     request<{ success?: boolean; results?: AIConnectionTestResult[]; error?: string }>({
@@ -3033,6 +3037,14 @@ export const apiService = {
   },
   async importWhatsappQuickReplies(entries: Array<{ shortcut: string; message: string }>) {
     return request<{ success: boolean; created: number; updated: number; skipped: number }>({ endpoint: "/api/quick-replies/import-whatsapp", method: "POST", body: { entries } });
+  },
+  async syncWhatsappQuickReplies(sessionId?: string, launchIfDisconnected = false) {
+    return request<{ success: boolean; connected?: boolean; reason?: string; extracted: number; created: number; updated: number; skipped: number }>({
+      endpoint: "/api/webbridge/sync-quick-replies",
+      method: "POST",
+      body: { sessionId: sessionId || "main", launchIfDisconnected },
+      timeoutMs: 45_000,
+    });
   },
   async updateQuickReply(id: string, payload: any) {
     return request<any>({ endpoint: `/api/quick-replies/${encodeURIComponent(id)}`, method: "PUT", body: payload });

@@ -1,9 +1,12 @@
 import type { QuickReplyItem } from "./types";
 
+export type QuickReplySourceFilter = "all" | "whatsapp" | "system";
+
 export interface SlashOption {
   cmd: string;
   desc: string;
   text: string;
+  source: "whatsapp" | "system";
   reply: QuickReplyItem;
 }
 
@@ -15,17 +18,25 @@ export function needsFlowPreview(item: Pick<QuickReplyItem, "isFlow" | "steps" |
 }
 
 /** Options for the "/" menu. Only real quick replies are listed (no hardcoded commands). */
-export function buildSlashOptions(quickReplies: QuickReplyItem[], messageInput: string): SlashOption[] {
+export function buildSlashOptions(
+  quickReplies: QuickReplyItem[],
+  messageInput: string,
+  sourceFilter: QuickReplySourceFilter = "all",
+): SlashOption[] {
   if (!messageInput.startsWith("/")) return [];
   const needle = messageInput.slice(1).trim().toLowerCase();
   const commandWord = needle.split(/\s+/)[0] || "";
-  const options = quickReplies.map((qr) => {
+  const scopedReplies = sourceFilter === "all"
+    ? quickReplies
+    : quickReplies.filter((qr) => (qr.source === "whatsapp" ? "whatsapp" : "system") === sourceFilter);
+  const options = scopedReplies.map((qr) => {
     const shortcut = (qr as { shortcut?: string }).shortcut;
     const cmd = `/${(shortcut || qr.text.split(" ").slice(0, 2).join("_"))
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, "")}`;
     const fromWhatsapp = (qr as { source?: string }).source === "whatsapp";
-    return { cmd, desc: `${fromWhatsapp ? "WhatsApp" : "Resposta Rápida"}: ${qr.category}`, text: qr.text, reply: qr };
+    const source: "whatsapp" | "system" = fromWhatsapp ? "whatsapp" : "system";
+    return { cmd, desc: `${fromWhatsapp ? "WhatsApp Web" : "Sistema"}: ${qr.category}`, text: qr.text, source, reply: qr };
   });
   if (!needle) return options;
   return options.filter(

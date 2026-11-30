@@ -2,6 +2,7 @@
 
 const webBridgeSessionManager = require('../../../services/webbridge/WebBridgeSessionManager');
 const webCatalogExtractor = require('../../../services/webbridge/WebCatalogExtractor');
+const webQuickReplyExtractor = require('../../../services/webbridge/WebQuickReplyExtractor');
 const productRepository = require('../../../src/data/repositories/productRepository');
 
 class WebBridgeController {
@@ -65,6 +66,19 @@ class WebBridgeController {
       return res.status(200).json(result);
     } catch (err) {
       console.error('[WEB-BRIDGE-CONTROLLER] Erro ao sincronizar catálogo:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  async syncQuickReplies(req, res) {
+    try {
+      const companyId = req.authTenantId || req.auth?.tenantId || req.user?.companyId || req.body?.companyId || 'default';
+      const sessionId = req.body?.sessionId || 'main';
+      const launchIfDisconnected = Boolean(req.body?.launchIfDisconnected);
+      const result = await webQuickReplyExtractor.extractQuickReplies(sessionId, companyId, { launchIfDisconnected });
+      return res.status(200).json(result);
+    } catch (err) {
+      console.error('[WEB-BRIDGE-CONTROLLER] Erro ao sincronizar respostas rápidas:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
   }

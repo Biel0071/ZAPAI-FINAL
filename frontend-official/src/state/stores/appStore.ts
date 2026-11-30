@@ -556,6 +556,7 @@ type AppState = {
   setMessages: (conversationId: string, messages: ChatMessage[]) => void;
   addMessage: (conversationId: string, message: ChatMessage) => void;
   updateMessageStatus: (conversationId: string, messageId: string, status: ChatMessage["status"]) => void;
+  updateMessageMetadata: (conversationId: string | undefined, messageId: string, patch: Partial<ChatMessage>) => void;
   deleteMessage: (conversationId: string, messageId: string) => void;
   updateConversationRealtime: (conv: Partial<Conversation> & { id: string }) => void;
   updateReconnectState: (updater: (prev: AppState["reconnectState"]) => AppState["reconnectState"]) => void;
@@ -1052,6 +1053,40 @@ export const useAppStore = create<AppState>((set) => ({
         messagesByConversationId: {
           ...state.messagesByConversationId,
           [resolvedId]: filtered,
+        },
+      };
+    }),
+
+  updateMessageMetadata: (conversationId, messageId, patch) =>
+    set((state) => {
+      const targetKey = conversationId ? resolveStoreConversationId(state.conversations, conversationId) : "";
+      let resolvedKey = targetKey;
+      let current = resolvedKey ? (state.messagesByConversationId[resolvedKey] ?? []) : [];
+      if (!current.some((m) => String(m.id) === String(messageId))) {
+        for (const [convId, msgs] of Object.entries(state.messagesByConversationId)) {
+          if (msgs.some((m) => String(m.id) === String(messageId))) {
+            resolvedKey = convId;
+            current = msgs;
+            break;
+          }
+        }
+      }
+      if (!resolvedKey || current.length === 0) return {};
+      const updated = current.map((m) =>
+        String(m.id) === String(messageId)
+          ? {
+              ...m,
+              ...patch,
+              analysis_json: patch.analysis_json
+                ? { ...(m.analysis_json || {}), ...patch.analysis_json }
+                : m.analysis_json,
+            }
+          : m
+      );
+      return {
+        messagesByConversationId: {
+          ...state.messagesByConversationId,
+          [resolvedKey]: updated,
         },
       };
     }),

@@ -593,8 +593,9 @@ async function saveQuickReply(payload = {}) {
  * NOTE: Baileys 6.7.x does not emit the app-state `quick_reply` action, so the
  * list must be provided by the user until the library exposes it.
  */
-async function importWhatsappQuickReplies(companyId, entries = []) {
+async function importWhatsappQuickReplies(companyId, entries = [], options = {}) {
   companyId = requireCompanyId(companyId);
+  const sessionId = options?.sessionId ? String(options.sessionId).trim() : null;
   const list = (Array.isArray(entries) ? entries : []).slice(0, 500);
   return serializeWrite(async () => {
     const all = await readQuickReplies(companyId);
@@ -605,7 +606,7 @@ async function importWhatsappQuickReplies(companyId, entries = []) {
       const shortcut = String(entry?.shortcut || '').replace(/^\/+/, '').trim().slice(0, 60);
       const message = String(entry?.message ?? entry?.text ?? '').trim();
       if (!shortcut || !message) { skipped += 1; continue; }
-      const id = `wa-qr-${crypto.createHash('sha1').update(shortcut.toLowerCase()).digest('hex').slice(0, 12)}`;
+      const id = `wa-qr-${crypto.createHash('sha1').update(`${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
       const index = all.findIndex((item) => item.id === id);
       const next = normalizeQuickReply({
         ...(index >= 0 ? all[index] : {}),
@@ -618,6 +619,7 @@ async function importWhatsappQuickReplies(companyId, entries = []) {
         items: [{ type: 'text', value: message }],
         steps: [],
         category: 'whatsapp',
+        ...(sessionId ? { sessionId, scopeLevel: 'session' } : {}),
       });
       if (index >= 0) { all[index] = next; updated += 1; } else { all.unshift(next); created += 1; }
     }

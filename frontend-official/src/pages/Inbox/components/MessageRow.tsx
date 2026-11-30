@@ -421,6 +421,27 @@ function parseOrderCard(text: string, message: ChatMessage): ParsedOrderItem | n
   };
 }
 
+const AUTO_STT_ATTEMPTED_IDS = new Set<string>();
+const MAX_AUTO_STT_CONCURRENT = 2;
+let activeAutoSttCount = 0;
+const autoSttPendingQueue: Array<() => void> = [];
+
+function scheduleAutoTranscriptionTask(task: () => Promise<void>) {
+  const run = () => {
+    activeAutoSttCount += 1;
+    void task().finally(() => {
+      activeAutoSttCount = Math.max(0, activeAutoSttCount - 1);
+      const next = autoSttPendingQueue.shift();
+      if (next) next();
+    });
+  };
+  if (activeAutoSttCount < MAX_AUTO_STT_CONCURRENT) {
+    run();
+  } else {
+    autoSttPendingQueue.push(run);
+  }
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
   reaction,
@@ -525,19 +546,75 @@ export const MessageRow = memo(function MessageRow({
 
   const { toast } = useToast();
   const cacheKey = `transcription_${message.id}`;
+  const persistedTranscription = useMemo(() => {
+    const raw =
+      (typeof message.transcription === "string" && message.transcription.trim()) ||
+      (typeof (message as any).analysis_json?.transcription === "string" && (message as any).analysis_json.transcription.trim()) ||
+      "";
+    return raw || null;
+  }, [message.transcription, (message as any).analysis_json?.transcription]);
+
   const [transcription, setTranscription] = useState<string | null>(() => {
-    return localStorage.getItem(cacheKey) || null;
+    if (persistedTranscription) return persistedTranscription;
+    try {
+      return localStorage.getItem(cacheKey) || null;
+    } catch {
+      return null;
+    }
   });
   const [isTranscribing, setIsTranscribing] = useState(false);
+
+  useEffect(() => {
+    if (persistedTranscription && persistedTranscription !== transcription) {
+      setTranscription(persistedTranscription);
+      try {
+        localStorage.setItem(cacheKey, persistedTranscription);
+      } catch {}
+    }
+  }, [persistedTranscription, transcription, cacheKey]);
+
+  useEffect(() => {
+    if (resolvedMediaType !== "audio" || message.fromMe || !mediaUrl || transcription) return;
+    const msgKey = String(message.id || "");
+    if (!msgKey || AUTO_STT_ATTEMPTED_IDS.has(msgKey)) return;
+    AUTO_STT_ATTEMPTED_IDS.add(msgKey);
+
+    let cancelled = false;
+    setIsTranscribing(true);
+    scheduleAutoTranscriptionTask(async () => {
+      try {
+        const res = await apiService.transcribeAudio(mediaUrl, { messageId: msgKey });
+        const text = typeof res?.text === "string" ? res.text.trim() : "";
+        if (!cancelled && text) {
+          setTranscription(text);
+          try {
+            localStorage.setItem(cacheKey, text);
+          } catch {}
+        }
+      } catch {
+        // Keep silent on automatic background attempt; user can retry manually if needed
+      } finally {
+        if (!cancelled) {
+          setIsTranscribing(false);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedMediaType, message.fromMe, message.id, mediaUrl, transcription, cacheKey]);
 
   const handleTranscribe = async () => {
     if (!mediaUrl || isTranscribing) return;
     setIsTranscribing(true);
     try {
-      const res = await apiService.transcribeAudio(mediaUrl);
+      const res = await apiService.transcribeAudio(mediaUrl, { messageId: message.id });
       if (res && res.text) {
         setTranscription(res.text);
-        localStorage.setItem(cacheKey, res.text);
+        try {
+          localStorage.setItem(cacheKey, res.text);
+        } catch {}
         toast({ title: "Áudio transcrito com sucesso!" });
       } else {
         toast({ title: "Falha na transcrição.", description: "Nenhum texto retornado.", variant: "destructive" });
@@ -834,24 +911,32 @@ export const MessageRow = memo(function MessageRow({
                     </div>
                   )}
 
-                  {/* Transcribe trigger button */}
-                  {!transcription && (
+                  {/* Automatic / Manual Transcribe status & trigger */}
+                  {!transcription && isTranscribing && (
+                    <div className="mt-1 border-t border-border/60 dark:border-white/10 pt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>Transcrevendo áudio automaticamente...</span>
+                    </div>
+                  )}
+                  {!transcription && !isTranscribing && (
                     <div className="flex justify-center mt-1">
                       <button
                         type="button"
-                        disabled={isTranscribing}
                         onClick={handleTranscribe}
-                        className="flex items-center justify-center gap-1.5 rounded-full border border-blue-500/50 bg-blue-500/10 px-4 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 transition-all hover:bg-blue-500/20 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-50"
+                        className="flex items-center justify-center gap-1.5 rounded-full border border-blue-500/50 bg-blue-500/10 px-4 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 transition-all hover:bg-blue-500/20 hover:text-blue-700 dark:hover:text-blue-300"
                       >
                         <span className="text-xs">Mic</span>
-                        {isTranscribing ? "Transcrevendo..." : "Transcrever"}
+                        Transcrever
                       </button>
                     </div>
                   )}
 
                   {/* Transcription text display */}
                   {transcription && (
-                    <div className="mt-1 border-t border-border/60 dark:border-white/10 pt-2 flex items-start justify-between gap-2">
+                    <div
+                      data-testid="audio-transcription-text"
+                      className="mt-1 border-t border-border/60 dark:border-white/10 pt-2 flex items-start justify-between gap-2"
+                    >
                       <p className="text-xs text-foreground/90 whitespace-pre-wrap leading-normal font-sans text-left break-words flex-1">
                         {transcription}
                       </p>

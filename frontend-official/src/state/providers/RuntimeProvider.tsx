@@ -867,6 +867,14 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         useAppStore.getState().deleteMessage(conversationId, messageId);
       },
 
+      onMessageUpdated: (payload) => {
+        if (!payload?.messageId) return;
+        useAppStore.getState().updateMessageMetadata(payload.conversationId, payload.messageId, {
+          ...(payload.transcription !== undefined ? { transcription: payload.transcription } : {}),
+          ...(payload.analysis_json ? { analysis_json: payload.analysis_json } : {}),
+        });
+      },
+
       onTypingStatus: (payload) => {
         const { conversationId, phone, isTyping } = payload;
         if (!conversationId) return;

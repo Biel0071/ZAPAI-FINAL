@@ -36,6 +36,14 @@ function mapMessage(row) {
   const resolvedMessageTime = row.timestamp || row.created_at || new Date().toISOString();
   const isoMessageTime = resolvedMessageTime instanceof Date ? resolvedMessageTime.toISOString() : String(resolvedMessageTime);
 
+  const analysisJson = row.analysis_json && typeof row.analysis_json === 'object' ? row.analysis_json : (parsedMetadata || null);
+  const transcription =
+    typeof analysisJson?.transcription === 'string' && analysisJson.transcription.trim()
+      ? analysisJson.transcription.trim()
+      : typeof row.transcription === 'string' && row.transcription.trim()
+        ? row.transcription.trim()
+        : null;
+
   return {
     content: cleanContent,
     conversationId: row.conversation_id,
@@ -77,8 +85,9 @@ function mapMessage(row) {
     sender: row.sender || ((typeof row.from_me === 'boolean' ? row.from_me : row.fromMe) ? 'agent' : 'client'),
     origin: row.message_origin || row.origin || null,
     message_origin: row.message_origin || row.origin || null,
-    analysis_json: row.analysis_json || parsedMetadata || null,
-    metadata: parsedMetadata || row.analysis_json || null,
+    analysis_json: analysisJson,
+    transcription,
+    metadata: parsedMetadata || analysisJson || null,
     isAI,
   };
 }
@@ -326,7 +335,8 @@ async function getMessagesByConversation(conversationId, options = {}) {
                m.whatsapp_message_id,
                m.remote_jid,
                m.participant_jid,
-               m.message_origin
+               m.message_origin,
+               m.analysis_json
         FROM messages m
         WHERE m.company_id = $1
           AND m.conversation_id = $2
@@ -380,7 +390,8 @@ async function getMessagesByConversation(conversationId, options = {}) {
                 m.whatsapp_message_id,
                 m.remote_jid,
                 m.participant_jid,
-                m.message_origin
+                m.message_origin,
+                m.analysis_json
          FROM messages m
          WHERE m.company_id = $1
            AND m.conversation_id IS NULL
@@ -408,7 +419,8 @@ async function getMessagesByConversation(conversationId, options = {}) {
                m.whatsapp_message_id,
                m.remote_jid,
                m.participant_jid,
-               m.message_origin
+               m.message_origin,
+               m.analysis_json
         FROM messages m
         WHERE m.company_id = $1
           AND m.conversation_id = $${convIdIdx}
@@ -451,7 +463,8 @@ async function getMessagesByConversation(conversationId, options = {}) {
                m.whatsapp_message_id,
                m.remote_jid,
                m.participant_jid,
-               m.message_origin
+               m.message_origin,
+               m.analysis_json
         FROM messages m
         WHERE m.company_id = $1
           AND (${whereCond})
@@ -666,6 +679,26 @@ async function markOrigin(messageId, origin) {
   return Boolean(result.rows[0]);
 }
 
+async function updateMessageAnalysis(messageId, patch = {}, companyId = null) {
+  const numericId = Number(messageId);
+  if (!Number.isFinite(numericId)) return null;
+  const cleanPatch = patch && typeof patch === 'object' ? patch : {};
+  const params = [numericId, JSON.stringify(cleanPatch)];
+  let companyClause = '';
+  if (companyId) {
+    params.push(String(companyId));
+    companyClause = ' AND company_id = $3';
+  }
+  const result = await db.query(
+    `UPDATE messages
+     SET analysis_json = COALESCE(analysis_json, '{}'::jsonb) || $2::jsonb
+     WHERE id = $1${companyClause}
+     RETURNING *`,
+    params
+  );
+  return result.rows[0] ? mapMessage(result.rows[0]) : null;
+}
+
 async function deleteById(messageId, companyId) {
   const result = await db.query(
     `
@@ -691,4 +724,5 @@ module.exports = {
   getMessagesByPhone,
   listRecentMessages,
   markOrigin,
+  updateMessageAnalysis,
 };

@@ -2120,19 +2120,6 @@ async function createStableSession({
             backoffMs: 500,
           }
         );
-      } else if (!fromMe) {
-        // Historical append message: only persist inbound messages quietly without triggering worker queues/AI auto-reply
-        enterpriseMessageService.persistInboundMessage({
-          companyId: process.env.DEFAULT_COMPANY_ID || 'default',
-          externalMessageId: messageId,
-          fromMe: false,
-          messageId,
-          phone: remotePhone || cleanedPhone,
-          sessionId: normalizedSessionName,
-          text: extractMessageText(incomingMessage),
-          status: 'received',
-          whatsappMessageId: messageId,
-        }).catch(() => {});
       }
 
       const inboundDebugPayload = buildInboundDebugPayload(incomingMessage);
@@ -2437,6 +2424,32 @@ async function createStableSession({
         // eslint-disable-next-line no-console
         console.log('BAILEYS MEDIA RECEIVED', realtimeMediaPayload);
         (io || global.io)?.emit('new_media', realtimeMediaPayload);
+
+        // Automatic non-blocking client audio transcription (persists to DB + updates Inbox even if AI reply is paused)
+        if (!formattedRealtimeMessage.fromMe && String(realtimeMediaPayload?.type || '').toLowerCase() === 'audio' && realtimeMediaPayload?.url && savedMessage?.id) {
+          const sttCompanyId = session?.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+          const sttMsgId = savedMessage.id;
+          const sttMediaUrl = realtimeMediaPayload.url;
+          setImmediate(() => {
+            const { transcribeAudio } = require('../../ai.service');
+            transcribeAudio({ mediaUrl: sttMediaUrl, companyId: sttCompanyId })
+              .then(async (text) => {
+                const clean = String(text || '').trim();
+                if (!clean) return;
+                const updated = await messageRepository.updateMessageAnalysis(
+                  sttMsgId,
+                  { transcription: clean, transcribedAt: new Date().toISOString() },
+                  sttCompanyId
+                );
+                if (updated) {
+                  (io || global.io)?.emit('message:updated', updated);
+                }
+              })
+              .catch((sttErr) => {
+                console.warn('[WHATSAPP_STT] Auto transcription warning:', sttErr?.message || sttErr);
+              });
+          });
+        }
       }
 
       const mediaPayload = await buildMediaEventPayload(incomingMessage, session.companyId);
@@ -2454,7 +2467,7 @@ async function createStableSession({
         emitRealtimeMetrics(io, ensureRealtimeStore(session));
       }
 
-      if (!isDuplicateOutgoing) {
+      if (!isDuplicateOutgoing && type === 'notify') {
         try {
           await enterpriseQueueService.enqueue(
           enterpriseQueueService.QUEUE_NAMES.aiJobs,
@@ -3036,9 +3049,21 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
         const { transcribeAudio } = require('../../ai.service');
         const companyId = session?.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
         console.log(`[WHATSAPP_AI] Transcribing audio message for ${chatId}...`);
-        const transcription = await transcribeAudio({ mediaUrl: audioUrl, companyId });
+        const existingDbMsg = incomingFormattedMessage.id ? await messageRepository.findById(incomingFormattedMessage.id, companyId).catch(() => null) : null;
+        const transcription = existingDbMsg?.transcription || await transcribeAudio({ mediaUrl: audioUrl, companyId });
         if (transcription && transcription.trim()) {
-          incomingFormattedMessage.text = `[Áudio Transcrito]: "${transcription.trim()}"`;
+          const cleanTranscript = transcription.trim();
+          incomingFormattedMessage.text = `[Áudio Transcrito]: "${cleanTranscript}"`;
+          if (incomingFormattedMessage.id && !existingDbMsg?.transcription) {
+            const updated = await messageRepository.updateMessageAnalysis(
+              incomingFormattedMessage.id,
+              { transcription: cleanTranscript, transcribedAt: new Date().toISOString() },
+              companyId
+            ).catch(() => null);
+            if (updated) {
+              (session?.io || global.io)?.emit('message:updated', updated);
+            }
+          }
           console.log(`[WHATSAPP_AI] Audio transcribed for ${chatId}: ${incomingFormattedMessage.text}`);
         }
       } catch (sttErr) {

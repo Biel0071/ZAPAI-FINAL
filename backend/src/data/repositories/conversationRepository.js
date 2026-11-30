@@ -651,7 +651,9 @@ async function updateConversationAfterMessage(conversationId, content, type = 't
       SET last_message = $1,
           last_message_type = $2,
           last_message_at = $3,
-          status = CASE WHEN status = 'archived' AND remote_jid LIKE '%@g.us' THEN 'open' ELSE status END,
+          archived = CASE WHEN remote_jid LIKE '%@g.us' THEN archived ELSE false END,
+          archived_at = CASE WHEN remote_jid LIKE '%@g.us' THEN archived_at ELSE NULL END,
+          status = CASE WHEN status = 'archived' THEN 'open' ELSE status END,
           updated_at = NOW()
       WHERE id = $4
       RETURNING id
@@ -707,9 +709,9 @@ async function listConversations(companyId, limit = 50, options = {}) {
   if (filter === 'archived' || options?.archived === true) {
     whereClause += " AND (conv.archived = true OR conv.status = 'archived') AND (NULLIF(BTRIM(conv.last_message), '') IS NOT NULL OR EXISTS (SELECT 1 FROM messages msg WHERE msg.conversation_id = conv.id) OR conv.context_token IS NOT NULL)";
   } else if (filter === 'unread') {
-    whereClause += " AND conv.unread_count > 0 AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived'))";
-  } else if (filter === 'active' || options?.status === 'active' || options?.status === 'open') {
-    whereClause += " AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived'))";
+    whereClause += " AND conv.unread_count > 0 AND (COALESCE(conv.archived, false) = false AND (conv.status IS NULL OR conv.status != 'archived'))";
+  } else if (filter === 'active' || options?.status === 'active' || options?.status === 'open' || !search) {
+    whereClause += " AND (COALESCE(conv.archived, false) = false AND (conv.status IS NULL OR conv.status != 'archived'))";
   }
 
   if (!includeHistorical) {
@@ -773,7 +775,7 @@ async function listConversations(companyId, limit = 50, options = {}) {
           conv.archived_at,
           (conv.context_token IS NOT NULL) as has_context_token,
           conv.context_token_meta,
-          COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) as last_message_at,
+          COALESCE(conv.last_message_at, (SELECT MAX(COALESCE(m.timestamp, m.created_at)) AT TIME ZONE 'UTC' FROM messages m WHERE m.conversation_id = conv.id), conv.created_at) as last_message_at,
           COALESCE(lid_map.phone, l.phone, conv.remote_jid) as phone,
           lid_map.phone as mapped_phone,
           COALESCE(NULLIF(l.name, ''), lid_map.phone, conv.remote_jid, 'Contato') as name,
@@ -786,7 +788,7 @@ async function listConversations(companyId, limit = 50, options = {}) {
           conv.company_id,
           COALESCE(conv.remote_jid, l.phone, conv.id::text),
           COALESCE(NULLIF(conv.session_id, ''), 'main'),
-          COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) DESC,
+          COALESCE(conv.last_message_at, (SELECT MAX(COALESCE(m.timestamp, m.created_at)) AT TIME ZONE 'UTC' FROM messages m WHERE m.conversation_id = conv.id), conv.created_at) DESC,
           conv.id DESC
       ),
       filtered AS (

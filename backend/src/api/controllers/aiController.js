@@ -1006,9 +1006,33 @@ async function transcribe(req, res) {
       return res.status(400).json({ error: 'URL do áudio não informada.' });
     }
     const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.body?.companyId || 'default';
+    const messageId = req.body?.messageId || req.body?.message_id || null;
     const { transcribeAudio } = require('../../../services/ai.service');
     const text = await transcribeAudio({ mediaUrl, companyId });
-    return res.json({ text });
+
+    let savedMessage = null;
+    if (messageId && text && String(text).trim()) {
+      try {
+        const messageRepository = require('../../data/repositories/messageRepository');
+        savedMessage = await messageRepository.updateMessageAnalysis(
+          messageId,
+          { transcription: String(text).trim(), transcribedAt: new Date().toISOString() },
+          companyId
+        );
+        const io = req.app?.locals?.store?.io || global.io;
+        if (io && savedMessage) {
+          io.emit('message:updated', savedMessage);
+        }
+      } catch (persistErr) {
+        console.warn('[Transcription Controller] Non-fatal persistence error:', persistErr?.message || persistErr);
+      }
+    }
+
+    return res.json({
+      text,
+      messageId: savedMessage?.id || messageId || null,
+      saved: Boolean(savedMessage),
+    });
   } catch (error) {
     console.error('[Transcription Controller] Error:', error.message);
     return res.status(500).json({ error: error.message || 'Erro durante a transcrição do áudio.' });

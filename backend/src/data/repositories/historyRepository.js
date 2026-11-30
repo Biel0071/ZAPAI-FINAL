@@ -160,9 +160,26 @@ class HistoryRepository {
   async saveMedia(item, path, text, state = 'done') {
     await this.pool.query(`UPDATE whatsapp_history_items SET media_path=$4,media_text=$5,media_state=$6,last_error=NULL,updated_at=NOW()
       WHERE id=$1 AND company_id=$2 AND session_id=$3`, [item.id, item.company_id, item.session_id, path, text, state]);
-    if (path) {
-      const updated = await this.pool.query(`UPDATE messages SET media_path=$4,media_url=$4 WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING conversation_id`, [item.message_id, item.company_id, item.session_id, path]);
-      const conversationId = updated.rows[0]?.conversation_id;
+    if (path || (item.media_type === 'audio' && text)) {
+      const updated = path
+        ? await this.pool.query(
+            `UPDATE messages SET media_path=$4,media_url=$4,analysis_json=CASE WHEN $5::text IS NOT NULL AND $6='audio' THEN COALESCE(analysis_json,'{}'::jsonb)||jsonb_build_object('transcription',$5::text) ELSE analysis_json END WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING *`,
+            [item.message_id, item.company_id, item.session_id, path, text || null, item.media_type || null]
+          )
+        : await this.pool.query(
+            `UPDATE messages SET analysis_json=COALESCE(analysis_json,'{}'::jsonb)||jsonb_build_object('transcription',$4::text) WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING *`,
+            [item.message_id, item.company_id, item.session_id, text]
+          );
+      const row = updated.rows[0];
+      const conversationId = row?.conversation_id;
+      if (row && item.media_type === 'audio' && text && global.io) {
+        global.io.emit('message:updated', {
+          id: row.id,
+          conversationId: row.conversation_id,
+          transcription: text,
+          analysis_json: row.analysis_json,
+        });
+      }
       if (conversationId != null) emitToTenant(global.io, item.company_id, 'whatsapp:history_imported', {
         sessionId: item.session_id, conversationIds: [String(conversationId)],
       });

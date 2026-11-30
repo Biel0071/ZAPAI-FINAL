@@ -314,6 +314,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   console.log('MESSAGE SAVED', savedMessage);
 
   const nowIso = new Date().toISOString();
+  const isGroupChat = String(conversation.remote_jid || conversation.remoteJid || phone || '').endsWith('@g.us');
   const updatedConversation = await conversationRepository.updateConversationState(
     conversation.id,
     {
@@ -323,6 +324,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
       last_message_at: nowIso,
       session_id: sessionId,
       status: 'open',
+      ...(!isGroupChat ? { archived: false, archived_at: null } : {}),
       unreadCount: (Number(conversation.unreadCount) || 0) + 1,
     },
     scopedCompanyId

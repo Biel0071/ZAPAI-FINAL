@@ -741,6 +741,7 @@ export const SidebarPanel = memo(function SidebarPanel({
   };
   const [qrTypeFilter, setQrTypeFilter] = useState<"all" | "text" | "audio" | "video" | "image" | "flow">("all");
   const [qrPillFilter, setQrPillFilter] = useState<"all" | "favorites" | "uncategorized">("all");
+  const [qrSourceFilter, setQrSourceFilter] = useState<"all" | "whatsapp" | "system">("all");
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [categoryEmoji, setCategoryEmoji] = useState("📁");
@@ -1037,6 +1038,10 @@ export const SidebarPanel = memo(function SidebarPanel({
       // Category filter dropdown
       if (quickReplyCategory !== "all" && reply.category !== quickReplyCategory) return false;
 
+      // Source filter (WhatsApp Web vs Sistema)
+      if (qrSourceFilter === "whatsapp" && reply.source !== "whatsapp") return false;
+      if (qrSourceFilter === "system" && reply.source === "whatsapp") return false;
+
       // Pill filter
       if (qrPillFilter === "favorites" && !reply.favorite) return false;
       if (qrPillFilter === "uncategorized" && reply.category) return false;
@@ -1054,7 +1059,7 @@ export const SidebarPanel = memo(function SidebarPanel({
 
       return true;
     });
-  }, [quickReplies, responseSearchQuery, quickReplyCategory, qrPillFilter, qrTypeFilter, isAdmin, adminSelectedSession, activeSessionId]);
+  }, [quickReplies, responseSearchQuery, quickReplyCategory, qrPillFilter, qrTypeFilter, qrSourceFilter, isAdmin, adminSelectedSession, activeSessionId]);
 
   const pinnedRepliesForContact = useMemo(() => {
     if (!contactPinnedIds.length) return [];
@@ -2208,6 +2213,46 @@ export const SidebarPanel = memo(function SidebarPanel({
               </div>
             )}
 
+            {/* Source Tabs: Todas / WhatsApp Web / Sistema */}
+            <div className="grid grid-cols-3 gap-1 rounded-xl border border-border/60 bg-muted/20 p-1">
+              <button
+                type="button"
+                onClick={() => setQrSourceFilter("all")}
+                className={cn(
+                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  qrSourceFilter === "all"
+                    ? "bg-foreground text-background shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Todas ({quickReplies.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrSourceFilter("whatsapp")}
+                className={cn(
+                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  qrSourceFilter === "whatsapp"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20",
+                )}
+              >
+                WhatsApp Web ({quickReplies.filter((r) => r.source === "whatsapp").length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrSourceFilter("system")}
+                className={cn(
+                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  qrSourceFilter === "system"
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : "text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20",
+                )}
+              >
+                Sistema ({quickReplies.filter((r) => r.source !== "whatsapp").length})
+              </button>
+            </div>
+
             {/* Top Filter Pills */}
             <div className="space-y-2">
               <div className="flex flex-wrap gap-1">
@@ -2217,6 +2262,7 @@ export const SidebarPanel = memo(function SidebarPanel({
                     setQrPillFilter("all");
                     setQrTypeFilter("all");
                     setQuickReplyCategory("all");
+                    setQrSourceFilter("all");
                   }}
                   className={cn(
                     "rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
@@ -2626,7 +2672,17 @@ export const SidebarPanel = memo(function SidebarPanel({
                               >
                                 {renderReplyTypeIcon(reply)}
                                 <div className="min-w-0 flex-1 flex items-baseline gap-1.5 overflow-hidden">
-                                  <span className="truncate text-xs font-semibold text-foreground/95 shrink-0 max-w-[55%]">
+                                  <span
+                                    className={cn(
+                                      "rounded px-1 py-0.2 text-[9px] font-bold uppercase shrink-0",
+                                      reply.source === "whatsapp"
+                                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35"
+                                        : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35",
+                                    )}
+                                  >
+                                    {reply.source === "whatsapp" ? "WA" : "SYS"}
+                                  </span>
+                                  <span className="truncate text-xs font-semibold text-foreground/95 shrink-0 max-w-[50%]">
                                     {reply.title || reply.text}
                                   </span>
                                   {(reply as any).sessionId && (

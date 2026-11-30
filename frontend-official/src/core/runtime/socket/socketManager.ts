@@ -280,6 +280,7 @@ type SocketSubscriber = {
   onSessionDeleted?: (payload: { sessionId?: string; status?: string }) => void;
   onSessionStatus?: (payload: { sessionId?: string; status?: string }) => void;
   onMessageDeleted?: (payload: { messageId: string; conversationId?: string }) => void;
+  onMessageUpdated?: (payload: { messageId: string; conversationId?: string; transcription?: string | null; analysis_json?: Record<string, any> | null }) => void;
   onMessageStatus?: (payload: { messageId: string; status: string; conversationId?: string; chatId?: string; phone?: string }) => void;
   onTypingStatus?: (payload: { conversationId?: string; phone?: string; isTyping: boolean | "composing" | "recording" }) => void;
   onMetricsUpdated?: (metrics: any) => void;
@@ -906,6 +907,30 @@ function bindSharedSocketEvents() {
     });
   });
 
+  const messageUpdateEvents = ["message:updated", "message_updated", "message:transcription"];
+  messageUpdateEvents.forEach((eventName) => {
+    sharedSocket?.on(eventName, (payload: { id?: string | number; messageId?: string | number; message_id?: string | number; conversationId?: string | number; conversation_id?: string | number; transcription?: string | null; analysis_json?: Record<string, any> | null }) => {
+      const rawId = payload?.id ?? payload?.messageId ?? payload?.message_id;
+      if (!rawId) return;
+      const transcription =
+        typeof payload?.transcription === "string"
+          ? payload.transcription
+          : typeof payload?.analysis_json?.transcription === "string"
+            ? payload.analysis_json.transcription
+            : null;
+      notifySubscribers((subscriber) => subscriber.onMessageUpdated?.({
+        messageId: String(rawId),
+        conversationId: payload?.conversationId != null
+          ? String(payload.conversationId)
+          : payload?.conversation_id != null
+            ? String(payload.conversation_id)
+            : undefined,
+        transcription,
+        analysis_json: payload?.analysis_json ?? (transcription ? { transcription } : null),
+      }));
+    });
+  });
+
   const recentMessageStatusEvents = new Map<string, number>();
   const messageStatusEvents = [
     "message_status",
@@ -1196,6 +1221,7 @@ export function connectInboxSocket(params: {
   onSessionDeleted?: (payload: { sessionId?: string; status?: string }) => void;
   onSessionStatus?: (payload: { sessionId?: string; status?: string }) => void;
   onMessageDeleted?: (payload: { messageId: string; conversationId?: string }) => void;
+  onMessageUpdated?: (payload: { messageId: string; conversationId?: string; transcription?: string | null; analysis_json?: Record<string, any> | null }) => void;
   onMessageStatus?: (payload: { messageId: string; status: string; conversationId?: string; chatId?: string; phone?: string }) => void;
   onTypingStatus?: (payload: { conversationId?: string; phone?: string; isTyping: boolean | "composing" | "recording" }) => void;
   onMetricsUpdated?: (metrics: any) => void;
@@ -1233,6 +1259,7 @@ export function connectInboxSocket(params: {
     onSessionDeleted: params.onSessionDeleted,
     onSessionStatus: params.onSessionStatus,
     onMessageDeleted: params.onMessageDeleted,
+    onMessageUpdated: params.onMessageUpdated,
     onMessageStatus: params.onMessageStatus,
     onTypingStatus: params.onTypingStatus,
     onMetricsUpdated: params.onMetricsUpdated,

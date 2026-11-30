@@ -81,7 +81,7 @@ import { ProductDetailDrawer, type CartItem } from "./ProductDetailDrawer";
 import { ProductFormModal, type EditableProduct } from "@/components/products/ProductFormModal";
 import { ShoppingBag } from "lucide-react";
 import { FlowExecutionBanner, matchesConversationFlow, type FlowExecutionData } from "./FlowExecutionBanner";
-import { buildSlashOptions, needsFlowPreview, type SlashOption } from "../quickReplySlash";
+import { buildSlashOptions, needsFlowPreview, type QuickReplySourceFilter, type SlashOption } from "../quickReplySlash";
 import { ZaiAssistantComposer } from "./ZaiAssistantComposer";
 import { useAiCountdown } from "@/state/hooks/useAiCountdown";
 import { getSharedSocket } from "@/core/runtime/socket/socketManager";
@@ -313,7 +313,48 @@ export const ActiveChatPane = memo(function ActiveChatPane({
   const [isAiSuggestionOpen, setIsAiSuggestionOpen] = useState(false);
   const [contextCapsule, setContextCapsule] = useState<ConversationContextCapsule | null>(null);
   const [contextCapsuleExpanded, setContextCapsuleExpanded] = useState(false);
+  const [quickReplySourceTab, setQuickReplySourceTab] = useState<QuickReplySourceFilter>("all");
+  const [syncingWaReplies, setSyncingWaReplies] = useState(false);
+  const waAutoSyncAttemptedRef = useRef(false);
   const sheetRequestVersion = useRef(0);
+
+  const handleSyncWhatsappQuickReplies = useCallback(async (launchIfDisconnected = true) => {
+    if (syncingWaReplies) return;
+    setSyncingWaReplies(true);
+    try {
+      const targetSession = selectedConversation?.sessionId || "main";
+      const res = await apiService.syncWhatsappQuickReplies(targetSession, launchIfDisconnected);
+      if (res?.success) {
+        window.dispatchEvent(new Event("zapai:quick-replies-reload"));
+        if (launchIfDisconnected) {
+          toast({
+            title: res.extracted > 0 ? "Respostas do WhatsApp Web detectadas" : "WhatsApp Web conectado",
+            description: res.extracted > 0
+              ? `${res.extracted} respostas verificadas (${res.created} novas, ${res.updated} atualizadas).`
+              : "Nenhuma resposta rápida configurada no WhatsApp Web. Você pode colar em Importar do WhatsApp.",
+          });
+        }
+      } else if (launchIfDisconnected) {
+        window.dispatchEvent(new Event("zapai:open-whatsapp-import"));
+      }
+    } catch {
+      if (launchIfDisconnected) {
+        window.dispatchEvent(new Event("zapai:open-whatsapp-import"));
+      }
+    } finally {
+      setSyncingWaReplies(false);
+    }
+  }, [selectedConversation?.sessionId, syncingWaReplies, toast]);
+
+  useEffect(() => {
+    if (waAutoSyncAttemptedRef.current) return;
+    if (!selectedConversation?.id) return;
+    waAutoSyncAttemptedRef.current = true;
+    const hasWa = quickReplies.some((qr) => qr.source === "whatsapp");
+    if (!hasWa) {
+      void handleSyncWhatsappQuickReplies(false);
+    }
+  }, [selectedConversation?.id, quickReplies, handleSyncWhatsappQuickReplies]);
 
   useEffect(() => {
     setGeneratingSheet(false);
@@ -1250,8 +1291,8 @@ export const ActiveChatPane = memo(function ActiveChatPane({
   }, [activeConversationSearchMessageId]);
 
   const slashSuggestions = useMemo(
-    () => (slashMenuDismissed ? [] : buildSlashOptions(quickReplies, messageInput)),
-    [messageInput, quickReplies, slashMenuDismissed],
+    () => (slashMenuDismissed ? [] : buildSlashOptions(quickReplies, messageInput, quickReplySourceTab)),
+    [messageInput, quickReplies, quickReplySourceTab, slashMenuDismissed],
   );
 
   const isInterventionNeeded = useMemo(() => {
@@ -2221,31 +2262,156 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                 </div>
               )}
               {!selectedConversation?.isBlocked && canSendMessages && !isRecording && (() => {
-                const list = quickReplies.slice(0, 5);
-                if (list.length === 0) return null;
+                const whatsappReplies = quickReplies.filter((qr) => qr.source === "whatsapp");
+                const systemReplies = quickReplies.filter((qr) => qr.source !== "whatsapp");
+                const visibleList = quickReplySourceTab === "whatsapp"
+                  ? whatsappReplies
+                  : quickReplySourceTab === "system"
+                    ? systemReplies
+                    : quickReplies;
+                const displayList = visibleList.slice(0, 12);
+
+                const barToneClass =
+                  quickReplySourceTab === "whatsapp"
+                    ? "border-emerald-500/45 bg-emerald-500/10"
+                    : quickReplySourceTab === "system"
+                      ? "border-indigo-500/45 bg-indigo-500/10"
+                      : "border-border/50 bg-muted/20";
 
                 return (
-                  <div className="flex items-center gap-1.5 px-1 py-1 mb-0.5 select-none w-full max-w-full overflow-x-auto no-scrollbar scroll-smooth flex-nowrap">
-                    {list.map((item, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        title={item.isFlow || item.items?.some(entry => entry.type !== "text") ? "Abrir prévia antes de enviar" : "Inserir no rascunho para revisar"}
-                        onClick={() => {
-                          if (item.isFlow || (item.steps && item.steps.length > 1) || (item.items && item.items.length > 1) || item.items?.some(entry => entry.type !== "text") || (item as any).mediaUrl) {
-                            setSelectedQuickReplyModal(item);
-                            setIsQuickReplyModalOpen(true);
-                          } else {
-                            setMessageInput(getQuickReplyPreviewText(item, { contactName: selectedConversation.contactName, phone: selectedConversation.phone }));
-                            messageInputRef.current?.focus();
-                          }
-                        }}
-                        className="px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-muted-foreground hover:text-foreground bg-white dark:bg-muted/30 hover:bg-slate-100 dark:hover:bg-muted/70 border border-slate-200 dark:border-border/40 shadow-xs rounded-full transition-all duration-150 active:scale-95 shrink-0"
-                      >
-                        {item.title || item.text}
-                      </button>
-                    ))}
-                    {quickReplies.length > 5 && <button type="button" className="px-2 py-1 text-xs font-semibold text-primary hover:underline" onClick={() => { setRightPanelTab("ai"); setRightPanelCollapsed(false); if (isTabletLayout) setShowLeadPanel(true); }}>Todas as respostas</button>}
+                  <div
+                    data-testid="quick-replies-bar"
+                    className={cn(
+                      "flex flex-col gap-1.5 rounded-xl border px-2 py-1.5 mb-1 select-none w-full max-w-full transition-colors duration-150",
+                      barToneClass,
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1" role="tablist" aria-label="Origem das respostas rápidas">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={quickReplySourceTab === "all"}
+                          onClick={() => setQuickReplySourceTab("all")}
+                          className={cn(
+                            "px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all",
+                            quickReplySourceTab === "all"
+                              ? "bg-foreground text-background border-foreground shadow-xs"
+                              : "bg-background/60 text-muted-foreground border-border/60 hover:text-foreground",
+                          )}
+                        >
+                          Todas ({quickReplies.length})
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={quickReplySourceTab === "whatsapp"}
+                          onClick={() => setQuickReplySourceTab("whatsapp")}
+                          className={cn(
+                            "px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all flex items-center gap-1",
+                            quickReplySourceTab === "whatsapp"
+                              ? "bg-emerald-600 text-white border-emerald-400 shadow-xs"
+                              : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20",
+                          )}
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                          WhatsApp Web ({whatsappReplies.length})
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={quickReplySourceTab === "system"}
+                          onClick={() => setQuickReplySourceTab("system")}
+                          className={cn(
+                            "px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-all flex items-center gap-1",
+                            quickReplySourceTab === "system"
+                              ? "bg-indigo-600 text-white border-indigo-400 shadow-xs"
+                              : "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/35 hover:bg-indigo-500/20",
+                          )}
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                          Sistema ({systemReplies.length})
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={syncingWaReplies}
+                          onClick={() => void handleSyncWhatsappQuickReplies(true)}
+                          title="Detectar respostas rápidas pelo navegador WhatsApp Web"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 transition-colors"
+                        >
+                          <ArrowsClockwise className={cn("h-3 w-3", syncingWaReplies && "animate-spin")} />
+                          {syncingWaReplies ? "Detectando..." : "Detectar WA Web"}
+                        </button>
+                        {quickReplies.length > 0 && (
+                          <button
+                            type="button"
+                            className="px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:underline"
+                            onClick={() => { setRightPanelTab("qr"); setRightPanelCollapsed(false); if (isTabletLayout) setShowLeadPanel(true); }}
+                          >
+                            Gerenciar
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {displayList.length > 0 ? (
+                      <div className="flex items-center gap-1.5 w-full max-w-full overflow-x-auto no-scrollbar scroll-smooth flex-nowrap pt-0.5">
+                        {displayList.map((item, idx) => {
+                          const isWa = item.source === "whatsapp";
+                          return (
+                            <button
+                              key={item.id || idx}
+                              type="button"
+                              data-quick-reply-source={isWa ? "whatsapp" : "system"}
+                              title={item.isFlow || item.items?.some(entry => entry.type !== "text") ? "Abrir prévia antes de enviar" : "Inserir no rascunho para revisar"}
+                              onClick={() => {
+                                if (item.isFlow || (item.steps && item.steps.length > 1) || (item.items && item.items.length > 1) || item.items?.some(entry => entry.type !== "text") || (item as any).mediaUrl) {
+                                  setSelectedQuickReplyModal(item);
+                                  setIsQuickReplyModalOpen(true);
+                                } else {
+                                  setMessageInput(getQuickReplyPreviewText(item, { contactName: selectedConversation.contactName, phone: selectedConversation.phone }));
+                                  messageInputRef.current?.focus();
+                                }
+                              }}
+                              className={cn(
+                                "inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium border shadow-xs rounded-full transition-all duration-150 active:scale-95 shrink-0",
+                                isWa
+                                  ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/25"
+                                  : "border-indigo-500/45 bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 hover:bg-indigo-500/25",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "px-1 py-0.2 rounded text-[9px] font-bold uppercase tracking-tight",
+                                  isWa ? "bg-emerald-600/25 text-emerald-700 dark:text-emerald-300" : "bg-indigo-600/25 text-indigo-700 dark:text-indigo-300",
+                                )}
+                              >
+                                {isWa ? "WA" : "SYS"}
+                              </span>
+                              <span className="truncate max-w-[180px]">{item.title || item.text}</span>
+                            </button>
+                          );
+                        })}
+                        {visibleList.length > 12 && (
+                          <button
+                            type="button"
+                            className="px-2 py-1 text-[11px] font-semibold text-primary hover:underline shrink-0"
+                            onClick={() => { setRightPanelTab("qr"); setRightPanelCollapsed(false); if (isTabletLayout) setShowLeadPanel(true); }}
+                          >
+                            +{visibleList.length - 12} ver todas
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground px-1">
+                        {quickReplySourceTab === "whatsapp"
+                          ? "Nenhuma resposta rápida do WhatsApp Web salva ainda. Clique em \"Detectar WA Web\" ou importe em Respostas Rápidas."
+                          : "Nenhuma resposta rápida do sistema cadastrada ainda."}
+                      </p>
+                    )}
                   </div>
                 );
               })()}
@@ -2297,39 +2463,51 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                           <span>Comandos & Atalhos Rápidos</span>
                           <span className="text-[9px] font-normal lowercase font-mono">Tab ou Enter para inserir</span>
                         </div>
-                        {slashSuggestions.map((item, index) => (
-                          <button
-                            key={item.cmd + index}
-                            type="button"
-                            onClick={() => handleSelectSlashSuggestion(item)}
-                            className={cn(
-                              "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                              index === activeSlashIndex
-                                ? "bg-primary text-primary-foreground font-semibold shadow-xs"
-                                : "hover:bg-muted/70 text-foreground",
-                            )}
-                          >
-                            <div className="flex items-center gap-2 truncate">
-                              <span
-                                className={cn(
-                                  "font-mono font-bold text-[11px] px-1 py-0.5 rounded",
-                                  index === activeSlashIndex ? "bg-primary-foreground/20 text-primary-foreground" : "bg-primary/10 text-primary",
-                                )}
-                              >
-                                {item.cmd}
-                              </span>
-                              <span className="truncate opacity-90">{item.text}</span>
-                            </div>
-                            <span
+                        {slashSuggestions.map((item, index) => {
+                          const isWa = item.source === "whatsapp";
+                          return (
+                            <button
+                              key={item.cmd + index}
+                              type="button"
+                              onClick={() => handleSelectSlashSuggestion(item)}
                               className={cn(
-                                "text-[10px] shrink-0 ml-3",
-                                index === activeSlashIndex ? "text-primary-foreground/80 font-medium" : "text-muted-foreground/70",
+                                "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors border-l-2",
+                                isWa ? "border-l-emerald-500" : "border-l-indigo-500",
+                                index === activeSlashIndex
+                                  ? (isWa ? "bg-emerald-600 text-white font-semibold shadow-xs" : "bg-indigo-600 text-white font-semibold shadow-xs")
+                                  : "hover:bg-muted/70 text-foreground",
                               )}
                             >
-                              {item.desc}
-                            </span>
-                          </button>
-                        ))}
+                              <div className="flex items-center gap-2 truncate">
+                                <span
+                                  className={cn(
+                                    "font-mono font-bold text-[11px] px-1.5 py-0.5 rounded",
+                                    index === activeSlashIndex
+                                      ? "bg-white/20 text-white"
+                                      : isWa
+                                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                                        : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300",
+                                  )}
+                                >
+                                  {item.cmd}
+                                </span>
+                                <span className="truncate opacity-90">{item.text}</span>
+                              </div>
+                              <span
+                                className={cn(
+                                  "text-[10px] shrink-0 ml-3 font-medium",
+                                  index === activeSlashIndex
+                                    ? "text-white/90"
+                                    : isWa
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-indigo-600 dark:text-indigo-400",
+                                )}
+                              >
+                                {item.desc}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
