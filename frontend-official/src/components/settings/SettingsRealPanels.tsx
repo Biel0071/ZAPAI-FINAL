@@ -341,14 +341,16 @@ export function WebhooksSettingsPanel() {
 export function DataStorageSettingsPanel({ onNavigateTab }: { onNavigateTab: (tabId: string) => void }) {
   const [resources, setResources] = useState<SystemResourcesPayload["data"] | null>(null);
   const [health, setHealth] = useState<HealthPayload | null>(null);
+  const [syncedConversations, setSyncedConversations] = useState<number>(0);
   const [loading, setLoading] = useState(true);
 
   const loadDataStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const [resPayload, healthPayload] = await Promise.all([
+      const [resPayload, healthPayload, metricsPayload] = await Promise.all([
         requestApiEndpoint<SystemResourcesPayload | SystemResourcesPayload["data"]>("/api/system/resources", "GET").catch(() => null),
-        requestApiEndpoint<HealthPayload & { system?: { database?: { status?: string }; sessions?: { connected?: number } } }>("/api/health", "GET").catch(() => null),
+        requestApiEndpoint<HealthPayload & { system?: { database?: { status?: string }; sessions?: { connected?: number }; metrics?: { activeConversations?: number } } }>("/api/health", "GET").catch(() => null),
+        requestApiEndpoint<{ totalConversations?: number; openConversations?: number }>("/api/metrics", "GET").catch(() => null),
       ]);
       const normalizedResources =
         resPayload && typeof resPayload === "object" && "data" in resPayload && resPayload.data
@@ -364,6 +366,9 @@ export function DataStorageSettingsPanel({ onNavigateTab }: { onNavigateTab: (ta
               system: healthPayload.system,
             }
           : null;
+      const count =
+        Number(metricsPayload?.totalConversations ?? metricsPayload?.openConversations ?? healthPayload?.system?.metrics?.activeConversations ?? healthPayload?.system?.activeConversations ?? 0) || 0;
+      setSyncedConversations(count);
       setResources(normalizedResources || null);
       setHealth(normalizedHealth);
     } finally {
@@ -397,7 +402,7 @@ export function DataStorageSettingsPanel({ onNavigateTab }: { onNavigateTab: (ta
               <CheckCircle className="h-4 w-4" weight="fill" />
               {health?.database?.status === "online" ? "Online" : loading ? "Verificando..." : "Monitorado"}
             </p>
-            <p className="text-[11px] text-muted-foreground">{health?.system?.activeConversations ?? 0} conversas sincronizadas</p>
+            <p className="text-[11px] text-muted-foreground">{syncedConversations.toLocaleString("pt-BR")} conversas sincronizadas</p>
           </div>
           <div className="rounded-xl border border-border/60 bg-background/40 p-3 space-y-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Memória RAM / Node</span>

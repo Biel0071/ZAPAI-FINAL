@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Settings from "@/pages/Settings";
+import { PlaybookManager } from "@/components/evolution/PlaybookManager";
 
 vi.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark", setTheme: vi.fn() }) }));
 vi.mock("@/state/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -60,6 +61,26 @@ vi.mock("@/core/services/apiService", () => ({
     }
     if (endpoint === "/api/health") {
       return { database: { status: "online" }, system: { socket: "connected", activeConversations: 417 } };
+    }
+    if (endpoint === "/api/metrics") {
+      return { totalConversations: 2982, openConversations: 2139 };
+    }
+    if (endpoint === "/api/ai/evolution/playbooks") {
+      return [
+        {
+          id: 30,
+          name: "[Padrão Humano] Ativação",
+          slug: "ativacao",
+          trigger_condition: "rastreio",
+          goal: "Confirmar rastreio",
+          steps: [{ text: "Tudo bem?", action: "golden_sample" }, { text: "Rastreio atualiza em 12h", action: "natural_cta" }],
+          recommended_cta: "Posso ajudar?",
+          confidence: 0.9,
+          continuity_boost_pct: 15,
+          status: "approved",
+          updated_at: new Date().toISOString(),
+        },
+      ];
     }
     return {};
   }),
@@ -151,5 +172,22 @@ describe("Settings functional panels & deep-link routing", () => {
     expect(container.textContent).toContain("Online");
     expect(container.textContent).toContain("45% usado");
     expect(container.textContent).toContain("60% usado");
+    expect(container.textContent).toContain("2.982 conversas sincronizadas");
+  });
+
+  it("renders PlaybookManager safely when steps contain {text, action} objects", async () => {
+    await act(async () => {
+      root.render(
+        <MemoryRouter key="pb" initialEntries={["/ai?tab=flows"]}>
+          <PlaybookManager />
+        </MemoryRouter>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("[Padrão Humano] Ativação");
+    expect(container.textContent).toContain("Tudo bem? [golden_sample]");
+    expect(container.textContent).toContain("Rastreio atualiza em 12h [natural_cta]");
   });
 });

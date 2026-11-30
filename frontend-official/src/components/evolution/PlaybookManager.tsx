@@ -34,12 +34,33 @@ interface Playbook {
   slug: string;
   trigger_condition: string;
   goal: string;
-  steps: string[] | string;
+  steps: Array<string | { text?: string; action?: string; description?: string }> | string;
   recommended_cta: string;
   confidence: number;
   continuity_boost_pct: number;
   status: string;
   updated_at: string;
+}
+
+function formatStepText(step: unknown): string {
+  if (typeof step === "string") return step;
+  if (step && typeof step === "object") {
+    const obj = step as { text?: unknown; description?: unknown; title?: unknown; action?: unknown };
+    const main = String(obj.text ?? obj.description ?? obj.title ?? "").trim();
+    const action = String(obj.action ?? "").trim();
+    if (main && action && main !== action) return `${main} [${action}]`;
+    return main || action || JSON.stringify(step);
+  }
+  return String(step ?? "");
+}
+
+function parsePlaybookSteps(rawSteps: Playbook["steps"]): string[] {
+  try {
+    const arr = Array.isArray(rawSteps) ? rawSteps : typeof rawSteps === "string" ? JSON.parse(rawSteps || "[]") : [];
+    return Array.isArray(arr) ? arr.map(formatStepText).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function PlaybookManager() {
@@ -94,7 +115,7 @@ export function PlaybookManager() {
     setFormName(pb.name);
     setFormTrigger(pb.trigger_condition);
     setFormGoal(pb.goal);
-    const parsedSteps = Array.isArray(pb.steps) ? pb.steps : (typeof pb.steps === "string" ? JSON.parse(pb.steps || "[]") : []);
+    const parsedSteps = parsePlaybookSteps(pb.steps);
     setFormSteps(parsedSteps.join("\n"));
     setFormCta(pb.recommended_cta || "");
     setModalOpen(true);
@@ -179,7 +200,7 @@ export function PlaybookManager() {
       ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {playbooks.map((pb) => {
-          const parsedSteps = Array.isArray(pb.steps) ? pb.steps : (typeof pb.steps === "string" ? JSON.parse(pb.steps || "[]") : []);
+          const parsedSteps = parsePlaybookSteps(pb.steps);
           return (
             <Card key={pb.id} className="border border-border/50 bg-card/60 hover:border-purple-500/30 transition-all shadow-sm flex flex-col justify-between">
               <div>
