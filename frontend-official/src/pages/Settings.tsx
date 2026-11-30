@@ -97,7 +97,7 @@ export default function Settings() {
   const tabParam = searchParams.get("tab") || searchParams.get("section");
 
   const isMasterIndex = useCallback((idx: number) => (idx >= 8 && idx <= 19) || idx === 21, []);
-  const isAdminOperationalIndex = useCallback((idx: number) => idx === 11 || idx === 18, []);
+  const isAdminOperationalIndex = useCallback((idx: number) => [9, 10, 11, 18].includes(idx), []);
   const canAccessMasterSection = useCallback(
     (idx: number) => canOpenPlatformHub || (isAdminOrMaster && isAdminOperationalIndex(idx)),
     [canOpenPlatformHub, isAdminOrMaster, isAdminOperationalIndex],
@@ -513,7 +513,7 @@ export default function Settings() {
             </Label>
             <Input
               id="zai-greeting-input"
-              value={zaiConfig.personality.greetingMessage}
+              value={(zaiConfig.personality.greetingMessage || "").replace(/\s*\r?\n\s*/g, " ")}
               onChange={(e) =>
                 setZaiConfig((prev) => ({
                   ...prev,
@@ -577,7 +577,7 @@ export default function Settings() {
     },
     { title: "Personalização", indices: [6, 7] },
     { title: "Inteligência Artificial", indices: [20] },
-    ...(isAdminOrMaster ? [{ title: "Operação & Saúde", indices: [11, 18] }] : []),
+    ...(isAdminOrMaster ? [{ title: "Operação & Integrações", indices: [9, 10, 11, 18] }] : []),
   ], [canViewUserSection, isAdminOrMaster]);
 
   const masterNavGroups = useMemo(() => [

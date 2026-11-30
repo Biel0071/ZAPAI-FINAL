@@ -117,7 +117,7 @@ describe("Settings functional panels & deep-link routing", () => {
     expect(container.querySelector('[data-testid="settings-security-panel"]')).not.toBeNull();
   });
 
-  it("renders real Webhooks and Data panels for master and allows admin access to ?tab=diagnostics", async () => {
+  it("renders real Webhooks, Data and Diagnostics panels for admin as well as master", async () => {
     roleState.role = "admin";
     await act(async () => {
       root.render(
@@ -131,7 +131,6 @@ describe("Settings functional panels & deep-link routing", () => {
     });
     expect(container.querySelector('[data-testid="diagnostics-panel-mock"]')).not.toBeNull();
 
-    roleState.role = "master";
     await act(async () => {
       root.render(
         <MemoryRouter key="wh" initialEntries={["/settings?tab=webhooks"]}>
