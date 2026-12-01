@@ -2484,7 +2484,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
 
               {sending && <p role="status" className="mb-2 flex items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-primary"><span className="h-2 w-2 animate-pulse rounded-full bg-primary" />Colocando mensagem na fila de envio…</p>}
 
-              <div className="relative flex items-center gap-2 w-full">
+              <div className="relative flex flex-wrap items-center gap-x-1 gap-y-1.5 w-full">
                 {isRecording ? (
                   /* Audio Recording Mode UI */
                   <div className="flex flex-1 items-center justify-between bg-muted/40 rounded-xl px-4 py-1 h-11 border border-border/60 animate-pulse">
@@ -2695,6 +2695,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                       onChange={handleAttachFiles}
                     />
 
+                    <div className="flex flex-1 min-w-[240px] items-end gap-1.5">
                     <textarea
                       ref={messageInputRef}
                       rows={1}
@@ -2796,6 +2797,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                         )}
                       </Button>
                     )}
+                    </div>
                   </>
                 )}
 
