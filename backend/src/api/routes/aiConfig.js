@@ -270,7 +270,7 @@ router.put('/config/ai-agents/:key/avatar', aiConfigController.updateAIAgentAvat
 router.post('/config/ai-agents/:key/equip', aiConfigController.equipAIAgentItem);
 router.post('/config/ai-agents/:key/unequip', aiConfigController.unequipAIAgentItem);
 router.get('/config/ai/evolution', aiConfigController.getAIEvolution);
-router.get('/ai/evolution/overview', aiConfigController.getAIEvolution);
+router.get('/ai/evolution/overview', requireCompanyAdmin, aiConfigController.getAIEvolution);
 router.get('/config/ai/pipeline-logs', aiConfigController.getPipelineLogs);
 
 router.get('/config/user-providers', aiConfigController.getUserProviders);

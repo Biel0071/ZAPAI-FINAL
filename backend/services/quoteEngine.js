@@ -99,7 +99,7 @@ class QuoteEngine {
   /**
    * Creates a structured quote by parsing user text or explicit items
    */
-  async buildQuote({ companyId = 'default', clientPhone, clientName, naturalText = null, explicitItems = null, storeId = 'store-default-01', storeName = null }) {
+  async buildQuote({ companyId = 'default', clientPhone, clientName, naturalText = null, explicitItems = null, storeId = null, storeName = null, shippingAmount: customShippingAmount = null, pixDiscountPct: customPixDiscountPct = 0 }) {
     let itemCandidates = [];
 
     if (naturalText) {
@@ -141,13 +141,9 @@ class QuoteEngine {
       }
     }
 
-    // Shipping rules: Orders >= R$ 500 get free shipping
-    const freeShippingThreshold = 500;
-    const isFreeShipping = subtotal >= freeShippingThreshold;
-    const shippingAmount = isFreeShipping ? 0 : 45.00; // Standard flat freight estimate if < 500
-
-    // Payment incentives: 5% PIX discount
-    const pixDiscountPct = 0.05;
+    const shippingAmount = customShippingAmount != null ? Number(customShippingAmount) : 0;
+    const isFreeShipping = customShippingAmount === 0;
+    const pixDiscountPct = Number(customPixDiscountPct || 0);
     const pixDiscountAmount = Number((subtotal * pixDiscountPct).toFixed(2));
     const totalAmount = Number((subtotal + shippingAmount).toFixed(2));
     const totalPixAmount = Number((subtotal - pixDiscountAmount + shippingAmount).toFixed(2));
@@ -221,7 +217,7 @@ class QuoteEngine {
    * Formats a professional WhatsApp text message for the quote
    */
   formatQuoteWhatsAppMessage({ quoteNumber, clientName, items, subtotal, shippingAmount, isFreeShipping, pixDiscountAmount, totalAmount, totalPixAmount, missingItems = [], storeName = null }) {
-    const sName = String(storeName || 'Arte Concreto Fábrica & Loja').toUpperCase();
+    const sName = String(storeName || 'Nossa Loja').toUpperCase();
     let msg = `📋 *ORÇAMENTO OFICIAL — ${sName}*\n`;
     msg += `🔢 Número: \`#${quoteNumber}\`\n`;
     if (clientName && clientName !== 'Cliente') msg += `👤 Cliente: *${clientName}*\n`;
@@ -234,7 +230,7 @@ class QuoteEngine {
     });
 
     if (missingItems.length > 0) {
-      msg += `\n⚠️ _Itens a confirmar disponibilidade com o setor de compras:_\n`;
+      msg += `\n⚠️ _Itens a confirmar disponibilidade com a equipe:_\n`;
       missingItems.forEach(m => {
         msg += `• "${m.productQuery}" (${m.quantity} ${m.unit})\n`;
       });
@@ -247,12 +243,20 @@ class QuoteEngine {
 
     msg += `\n─────────────────────────\n`;
     msg += `💰 *Subtotal:* ${subFmt}\n`;
-    msg += `🚚 *Frete:* ${isFreeShipping ? '🎁 *GRÁTIS* (Pedido acima de R$ 500)' : `R$ ${shippingAmount.toFixed(2)} (Sob consulta de rota)`}\n`;
-    msg += `💳 *Total a Prazo (até 10x s/ juros):* *${totFmt}*\n`;
-    msg += `⚡ *TOTAL NO PIX (5% OFF):* *${pixFmt}* (Economia de ${discFmt}!)\n`;
+    if (shippingAmount > 0) {
+      msg += `🚚 *Frete:* R$ ${shippingAmount.toFixed(2)}\n`;
+    } else if (isFreeShipping) {
+      msg += `🚚 *Frete:* GRÁTIS\n`;
+    } else {
+      msg += `🚚 *Frete:* Sob consulta conforme endereço/CEP\n`;
+    }
+    msg += `💳 *Total:* *${totFmt}*\n`;
+    if (pixDiscountAmount > 0) {
+      msg += `⚡ *TOTAL NO PIX:* *${pixFmt}* (Economia de ${discFmt}!)\n`;
+    }
     msg += `─────────────────────────\n`;
-    msg += `_Orçamento válido por 7 dias com nota fiscal e garantia total._\n`;
-    msg += `_Posso gerar seu link de pagamento ou agendar a entrega?_`;
+    msg += `_Orçamento válido por 7 dias._\n`;
+    msg += `_Posso confirmar os dados para o seu pedido?_`;
 
     return msg;
   }

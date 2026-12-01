@@ -280,8 +280,8 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
         console.log(`[AI AGENT SERVICE] Found v1 agents config. Migrating to v2 for tenant: ${normalizedTenantId}`);
         parsed = JSON.parse(v1Row.value);
         shouldPersist = true;
-      } else if (normalizedTenantId === DEFAULT_TENANT_ID) {
-        // Fallback 2: seed only primary attendant Camila from disk if database has no configuration (default tenant only)
+      } else if (normalizedTenantId === DEFAULT_TENANT_ID && process.env.SEED_DEFAULT_CAMILA === 'true') {
+        // Seed Camila only when explicitly requested via SEED_DEFAULT_CAMILA=true on initial empty bootstrap
         console.log(`[AI AGENT SERVICE] No database agents config found. Seeding primary store attendant for tenant: ${normalizedTenantId}`);
         const defaultAgents = [];
         try {
@@ -302,7 +302,7 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
 
     const normalizedAgents = Array.isArray(parsed) ? parsed.map((agent) => normalizeAgent(agent)) : [];
     
-    // Ensure native ZAIBOT (System Assistant) and Camila (Sales Store Attendant) are always available for default tenant
+    // Ensure native ZAIBOT (System Assistant) is available for default tenant; never force-inject Camila if already configured
     if (normalizedTenantId === DEFAULT_TENANT_ID) {
       const hasZaibot = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'zaibot');
       if (!hasZaibot) {
@@ -315,15 +315,17 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
         } catch (_) {}
       }
 
-      const hasCamila = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'camila');
-      if (!hasCamila) {
-        try {
-          const camilaObj = require('../agents/camilaAgent');
-          if (camilaObj) {
-            normalizedAgents.push(normalizeAgent(camilaObj));
-            shouldPersist = true;
-          }
-        } catch (_) {}
+      if (process.env.SEED_DEFAULT_CAMILA === 'true' && !row?.value) {
+        const hasCamila = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'camila');
+        if (!hasCamila) {
+          try {
+            const camilaObj = require('../agents/camilaAgent');
+            if (camilaObj) {
+              normalizedAgents.push(normalizeAgent(camilaObj));
+              shouldPersist = true;
+            }
+          } catch (_) {}
+        }
       }
     }
 

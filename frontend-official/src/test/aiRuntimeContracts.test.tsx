@@ -198,7 +198,15 @@ describe("Contratos reais da operação de IA", () => {
   it("informa vínculo pendente quando o agente foi criado mas a atribuição WhatsApp falha", async () => {
     const onCreated = vi.fn();
     await render(<NewAgentWizardModal open onOpenChange={vi.fn()} onCreated={onCreated} />);
-    for (let step = 0; step < 4; step++) await click("Avançar");
+    for (let step = 0; step < 3; step++) await click("Avançar");
+    const nameInput = document.querySelector<HTMLInputElement>('input[placeholder*="Digite o nome"]');
+    expect(nameInput).not.toBeNull();
+    expect(nameInput!.value).toBe("");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(nameInput, "Ana");
+      nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Avançar");
     await click("Ativar Atendente");
     expect(apiService.createAIAgent).toHaveBeenCalledTimes(1);
     expect(onCreated).toHaveBeenCalled();

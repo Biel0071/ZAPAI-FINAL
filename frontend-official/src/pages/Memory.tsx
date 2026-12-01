@@ -65,6 +65,7 @@ type GraphEdge = { source: string | number | { id: string | number }; target: st
 export default function Memory() {
   const { role, isLoading: isRoleLoading } = useUserRole();
   const isAdmin = role === "admin" || role === "master";
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialAgentKey = searchParams.get("agentKey") || "";
   const [sessions, setSessions] = useState<{ session_id: string; session_name: string }[]>([]);
@@ -113,6 +114,20 @@ export default function Memory() {
       />
       <div className="px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 bg-card/40 backdrop-blur shrink-0">
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => navigate("/attendants")}
+            className="h-7 rounded-lg text-xs gap-1.5 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+          >
+            <span>← Atendentes Digitais</span>
+          </Button>
+          {initialAgentKey && (
+            <Badge variant="outline" className="text-[10px] border-purple-500/40 bg-purple-500/10 text-purple-300 font-mono">
+              Agente: {initialAgentKey}
+            </Badge>
+          )}
           <Label htmlFor="whatsapp-connection-select" className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Conexão WhatsApp:</Label>
           <select
             id="whatsapp-connection-select"

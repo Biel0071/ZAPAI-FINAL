@@ -1189,7 +1189,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
       return `• ${item.product.name} × ${item.quantity} (${subtotal})`;
     }).join("\n");
 
-    const orderText = `🛒 *PEDIDO / CARRINHO - DEPÓSITO VISTA ALEGRE*\n━━━━━━━━━━━━━━━━━━━━━━\n${itemsList}\n━━━━━━━━━━━━━━━━━━━━━━\n💰 *Total Estimado:* ${formattedTotal}\n\n📦 *Entrega:* A combinar com o atendente\n💳 *Pagamento:* PIX, Dinheiro ou Cartão na entrega\n━━━━━━━━━━━━━━━━━━━━━━\n💬 _Deseja confirmar a entrega deste pedido?_`;
+    const orderText = `🛒 *PEDIDO / CARRINHO*\n━━━━━━━━━━━━━━━━━━━━━━\n${itemsList}\n━━━━━━━━━━━━━━━━━━━━━━\n💰 *Total Estimado:* ${formattedTotal}\n\n📦 *Entrega:* A combinar com o atendente\n💳 *Pagamento:* PIX, Dinheiro ou Cartão na entrega\n━━━━━━━━━━━━━━━━━━━━━━\n💬 _Deseja confirmar a entrega deste pedido?_`;
 
     await handleSendMessage(orderText);
   }, [handleSendMessage]);

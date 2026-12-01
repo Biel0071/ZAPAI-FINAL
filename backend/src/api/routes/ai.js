@@ -61,14 +61,27 @@ router.get('/ai/error-logs', aiController.getFrontendErrorLogs);
 router.post('/ai/voices/test', aiController.testVoice);
 router.post('/ai/analyze-media', aiController.analyzeUploadedMedia);
 router.post('/ai/generate-followup-prompt', aiController.generateFollowUpPrompt);
-router.post('/ai/agent-evolve', aiController.evolveAgent);
+function requireCompanyAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return res.status(403).json({ success: false, error: 'Acesso administrativo da empresa obrigatório.' });
+  }
+  return next();
+}
+
+router.post('/ai/agent-evolve', requireCompanyAdmin, aiController.evolveAgent);
 router.get('/ai/agent-evolution/:key', aiController.getAgentEvolution);
-router.post('/ai/agent-detect-gaps/:key', aiController.detectAgentGaps);
+router.post('/ai/agent-detect-gaps/:key', requireCompanyAdmin, aiController.detectAgentGaps);
 router.get('/ai/agent-learning/:key', aiController.getAgentLearning);
 router.post('/ai/agent-learning/:id/answer', aiController.answerLearningEvent);
 router.post('/ai/agent-learning/:id/apply', aiController.applyLearningAnswer);
 router.post('/ai/agent-learning/:id/ignore', aiController.ignoreLearningEvent);
-router.post('/ai/agent-evolve/sync-manual', async (req, res) => {
+router.post('/ai/agent-evolve/sync-manual', requireCompanyAdmin, async (req, res) => {
   try {
     const companyId = req.authTenantId;
     if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });
@@ -79,7 +92,7 @@ router.post('/ai/agent-evolve/sync-manual', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-router.get('/ai/agent-evolve/learned-patterns', async (req, res) => {
+router.get('/ai/agent-evolve/learned-patterns', requireCompanyAdmin, async (req, res) => {
   try {
     const companyId = req.authTenantId;
     if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });

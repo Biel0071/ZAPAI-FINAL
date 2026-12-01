@@ -75,6 +75,7 @@ interface ChatListPanelProps {
   mobileScreen: string;
   showGroups?: boolean;
   setShowGroups?: (val: boolean) => void;
+  mobileUtilitySlot?: React.ReactNode;
 }
 
 const BUSINESS_TAG_OPTIONS = ["Novo Lead", "Cliente", "Orçamento", "Venda", "Suporte", "VIP", "Urgente"] as const;
@@ -409,6 +410,7 @@ export const ChatListPanel = memo(function ChatListPanel({
   mobileScreen,
   showGroups = false,
   setShowGroups,
+  mobileUtilitySlot,
 }: ChatListPanelProps) {
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const [dynamicHeight, setDynamicHeight] = useState(conversationListHeight || 600);
@@ -646,6 +648,9 @@ export const ChatListPanel = memo(function ChatListPanel({
           >
             <Check className="h-4 w-4" weight={isMultiSelectMode ? "bold" : "regular"} />
           </Button>
+          {mobileUtilitySlot && (
+            <div className="md:hidden shrink-0">{mobileUtilitySlot}</div>
+          )}
         </div>
         <Tabs value={filter} onValueChange={setFilter}>
           <TabsList className="grid grid-cols-4 gap-1 w-full h-auto p-1 bg-muted/40 rounded-xl">

@@ -258,26 +258,46 @@ function compileAgentBehavior(agent = {}, modelMeta = null) {
 }
 
 function enforceCompiledResponseBudget(text, agent = {}) {
-  let normalized = String(text || '').trim();
-  if (!normalized) return '';
+  const raw = String(text || '').trim();
+  if (!raw) return '';
 
   // Strip robotic self-references cleanly without injecting hardcoded store/brand copy
-  normalized = normalized
+  const cleanedRaw = raw
     .replace(/\b(?:sou uma intelig[eê]ncia artificial.*?[.!?]|como modelo de ia.*?[.!?])\b/gi, '')
-    .replace(/\s+/g, ' ')
     .trim();
 
+  // Preserve multi-line order sheets / structured totals without flattening or mid-line truncation
+  const isOrderSheetOrStructuredBlock =
+    cleanedRaw.includes('\n') &&
+    /(?:ficha\s+de\s+pedido|resumo\s+do\s+pedido|total\s+do\s+pedido|valor\s+dos\s+produtos|pix\s+[àa]\s+vista\s*:|forma\s+de\s+pagamento\s*:)/i.test(cleanedRaw);
+
+  if (isOrderSheetOrStructuredBlock) {
+    return cleanedRaw
+      .split(/\r?\n/)
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  let normalized = cleanedRaw.replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+
   const compiled = compileAgentBehavior(agent);
-  const limit = compiled.wordLimit;
-  const maxSentences = compiled.maxSentences;
+  const hasPricesOrTotals = /r\$\s*\d|\b\d+(?:[.,]\d+)?\s*(?:reais|milheiro|sacos?|unidades?|litros?)\b/i.test(normalized);
+  const limit = hasPricesOrTotals ? Math.max(compiled.wordLimit, 120) : compiled.wordLimit;
+  const maxSentences = hasPricesOrTotals ? Math.max(compiled.maxSentences, 6) : compiled.maxSentences;
 
   // Keep bulleted structure when responseStyle === 'detailed'
-  const words = normalized.split(/\s+/).filter(Boolean);
   if (compiled.responseStyleId !== 'detailed') {
-    const protectedText = normalized.replace(/(\d)\.(\d)/g, '$1\u0001$2');
+    const protectedText = normalized
+      .replace(/(\d)\.(\d)/g, '$1\u0001$2')
+      .replace(/R\$\s*/g, 'R\u0002 ');
     const sentenceRegex = /[^.!?]+[.!?]+(?:[\s"'\u{1F300}-\u{1F9FF}]|$)/gu;
     const rawSentences = protectedText.match(sentenceRegex) || [protectedText];
-    const cleanSentences = rawSentences.map((s) => s.replace(/\u0001/g, '.').trim()).filter(Boolean);
+    const cleanSentences = rawSentences
+      .map((s) => s.replace(/\u0001/g, '.').replace(/R\u0002 /g, 'R$ ').trim())
+      .filter(Boolean);
 
     if (cleanSentences.length > maxSentences) {
       let combined = '';
@@ -294,16 +314,17 @@ function enforceCompiledResponseBudget(text, agent = {}) {
   }
 
   const finalWords = normalized.split(/\s+/).filter(Boolean);
-  if (finalWords.length <= limit + 10) {
+  const safetyCap = Math.max(limit + 10, hasPricesOrTotals ? 220 : limit + 10);
+  if (finalWords.length <= safetyCap) {
     return normalized;
   }
 
-  const sliced = finalWords.slice(0, limit).join(' ');
+  const sliced = finalWords.slice(0, Math.max(limit, hasPricesOrTotals ? 180 : limit)).join(' ');
   const lastStop = Math.max(sliced.lastIndexOf('.'), sliced.lastIndexOf('!'), sliced.lastIndexOf('?'));
-  if (lastStop > 24) {
+  if (lastStop > 24 && !/\d$/.test(sliced.slice(0, lastStop))) {
     return sliced.slice(0, lastStop + 1).trim();
   }
-  return `${sliced.replace(/[,:;\-]+$/, '')}...`;
+  return normalized;
 }
 
 function getBehaviorCatalog() {

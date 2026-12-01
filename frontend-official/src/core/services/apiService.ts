@@ -375,8 +375,24 @@ export interface AILogEntry {
   totalTokens?: number;
 }
 
+export type AIMetricsDatePreset = "today" | "7d" | "30d" | "all" | "custom";
+
+export interface AIMetricsQueryOptions {
+  sessionId?: string | null;
+  agentKey?: string | null;
+  datePreset?: AIMetricsDatePreset;
+  startDate?: string;
+  endDate?: string;
+}
+
 export interface AIMetricsResponse {
   data?: AIMetricsResponse;
+  repliesInPeriod?: number;
+  tokensInPeriod?: number;
+  repliesCount?: number;
+  totalTokens?: number;
+  aiResponsesToday?: number;
+  providerLabel?: string;
   tokensToday?: number;
   tokens30d?: number;
   tokensTotal?: number;
@@ -388,6 +404,9 @@ export interface AIMetricsResponse {
   tokensPerConversation?: Record<string, number>;
   memoryFacts?: number;
   aiMemories?: number;
+  estimatedCostUsd?: number | null;
+  estimatedCostToday?: number | null;
+  avgLatencyMs?: number | null;
 }
 
 export interface AIConnectionTestResult {
@@ -406,6 +425,10 @@ export interface AIConnectionTestResult {
   fullPrompt?: string;
   memoriesUsed?: string;
   rulesTriggered?: string;
+  needsHuman?: boolean;
+  circuitBreakerTriggered?: boolean;
+  learningEventCreated?: boolean;
+  learningQuestion?: string;
   send_media?: { type?: string; value?: string; caption?: string };
   sendMedia?: { type?: string; value?: string; caption?: string };
   trigger_quick_reply?: string | number;
@@ -2035,9 +2058,55 @@ export const apiService = {
     return request<{ logs?: AILogEntry[] }>({ endpoint: `/ai/logs${queryParam}`, method: "GET" });
   },
 
-  async getAIMetrics(sessionId?: string | null) {
-    const queryParam = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
-    return request<AIMetricsResponse>({ endpoint: `/ai/metrics${queryParam}`, method: "GET" });
+  async getAIMetrics(
+    sessionIdOrOptions?: string | null | AIMetricsQueryOptions,
+    extraOptions?: AIMetricsQueryOptions,
+  ): Promise<AIMetricsResponse> {
+    const opts: AIMetricsQueryOptions =
+      sessionIdOrOptions && typeof sessionIdOrOptions === "object"
+        ? { ...sessionIdOrOptions, ...extraOptions }
+        : {
+            sessionId: typeof sessionIdOrOptions === "string" ? sessionIdOrOptions : undefined,
+            ...extraOptions,
+          };
+    const params = new URLSearchParams();
+    if (opts.sessionId) params.set("sessionId", opts.sessionId);
+    if (opts.agentKey) params.set("agentKey", opts.agentKey);
+    if (opts.datePreset) params.set("datePreset", opts.datePreset);
+    if (opts.startDate) params.set("startDate", opts.startDate);
+    if (opts.endDate) params.set("endDate", opts.endDate);
+    const qs = params.toString();
+    const raw = await request<AIMetricsResponse>({ endpoint: `/ai/metrics${qs ? `?${qs}` : ""}`, method: "GET" });
+    const payload = (raw && typeof raw === "object" && raw.data ? raw.data : raw) || {};
+    const repliesInPeriod = Number(
+      payload.repliesInPeriod ?? payload.repliesCount ?? payload.aiResponsesToday ?? payload.messagesToday ?? 0,
+    );
+    const tokensInPeriod = Number(
+      payload.tokensInPeriod ?? payload.totalTokens ?? payload.tokensToday ?? 0,
+    );
+    const messagesToday = Number(
+      payload.messagesToday ?? payload.aiResponsesToday ?? payload.repliesCount ?? repliesInPeriod,
+    );
+    const tokensToday = Number(
+      payload.tokensToday ?? payload.totalTokens ?? tokensInPeriod,
+    );
+    const providerLabel = payload.providerLabel || "ZAI VPS";
+    return {
+      ...payload,
+      ...(raw?.data ? { data: { ...payload, repliesInPeriod, tokensInPeriod, messagesToday, tokensToday, providerLabel } } : {}),
+      repliesInPeriod,
+      tokensInPeriod,
+      messagesToday,
+      tokensToday,
+      providerLabel,
+    };
+  },
+
+  getAiMetrics(
+    sessionIdOrOptions?: string | null | AIMetricsQueryOptions,
+    extraOptions?: AIMetricsQueryOptions,
+  ): Promise<AIMetricsResponse> {
+    return this.getAIMetrics(sessionIdOrOptions, extraOptions);
   },
 
   getZaiUsage: () =>
@@ -2176,9 +2245,9 @@ export const apiService = {
       timeoutMs: 90_000,
     }),
 
-  getAgentLearning: (agentKey: string) =>
+  getAgentLearning: (agentKey: string = "all") =>
     request<{ success: boolean; pending: any[]; stats: any }>({
-      endpoint: `/ai/agent-learning/${encodeURIComponent(agentKey)}`,
+      endpoint: `/ai/agent-learning/${encodeURIComponent(agentKey || "all")}`,
       method: "GET",
     }),
 
@@ -2189,11 +2258,11 @@ export const apiService = {
       body: { answer },
     }),
 
-  applyLearningAnswer: (id: number, answer?: string) =>
+  applyLearningAnswer: (id: number, answer?: string, targetField?: string) =>
     request<{ success: boolean; targetField: string; formattedContent: string }>({
       endpoint: `/ai/agent-learning/${id}/apply`,
       method: "POST",
-      body: { answer },
+      body: { answer, ...(targetField ? { targetField } : {}) },
       timeoutMs: 45_000,
     }),
 

@@ -161,12 +161,54 @@ async function getAiLogs(req, res) {
   }
 }
 
+function resolveVerifiedCompanyId(req, res) {
+  const companyId = String(
+    req?.authTenantId ||
+    req?.auth?.tenantId ||
+    req?.auth?.companyId ||
+    req?.user?.companyId ||
+    ''
+  ).trim();
+  if (!companyId) {
+    if (res && !res.headersSent) {
+      res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+    }
+    return null;
+  }
+  return companyId;
+}
+
 async function getAiMetrics(req, res) {
   try {
-    if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const store = getStore(req);
     const sessionId = req.query.sessionId || req.query.session_id || null;
-    const metrics = await aiLogService.getMetrics(store, sessionId, req.authTenantId);
+    const startDate = req.query.startDate || req.query.start || null;
+    const endDate = req.query.endDate || req.query.end || null;
+    const datePreset = req.query.datePreset || req.query.period || ((startDate || endDate) ? 'custom' : 'today');
+    const agentKey = req.query.agentKey || req.query.agent || null;
+
+    const metrics = await aiLogService.getMetrics(store, sessionId, companyId, {
+      datePreset,
+      startDate,
+      endDate,
+      agentKey,
+    });
+
+    let providerLabel = metrics.providerLabel || null;
+    if (!providerLabel) {
+      try {
+        const aiService = require('../../../services/ai.service');
+        const integration = await aiService.getAIIntegrationStatus(store, companyId);
+        if (integration?.provider) {
+          providerLabel = aiLogService.formatProviderLabel(integration.provider);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
     let conversationsToday = 0;
     let leadsToday = 0;
     let totalConversations = 0;
@@ -178,7 +220,7 @@ async function getAiMetrics(req, res) {
            COUNT(*)::int AS total_conversations
          FROM conversations
          WHERE company_id = $1 AND ($2::text IS NULL OR session_id = $2)`,
-        [req.authTenantId, sessionId]
+        [companyId, sessionId && sessionId !== 'all' ? sessionId : null]
       );
       if (convRes?.rows?.[0]) {
         conversationsToday = Number(convRes.rows[0].conversations_today ?? 0);
@@ -193,6 +235,7 @@ async function getAiMetrics(req, res) {
       leadsToday,
       totalConversations,
       ...metrics,
+      providerLabel: providerLabel || 'Provedor ZAI / API Platform',
     });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Failed to fetch AI metrics.' });
@@ -1041,9 +1084,10 @@ async function transcribe(req, res) {
 
 async function evolveAgent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { agentKey, instruction, apply = false, changes = null, sourceDescription = null } = req.body;
     const store = req.app.locals.store;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     
     const agentEvolutionService = require('../../../services/agentEvolutionService');
     
@@ -1072,14 +1116,15 @@ async function evolveAgent(req, res) {
     return res.json({ success: true, preview });
   } catch (err) {
     console.error('[evolveAgent_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function getAgentLearning(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
     
     const pending = await agentLearningRepo.getPendingEvents(key, companyId, 50);
@@ -1087,56 +1132,74 @@ async function getAgentLearning(req, res) {
     
     res.json({ success: true, pending, stats });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function answerLearningEvent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
-    const { answer } = req.body;
-    if (!answer) {
+    const { answer } = req.body || {};
+    if (!answer || !String(answer).trim()) {
       return res.status(400).json({ error: 'A resposta é obrigatória.' });
     }
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.answerEvent(id, answer);
+    const updated = await agentLearningRepo.answerEvent(id, String(answer).trim(), companyId);
+    if (!updated) {
+      return res.status(404).json({ error: 'Evento de aprendizado não encontrado nesta empresa.' });
+    }
     res.json({ success: true, event: updated });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function applyLearningAnswer(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
     const store = req.app.locals.store;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     
     const agentEvolutionService = require('../../../services/agentEvolutionService');
-    const result = await agentEvolutionService.learnFromAnswer(id, req.body.answer || '', store, companyId);
+    const result = await agentEvolutionService.learnFromAnswer(
+      id,
+      req.body?.answer || '',
+      store,
+      companyId,
+      req.body?.targetField || null
+    );
     
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('[applyLearningAnswer_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function ignoreLearningEvent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.ignoreEvent(id);
+    const updated = await agentLearningRepo.ignoreEvent(id, companyId);
+    if (!updated) {
+      return res.status(404).json({ error: 'Evento de aprendizado não encontrado nesta empresa.' });
+    }
     res.json({ success: true, event: updated });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function getAgentEvolution(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
     const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
     setImmediate(() => {
@@ -1290,15 +1353,16 @@ async function getAgentEvolution(req, res) {
 
 async function detectAgentGaps(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentEvolutionService = require('../../../services/agentEvolutionService');
     
     const createdCount = await agentEvolutionService.detectUnansweredQuestions(key, companyId);
     res.json({ success: true, createdCount });
   } catch (err) {
     console.error('[detectAgentGaps_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 

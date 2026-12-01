@@ -10,18 +10,101 @@ function requireCompany(companyId) {
   return company;
 }
 
-function scopedLogs(logs, companyId, sessionId) {
+function scopedLogs(logs, companyId, sessionId, agentKey = null) {
+  const normAgent = agentKey && String(agentKey).toLowerCase() !== 'all' ? String(agentKey).trim().toLowerCase() : null;
   return (Array.isArray(logs) ? logs : []).filter(log =>
     String(log.companyId || '') === companyId &&
-    (!sessionId || sessionId === 'all' || String(log.sessionId || '') === String(sessionId))
+    (!sessionId || sessionId === 'all' || String(log.sessionId || '') === String(sessionId)) &&
+    (!normAgent || String(log.agentKey || '').trim().toLowerCase() === normAgent)
   );
 }
 
-function logScope(companyId, sessionId) {
+function logScope(companyId, sessionId, agentKey = null) {
   const params = [companyId];
   let sql = 'FROM ai_logs a JOIN conversations c ON c.id::text = a.conversation_id AND c.session_id = a.session_id WHERE c.company_id = $1';
-  if (sessionId && sessionId !== 'all') { sql += ' AND a.session_id = $2'; params.push(sessionId); }
+  if (sessionId && sessionId !== 'all') {
+    params.push(sessionId);
+    sql += ` AND a.session_id = $${params.length}`;
+  }
+  if (agentKey && String(agentKey).trim() && String(agentKey).trim().toLowerCase() !== 'all') {
+    params.push(String(agentKey).trim());
+    sql += ` AND LOWER(COALESCE(a.agent_key, '')) = LOWER($${params.length})`;
+  }
   return { sql, params };
+}
+
+function parseDateBoundary(raw, isEnd = false) {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(str)
+    ? `${str}T${isEnd ? '23:59:59.999' : '00:00:00.000'}`
+    : str;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function resolveDateRange({ datePreset = 'today', startDate = null, endDate = null } = {}) {
+  const rawPreset = String(datePreset || '').trim().toLowerCase();
+  const hasCustomDates = Boolean(startDate || endDate);
+  let preset = ['today', '7d', '30d', 'all', 'custom'].includes(rawPreset)
+    ? rawPreset
+    : (hasCustomDates ? 'custom' : 'today');
+
+  if (hasCustomDates && !['today', '7d', '30d', 'all'].includes(rawPreset)) {
+    preset = 'custom';
+  }
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let start = null;
+  let end = null;
+
+  if (preset === 'today') {
+    start = startOfToday;
+    end = null;
+  } else if (preset === '7d') {
+    start = new Date(now.getTime() - 7 * 86_400_000);
+    end = null;
+  } else if (preset === '30d') {
+    start = new Date(now.getTime() - 30 * 86_400_000);
+    end = null;
+  } else if (preset === 'all') {
+    start = null;
+    end = null;
+  } else if (preset === 'custom') {
+    start = parseDateBoundary(startDate, false);
+    end = parseDateBoundary(endDate, true);
+    if (start && end && start.getTime() > end.getTime()) {
+      const tmp = start;
+      start = end;
+      end = tmp;
+    }
+  }
+
+  return {
+    datePreset: preset,
+    start,
+    end,
+    startDate: start ? start.toISOString() : null,
+    endDate: end ? end.toISOString() : null,
+  };
+}
+
+function formatProviderLabel(provider) {
+  const p = String(provider || '').trim().toLowerCase();
+  if (!p) return null;
+  if (['zai', 'vps_engine', 'vps', 'api_platform', 'vps_hybrid_brain', 'vps_fallback', 'vps_fast_path'].includes(p)) {
+    return 'Provedor ZAI / API Platform';
+  }
+  if (p === 'ollama') return 'Ollama Local';
+  if (p === 'openai') return 'OpenAI';
+  if (p === 'groq') return 'Groq';
+  if (p === 'gemini' || p === 'google') return 'Google Gemini';
+  if (p === 'claude' || p === 'anthropic') return 'Anthropic Claude';
+  if (p === 'deepseek') return 'DeepSeek';
+  if (p === 'openrouter') return 'OpenRouter';
+  return p.toUpperCase();
 }
 
 async function ensureLogsFile() {
@@ -175,23 +258,41 @@ async function getLogs(store, sessionId, verifiedCompanyId) {
   }
 }
 
-async function getMetrics(store, sessionId, verifiedCompanyId) {
+async function getMetrics(store, sessionId, verifiedCompanyId, options = {}) {
   const companyId = requireCompany(verifiedCompanyId);
+  const { datePreset, start, end, startDate, endDate } = resolveDateRange(options || {});
+  const agentKey = options?.agentKey && String(options.agentKey).toLowerCase() !== 'all'
+    ? String(options.agentKey).trim()
+    : null;
+  const hasExplicitFilter = Boolean(
+    options && (
+      (options.datePreset && String(options.datePreset).toLowerCase() !== 'today') ||
+      options.startDate ||
+      options.endDate ||
+      agentKey
+    )
+  );
+
   let tokensToday = 0;
   let tokensTotal = 0;
   let tokens30d = 0;
   let promptTokensToday = 0;
   let completionTokensToday = 0;
   let messagesToday = 0;
+  let repliesInPeriod = 0;
+  let tokensInPeriod = 0;
+  let promptTokensInPeriod = 0;
+  let completionTokensInPeriod = 0;
   let estimatedCostToday = null;
   let avgLatencyMs = null;
   let memoryFacts = 0;
+  let providerLabel = null;
   let tokensPerConversation = {};
 
   if (store?.databaseEnabled !== false) {
     try {
       // 1. Get tokens consumed today + cumulative from ai_logs
-      const scope = logScope(companyId, sessionId);
+      const scope = logScope(companyId, sessionId, agentKey);
       const todayRes = await query(`SELECT COALESCE(SUM(a.total_tokens), 0) AS total,
         COALESCE(SUM(a.prompt_tokens), 0) AS prompt, COALESCE(SUM(a.completion_tokens), 0) AS completion,
         COALESCE(SUM(a.estimated_cost_usd), 0) AS total_cost,
@@ -253,6 +354,89 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
         }
       }
 
+      // 1b. Period-scoped aggregation (respects datePreset / startDate / endDate / agentKey)
+      if (!hasExplicitFilter) {
+        repliesInPeriod = messagesToday;
+        tokensInPeriod = tokensToday;
+        promptTokensInPeriod = promptTokensToday;
+        completionTokensInPeriod = completionTokensToday;
+      } else {
+        const periodParams = [...scope.params];
+        let periodWhere = '';
+        if (start) {
+          periodParams.push(start.toISOString());
+          periodWhere += ` AND a.timestamp >= $${periodParams.length}`;
+        }
+        if (end) {
+          periodParams.push(end.toISOString());
+          periodWhere += ` AND a.timestamp <= $${periodParams.length}`;
+        }
+
+        const periodRes = await query(
+          `SELECT COALESCE(SUM(a.total_tokens), 0) AS total,
+                  COALESCE(SUM(a.prompt_tokens), 0) AS prompt,
+                  COALESCE(SUM(a.completion_tokens), 0) AS completion,
+                  COUNT(*)::int AS count
+           ${scope.sql}${periodWhere}`,
+          periodParams
+        );
+        if (periodRes.rows.length > 0) {
+          tokensInPeriod = Number(periodRes.rows[0].total || 0);
+          promptTokensInPeriod = Number(periodRes.rows[0].prompt || 0);
+          completionTokensInPeriod = Number(periodRes.rows[0].completion || 0);
+          repliesInPeriod = Number(periodRes.rows[0].count || 0);
+        }
+
+        if (repliesInPeriod === 0 || tokensInPeriod === 0) {
+          try {
+            const msgParams = [companyId, sessionId && sessionId !== 'all' ? sessionId : null];
+            let msgWhere = '';
+            if (start) {
+              msgParams.push(start.toISOString());
+              msgWhere += ` AND COALESCE(created_at, timestamp) >= $${msgParams.length}`;
+            }
+            if (end) {
+              msgParams.push(end.toISOString());
+              msgWhere += ` AND COALESCE(created_at, timestamp) <= $${msgParams.length}`;
+            }
+            const aiMsgPeriodRes = await query(
+              `SELECT
+                 COUNT(*)::int AS count,
+                 COALESCE(SUM(LENGTH(COALESCE(text, content, ''))), 0)::int AS total_chars
+               FROM messages
+               WHERE (LOWER(COALESCE(sender, '')) IN ('ai', 'bot', 'assistant') OR message_origin = 'ai')
+                 AND ($1::text IS NULL OR company_id = $1)
+                 AND ($2::text IS NULL OR session_id = $2)${msgWhere}`,
+              msgParams
+            );
+            if (aiMsgPeriodRes?.rows?.[0]) {
+              const aiMsgCount = Number(aiMsgPeriodRes.rows[0].count || 0);
+              const totalChars = Number(aiMsgPeriodRes.rows[0].total_chars || 0);
+              if (aiMsgCount > 0) {
+                const estComp = Math.ceil(totalChars / 4);
+                const estPrompt = aiMsgCount * 1250;
+                completionTokensInPeriod = Math.max(completionTokensInPeriod, estComp);
+                promptTokensInPeriod = Math.max(promptTokensInPeriod, estPrompt);
+                tokensInPeriod = promptTokensInPeriod + completionTokensInPeriod;
+                repliesInPeriod = Math.max(repliesInPeriod, aiMsgCount);
+              }
+            }
+          } catch (msgPeriodErr) {
+            console.warn('[aiLogService] Failed to query period messages for token estimation:', msgPeriodErr.message);
+          }
+        }
+      }
+
+      try {
+        const provRes = await query(
+          `SELECT a.provider ${scope.sql} ORDER BY a.timestamp DESC LIMIT 1`,
+          scope.params
+        );
+        if (provRes?.rows?.[0]?.provider) {
+          providerLabel = formatProviderLabel(provRes.rows[0].provider);
+        }
+      } catch { /* ignore */ }
+
       // 2. Query actual count of operational memory facts from agent_memory_nodes
       try {
         const memRes = await query(
@@ -294,6 +478,14 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
         completionTokensToday,
         messagesToday,
         aiResponsesToday: messagesToday,
+        repliesInPeriod,
+        tokensInPeriod,
+        promptTokensInPeriod,
+        completionTokensInPeriod,
+        datePreset,
+        startDate,
+        endDate,
+        providerLabel,
         estimatedCostToday,
         memoryFacts,
         aiMemories: memoryFacts,
@@ -309,6 +501,10 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
       promptTokensToday = 0;
       completionTokensToday = 0;
       messagesToday = 0;
+      repliesInPeriod = 0;
+      tokensInPeriod = 0;
+      promptTokensInPeriod = 0;
+      completionTokensInPeriod = 0;
       tokensPerConversation = {};
     }
   }
@@ -317,21 +513,40 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
   try {
     await ensureLogsFile();
     const content = await fs.readFile(logsFilePath, 'utf8');
-    const logs = scopedLogs(JSON.parse(content || '[]'), companyId, sessionId);
+    const logs = scopedLogs(JSON.parse(content || '[]'), companyId, sessionId, agentKey);
     const todayStr = new Date().toISOString().split('T')[0];
 
     logs.forEach((log) => {
       if (sessionId && sessionId !== 'all' && log.sessionId !== sessionId) {
         return;
       }
+      const logTokens = Number(log.totalTokens) || 0;
+      tokensTotal += logTokens;
+      const logTime = new Date(log.timestamp).getTime();
       const logDate = String(log.timestamp || '').split('T')[0];
+      if (!Number.isNaN(logTime) && logTime >= Date.now() - 30 * 86_400_000) {
+        tokens30d += logTokens;
+      }
       if (logDate === todayStr) {
-        tokensToday += Number(log.totalTokens) || 0;
+        tokensToday += logTokens;
         promptTokensToday += Number(log.promptTokens) || 0;
         completionTokensToday += Number(log.completionTokens) || 0;
         messagesToday += 1;
       }
-      if (log.conversationId && new Date(log.timestamp).getTime() >= Date.now() - 30 * 24 * 60 * 60 * 1000) {
+      if (!Number.isNaN(logTime)) {
+        const inStart = !start || logTime >= start.getTime();
+        const inEnd = !end || logTime <= end.getTime();
+        if (inStart && inEnd) {
+          tokensInPeriod += Number(log.totalTokens) || 0;
+          promptTokensInPeriod += Number(log.promptTokens) || 0;
+          completionTokensInPeriod += Number(log.completionTokens) || 0;
+          repliesInPeriod += 1;
+          if (!providerLabel && log.provider) {
+            providerLabel = formatProviderLabel(log.provider);
+          }
+        }
+      }
+      if (log.conversationId && logTime >= Date.now() - 30 * 24 * 60 * 60 * 1000) {
         tokensPerConversation[log.conversationId] = (tokensPerConversation[log.conversationId] || 0) + (Number(log.totalTokens) || 0);
       }
     });
@@ -346,6 +561,14 @@ async function getMetrics(store, sessionId, verifiedCompanyId) {
     promptTokensToday,
     completionTokensToday,
     messagesToday,
+    repliesInPeriod,
+    tokensInPeriod,
+    promptTokensInPeriod,
+    completionTokensInPeriod,
+    datePreset,
+    startDate,
+    endDate,
+    providerLabel,
     tokensPerConversation,
     aiResponsesToday: messagesToday,
     estimatedCostToday: null,
@@ -362,4 +585,6 @@ module.exports = {
   saveLogEntry,
   getLogs,
   getMetrics,
+  resolveDateRange,
+  formatProviderLabel,
 };

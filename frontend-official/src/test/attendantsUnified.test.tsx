@@ -233,7 +233,8 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
     let resolveReply: (value: any) => void = () => {};
     vi.mocked(apiService.testAIMessage).mockReturnValueOnce(new Promise(resolve => { resolveReply = resolve; }));
     await renderPage();
-    const sandboxAccordion = document.querySelector<HTMLElement>('[aria-controls="chat-sandbox-content"]');
+    await act(async () => (document.querySelector('[data-attendant-card="camila"]') as HTMLElement).click());
+    const sandboxAccordion = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]');
     await act(async () => sandboxAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     const input = document.querySelector('input[placeholder^="Pergunte algo"]') as HTMLInputElement;
     await act(async () => {
@@ -312,22 +313,28 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
 
     const attendantSelector = document.querySelector<HTMLSelectElement>("#attendant-selector");
     expect(attendantSelector?.tagName).toBe("SELECT");
-    expect(attendantSelector?.value).toBe("camila");
+    expect(attendantSelector?.value).toBe("");
     expect(attendantSelector?.options.length).toBeGreaterThan(2);
     const managementDetails = Array.from(document.querySelectorAll("details")).find((details) =>
       details.querySelector("summary")?.textContent?.includes("Gerenciar vínculos")
     );
     expect(managementDetails?.open).toBe(false);
+
+    // Open Camila configuration via Editar button
+    const camilaCard = document.querySelector('[data-attendant-card="camila"]')!;
+    const camilaEditBtn = Array.from(camilaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => camilaEditBtn.click());
+    expect(attendantSelector?.value).toBe("camila");
     expect(document.body.textContent).toContain("Avatar Studio 2.5D");
-    expect(document.querySelector('[class*="h-[300px]"]')).not.toBeNull();
     const selectorPanel = document.querySelector<HTMLElement>('[aria-label="Seleção de atendente"]');
     expect(selectorPanel?.className).toContain("md:grid-cols");
     const avatarAccordion = document.querySelector<HTMLElement>('[aria-controls="avatar-studio-content"]');
-    expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("true");
-    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector('[class*="h-[300px]"]')).not.toBeNull();
+    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("false");
 
     // Workstation status
     expect(text).toContain("Aguardando conversa");

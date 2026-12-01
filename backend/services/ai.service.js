@@ -249,15 +249,19 @@ function compileSystemPrompt(agent, store, contact = null) {
   // 4. CONTEXTO DA EMPRESA E LOJA (Preservado rigorosamente tanto em produção quanto em simulação)
   compiled += `[CONTEXTO DA EMPRESA E LOJA]\n`;
   const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || 'Atendimento Comercial e Vendas';
-  const policies = store?.policies || store?.deliveryPolicy || agent?.policies || 'Garantia legal conforme normas vigentes. Frete sob consulta de CEP e região. Condições de pagamento: 5% de desconto no PIX ou até 12x no cartão.';
+  const policies = store?.policies || store?.deliveryPolicy || agent?.policies || '';
   const storeAddress = store?.address || store?.location || agent?.storeAddress || '';
   const storePhone = store?.phone || store?.contactPhone || agent?.storePhone || '';
-  const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : 'Segunda a Sexta das 07:30 às 18:00 e Sábados das 08:00 às 13:00');
+  const storeWebsite = store?.website || agent?.website || '';
+  const storeInstagram = store?.instagram || agent?.instagram || '';
+  const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : '');
 
   compiled += `- Nome Oficial da Loja: ${companyName}\n`;
   compiled += `- Ramo e Descrição: ${companyDesc}\n`;
   if (storeAddress) compiled += `- Endereço Oficial da Loja: ${storeAddress}\n`;
   if (storePhone) compiled += `- Telefone / Contato Oficial: ${storePhone}\n`;
+  if (storeWebsite) compiled += `- Site / Canal Oficial: ${storeWebsite}\n`;
+  if (storeInstagram) compiled += `- Instagram Oficial: ${storeInstagram}\n`;
   if (storeHours) compiled += `- Horário de Funcionamento Oficial: ${storeHours}\n`;
   if (policies) compiled += `- Políticas da Loja (Frete/Troca/Pagamento): ${policies}\n`;
   const storeKnowledge = store?.knowledge || store?.knowledgeBase || store?.aiConfig?.knowledgeBase || '';
@@ -277,16 +281,21 @@ function compileSystemPrompt(agent, store, contact = null) {
     compiled += `Serviços:\n${srv}\n\n`;
   }
   compiled += `[DIRETRIZ COMERCIAL DO CATÁLOGO]\n`;
-  compiled += `- Ao responder sobre o que vende, catálogo ou itens, mencione os produtos reais cadastrados acima para esta loja.\n`;
-  compiled += `- Se o cliente perguntar por itens não cadastrados nesta loja, informe com cortesia e honestidade que o item não consta no catálogo da ${companyName}.\n\n`;
+  compiled += `- Ao responder sobre o que vende, catálogo ou itens, mencione apenas os produtos reais cadastrados acima para esta loja.\n`;
+  compiled += `- Se o cliente perguntar por canais da loja (ex.: site e Instagram) e apenas parte deles existir (ex.: apenas Instagram cadastrado), informe diretamente o canal oficial cadastrado sem inventar URLs inexistentes e sem pausar o atendimento.\n`;
+  compiled += `- Se o cliente pedir produto, serviço ou orçamento sem preço cadastrado no catálogo/regras da ${companyName}, NUNCA invente ou chute valores: informe com cortesia que vai confirmar com a equipe.\n\n`;
+
+  if (contact?.catalogPricingPrompt) {
+    compiled += `${contact.catalogPricingPrompt}\n\n`;
+  }
 
   // 6. FAQ & DÚVIDAS FREQUENTES
-  if (agent?.faq && !contact?.isTest) {
+  if (agent?.faq && !contact?.compactMode) {
     compiled += `[FAQ & DÚVIDAS FREQUENTES]\n${agent.faq}\n\n`;
   }
 
   // 7. REGRAS DE NEGÓCIO CUSTOMIZADAS
-  if ((agent?.rules || agent?.hours || store?.aiConfig?.businessHours) && !contact?.isTest) {
+  if ((agent?.rules || agent?.hours || store?.aiConfig?.businessHours) && !contact?.compactMode) {
     compiled += `[REGRAS DE NEGÓCIO CUSTOMIZADAS]\n`;
     if (agent?.rules) compiled += `- Regras Customizadas: ${agent.rules}\n`;
     const businessHoursSettings = store?.aiConfig?.businessHours || {};
@@ -323,7 +332,7 @@ function compileSystemPrompt(agent, store, contact = null) {
       }
     }
   }
-  if (agent?.memory && !contact?.isTest) {
+  if (agent?.memory && !contact?.compactMode) {
     compiled += `- INSTRUÇÕES DE APRENDIZADO E MEMÓRIA DO ATENDENTE (PRIORIDADE ALTA):\n  ${agent.memory.replace(/\n/g, '\n  ')}\n`;
     compiled += `  (Regra: Aja como se sempre soubesse essas informações. Use-as de forma natural se o cliente perguntar sobre redes sociais, site, ou se o contexto exigir recomendações baseadas nessas dicas.)\n`;
   }
@@ -340,7 +349,7 @@ function compileSystemPrompt(agent, store, contact = null) {
   compiled += `\n`;
 
   // 9. DIRETRIZES DE TRANSBORDO HUMANO
-  if (!contact?.isTest) {
+  if (!contact?.compactMode) {
     compiled += `[DIRETRIZES DE TRANSBORDO HUMANO]\n`;
     if (agent?.escalationActive) {
       compiled += `- Transbordo Ativo: Sim\n`;
@@ -527,9 +536,11 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
 
   let knowledge = '';
   let resolvedStore = null;
+  let dbProducts = [];
   let allQuickReplies = [];
   let bestQuickReplyMatch = null;
   let evolutionaryLearnings = [];
+  const explicitAgentPassed = Boolean(String(agentKey || agentName || '').trim());
 
   if (!compactComparator) {
     if (sessionId) {
@@ -538,14 +549,13 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       } catch (_) {}
     }
 
+    if (sessionId) {
+      knowledge = await aiAgentService.sessionKnowledge(resolvedCompanyId, sessionId).catch(() => '');
+    }
+
     try {
       const { query: dbQuery } = require('../src/infrastructure/config/database');
-      let targetStoreId = finalAgent?.storeId || null;
-      if (sessionId) {
-        knowledge = await aiAgentService.sessionKnowledge(resolvedCompanyId, sessionId).catch(() => '');
-        const prof = (await dbQuery('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2', [resolvedCompanyId, sessionId])).rows[0];
-        if (prof?.store_id) targetStoreId = prof.store_id;
-      }
+      let targetStoreId = (explicitAgentPassed || agent?.storeId) ? (finalAgent?.storeId || null) : null;
       if (!targetStoreId && finalAgent?.id) {
         const assign = (await dbQuery('SELECT store_id FROM store_attendant_assignments WHERE company_id=$1 AND attendant_id=$2 AND is_primary=true LIMIT 1', [resolvedCompanyId, finalAgent.id])).rows[0];
         if (assign?.store_id) targetStoreId = assign.store_id;
@@ -560,17 +570,27 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
         `, [resolvedCompanyId, keyToSearch])).rows[0];
         if (assignByKey?.store_id) targetStoreId = assignByKey.store_id;
       }
+      if (sessionId) {
+        const prof = (await dbQuery('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2', [resolvedCompanyId, sessionId])).rows[0];
+        if (!targetStoreId && prof?.store_id) targetStoreId = prof.store_id;
+      }
+      if (!targetStoreId && finalAgent?.storeId) {
+        targetStoreId = finalAgent.storeId;
+      }
       if (targetStoreId) {
         resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 AND id=$2', [resolvedCompanyId, targetStoreId])).rows[0] || null;
+        const storeKnowledge = await aiAgentService.getStoreKnowledge(resolvedCompanyId, targetStoreId).catch(() => '');
+        if (storeKnowledge) knowledge = storeKnowledge;
       }
       if (!resolvedStore) {
         resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0] || null;
       }
       if (resolvedStore) {
         const productBrain = require('./productBrain');
-        const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 12 });
+        const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 60 });
         if (prods && prods.length > 0) {
-          const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} (R$ ${p.pixPrice.toFixed(2)} no PIX 5% OFF) [Estoque: ${p.stock} un]`).join('\n');
+          dbProducts = prods;
+          const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} [Estoque: ${p.stock} un]`).join('\n');
           resolvedStore.products = prodsText;
           if (!resolvedStore.catalog_summary) {
             resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
@@ -601,7 +621,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
            AND COALESCE(status, 'active') = 'active'
            AND node_type IN ('evolution_insight', 'learned_pattern', 'topic', 'preference', 'product', 'commercial_rule', 'pricing_condition')
          ORDER BY weight DESC, last_seen_at DESC LIMIT 5`,
-        [resolvedCompanyId, finalAgent?.key || agentKey || 'camila', sharedNodeTypes]
+        [resolvedCompanyId, finalAgent?.key || agentKey || 'default', sharedNodeTypes]
       );
       evolutionaryLearnings = learnRes.rows.map(r => r.content).filter(Boolean);
     } catch (_) {}
@@ -617,6 +637,21 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const recentBotReplies = aiAntiRepetitionService.extractRecentBotReplies(slicedHistory, 10);
   const hasPastBotMessages = slicedHistory.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
 
+  const isTestProbe = /^(responda apenas|teste de conex|ping)/i.test(String(message || '').trim());
+  let catalogPricing = null;
+  if (!compactComparator && !isTestProbe && message) {
+    try {
+      const catalogPricingEngine = require('./catalogPricingEngine');
+      catalogPricing = catalogPricingEngine.analyzeMessagePricing({
+        message,
+        history: slicedHistory,
+        dbProducts,
+        agent: finalAgent,
+        store: resolvedStore,
+      });
+    } catch (_) {}
+  }
+
   const contactForCompile = {
     verifiedQuickReplies: bestQuickReplyMatch ? [bestQuickReplyMatch] : [],
     matchedCapability: bestQuickReplyMatch,
@@ -627,6 +662,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     hasPastBotMessages,
     recentBotReplies,
     evolutionaryLearnings: evolutionaryLearnings.slice(0, 3),
+    catalogPricingPrompt: catalogPricing?.promptBlock || '',
+    compactMode: Boolean(compactComparator),
     isTest: true,
   };
 
@@ -646,14 +683,13 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const memoriesUsed = matchedAgent?.memory || 'Memórias oficiais da loja e grafo ativo';
   const rulesTriggered = matchedAgent?.rules || 'Diretrizes oficiais do atendente e catálogo';
 
-  const isTestProbe = /^(responda apenas|teste de conex|ping)/i.test(String(message || '').trim());
   const normTestMsg = String(message || '').toLowerCase();
   const isMediaOnlyRequest = /^(manda|envia|toca|mostra)\s+(o\s+|a\s+)?([aá]udio|foto|imagem|v[ií]deo|cat[aá]logo)\b/i.test(normTestMsg);
 
   if (isMediaOnlyRequest && !isTestProbe && message && !dryRun) {
     try {
       const aiLocalBrainService = require('./aiLocalBrainService');
-      const fastMatch = await aiLocalBrainService.queryLocalBrain(finalAgent?.key || agentKey || 'camila', resolvedCompanyId, message, {
+      const fastMatch = await aiLocalBrainService.queryLocalBrain(finalAgent?.key || agentKey || 'default', resolvedCompanyId, message, {
         bestQuickReplyMatch,
         agent: finalAgent,
         history,
@@ -711,7 +747,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     ],
     temperature: compiledBehavior.temperature ?? 0.6,
     maxTokens: compiledBehavior.maxTokens,
-    timeoutMs: Math.min(Number(timeoutMs) || 12000, 15000),
+    timeoutMs: Math.min(Number(timeoutMs) || 30000, 90000),
     dryRun: Boolean(dryRun),
   });
 
@@ -729,9 +765,57 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       });
 
       if (fallbackResponse) {
+        let finalFallbackReply = fallbackResponse;
+        let fbCircuitBreakerTriggered = false;
+        let fbCircuitBreakerReason = null;
+        let fbNeedsHuman = false;
+        let fbMissingCatalogItem = catalogPricing?.missingItems?.[0] || null;
+        let fbLearningEventCreated = false;
+        let fbLearningEventId = null;
+
+        if (!isTestProbe && !compactComparator) {
+          try {
+            const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
+              candidateReply: finalFallbackReply,
+              recentBotReplies,
+              customerMessage: message,
+              history: slicedHistory,
+              catalogAnalysis: catalogPricing,
+            });
+            if (evalResult.circuitBreakerTriggered) {
+              fbCircuitBreakerTriggered = true;
+              fbCircuitBreakerReason = evalResult.circuitBreakerReason;
+              fbNeedsHuman = true;
+              fbMissingCatalogItem = evalResult.missingCatalogItem || fbMissingCatalogItem;
+              finalFallbackReply = evalResult.handoffReply || aiAntiRepetitionService.GRACEFUL_HANDOFF_MESSAGE;
+              if (
+                !dryRun &&
+                message &&
+                String(message).trim().length > 3 &&
+                ['unknown_answer', 'unknown_catalog_item'].includes(fbCircuitBreakerReason)
+              ) {
+                try {
+                  const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
+                  const resEvt = await agentLearningRepo.createLearningEventIdempotent({
+                    agentKey: finalAgent?.key || agentKey || 'default',
+                    eventType: 'unanswered',
+                    customerQuestion: String(message).trim(),
+                    aiResponse: finalFallbackReply,
+                    companyId: resolvedCompanyId,
+                  });
+                  fbLearningEventCreated = Boolean(resEvt?.created);
+                  fbLearningEventId = resEvt?.event?.id || null;
+                } catch (_) {}
+              }
+            } else if (evalResult.sanitizedReply) {
+              finalFallbackReply = evalResult.sanitizedReply;
+            }
+          } catch (_) {}
+        }
+
         const totalMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
         const promptTokens = Math.max(35, Math.ceil((fullPrompt?.length || 240) / 4));
-        const completionTokens = Math.max(25, Math.ceil((fallbackResponse?.length || 160) / 4));
+        const completionTokens = Math.max(25, Math.ceil((finalFallbackReply?.length || 160) / 4));
         const totalTokens = promptTokens + completionTokens;
 
         const fallbackTelemetry = {
@@ -762,7 +846,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
           model: 'persona_engine_v2',
           routingMode: requestedRoutingMode,
           credentialScope: 'system_local',
-          response: fallbackResponse,
+          response: finalFallbackReply,
           responseTimeMs: totalMonotonicMs,
           promptTokens,
           completionTokens,
@@ -777,6 +861,20 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
           memoriesUsed,
           rulesTriggered: 'Cérebro Híbrido ZAPAI: Inteligência Local Ativa (Resiliência Total)',
           externalProviderError: routerExec.error || null,
+          circuitBreakerTriggered: fbCircuitBreakerTriggered,
+          circuitBreakerReason: fbCircuitBreakerReason,
+          needsHuman: fbNeedsHuman,
+          missingCatalogItem: fbMissingCatalogItem,
+          learningEventCreated: fbLearningEventCreated,
+          learningEventId: fbLearningEventId,
+          catalogPricing: catalogPricing ? {
+            matchedItems: catalogPricing.matchedItems,
+            ambiguousMatches: catalogPricing.ambiguousMatches,
+            missingItems: catalogPricing.missingItems,
+            productsSubtotal: catalogPricing.productsSubtotal,
+            freight: catalogPricing.freight,
+            orderTotal: catalogPricing.orderTotal,
+          } : null,
         };
       }
     } catch (fallbackErr) {
@@ -883,15 +981,76 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       }
     }
     console.log('[AI testAIConnection BEFORE sanitize]:', JSON.stringify(replyClean));
-    try {
-      const aiAntiRepetitionService = require('./aiAntiRepetitionService');
-      const testBotReplies = aiAntiRepetitionService.extractRecentBotReplies(history, 20);
-      replyClean = aiAntiRepetitionService.sanitizeAndVaryBotReply(replyClean, testBotReplies);
-    } catch (_) {}
+    let testCircuitBreakerTriggered = false;
+    let testCircuitBreakerReason = null;
+    let testNeedsHuman = false;
+    let testMissingCatalogItem = catalogPricing?.missingItems?.[0] || null;
+    let learningEventCreated = false;
+    let learningEventId = null;
+
+    if (!isTestProbe && !compactComparator) {
+      try {
+        const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
+          candidateReply: replyClean,
+          recentBotReplies,
+          customerMessage: message,
+          history: slicedHistory,
+          catalogAnalysis: catalogPricing,
+        });
+        if (evalResult.circuitBreakerTriggered) {
+          testCircuitBreakerTriggered = true;
+          testCircuitBreakerReason = evalResult.circuitBreakerReason;
+          testNeedsHuman = true;
+          testMissingCatalogItem = evalResult.missingCatalogItem || testMissingCatalogItem;
+          replyClean = evalResult.handoffReply || aiAntiRepetitionService.GRACEFUL_HANDOFF_MESSAGE;
+
+          if (
+            !dryRun &&
+            message &&
+            String(message).trim().length > 3 &&
+            ['unknown_answer', 'unknown_catalog_item'].includes(testCircuitBreakerReason)
+          ) {
+            try {
+              const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
+              const resEvt = await agentLearningRepo.createLearningEventIdempotent({
+                agentKey: finalAgent?.key || agentKey || 'default',
+                eventType: 'unanswered',
+                customerQuestion: String(message).trim(),
+                aiResponse: replyClean,
+                companyId: resolvedCompanyId,
+              });
+              learningEventCreated = Boolean(resEvt?.created);
+              learningEventId = resEvt?.event?.id || null;
+            } catch (_) {}
+          }
+        } else {
+          replyClean = evalResult.sanitizedReply;
+        }
+      } catch (_) {}
+    }
+
     console.log('[AI testAIConnection AFTER sanitize]:', JSON.stringify(replyClean));
-    result.response = enforceResponseWordLimit(replyClean, { ...finalAgent, lastUserMessage: message });
+    result.response = testCircuitBreakerTriggered
+      ? replyClean
+      : enforceResponseWordLimit(replyClean, { ...finalAgent, lastUserMessage: message });
     console.log('[AI testAIConnection FINAL]:', JSON.stringify(result.response));
     result.analysis = analysisResult;
+    result.circuitBreakerTriggered = testCircuitBreakerTriggered;
+    result.circuitBreakerReason = testCircuitBreakerReason;
+    result.needsHuman = testNeedsHuman;
+    result.missingCatalogItem = testMissingCatalogItem;
+    result.learningEventCreated = learningEventCreated;
+    result.learningEventId = learningEventId;
+    if (catalogPricing) {
+      result.catalogPricing = {
+        matchedItems: catalogPricing.matchedItems,
+        ambiguousMatches: catalogPricing.ambiguousMatches,
+        missingItems: catalogPricing.missingItems,
+        productsSubtotal: catalogPricing.productsSubtotal,
+        freight: catalogPricing.freight,
+        orderTotal: catalogPricing.orderTotal,
+      };
+    }
 
     // Auto-preenchimento e formatação de mídia/resposta rápida para visualização no sandbox
     const normMsg = String(message || '').toLowerCase();
@@ -1185,7 +1344,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       promptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
-      agentName: resolvedAgent?.name || agentName || 'Camila',
+      agentName: resolvedAgent?.name || agentName || 'Atendente',
       memoriesUsed: ['Rota Rápida VPS: Memória Acoplada Multimodal (0ms)'],
       rulesTriggered: ['Fast Path Direto'],
     };
@@ -1297,6 +1456,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
   const officialKnowledge = memorySessionId ? await aiAgentService.sessionKnowledge(resolvedCompanyId, memorySessionId) : '';
 
   let resolvedStore = null;
+  let dbProducts = [];
   try {
     const { query: dbQuery } = require('../src/infrastructure/config/database');
     let targetStoreId = null;
@@ -1315,9 +1475,10 @@ async function processAI({ contact, history, message, store, agentName, companyI
     }
     if (resolvedStore) {
       const productBrain = require('./productBrain');
-      const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 12 });
+      const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 60 });
       if (prods && prods.length > 0) {
-        const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} (R$ ${p.pixPrice.toFixed(2)} no PIX) [Estoque: ${p.stock} un]`).join('\n');
+        dbProducts = prods;
+        const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} [Estoque: ${p.stock} un]`).join('\n');
         resolvedStore.products = prodsText;
         if (!resolvedStore.catalog_summary) {
           resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
@@ -1327,6 +1488,18 @@ async function processAI({ contact, history, message, store, agentName, companyI
   } catch (_stErr) {
     // Non-blocking fallback
   }
+
+  let catalogPricing = null;
+  try {
+    const catalogPricingEngine = require('./catalogPricingEngine');
+    catalogPricing = catalogPricingEngine.analyzeMessagePricing({
+      message,
+      history: slicedHistory,
+      dbProducts,
+      agent: resolvedAgent,
+      store: resolvedStore,
+    });
+  } catch (_) {}
 
   let agentLevel = resolvedAgent?.level || 1;
   let agentLevelTitle = resolvedAgent?.levelTitle || null;
@@ -1347,7 +1520,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
-  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, {...contact,memoryContext:null})}${graphPromptToAdd}${evoPrompt}\n${require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
+  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${graphPromptToAdd}${evoPrompt}\n${require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages
@@ -1498,6 +1671,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
     let circuitBreakerTriggered = false;
     let circuitBreakerReason = null;
     let needsHuman = false;
+    let missingCatalogItem = catalogPricing?.missingItems?.[0] || null;
     let tagsToAdd = [];
 
     try {
@@ -1512,6 +1686,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
           neighborhood: contact?.neighborhood || contact?.conversationMemory?.commercial?.neighborhood,
           paymentPreference: contact?.conversationMemory?.commercial?.paymentPreference,
         },
+        catalogAnalysis: catalogPricing,
       });
 
       if (evalResult.circuitBreakerTriggered) {
@@ -1519,6 +1694,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
         circuitBreakerTriggered = true;
         circuitBreakerReason = evalResult.circuitBreakerReason;
         needsHuman = true;
+        missingCatalogItem = evalResult.missingCatalogItem || missingCatalogItem;
         tagsToAdd = evalResult.tagsToAdd || ['intervencao_humana', 'precisa_humano', 'delirio_evitado'];
         replyClean = evalResult.handoffReply;
       } else {
@@ -1635,7 +1811,13 @@ async function processAI({ contact, history, message, store, agentName, companyI
       circuitBreakerTriggered,
       circuitBreakerReason,
       needsHuman,
+      missingCatalogItem,
       tagsToAdd,
+      catalogPricing: catalogPricing ? {
+        isUnknownCatalogRequest: catalogPricing.isUnknownCatalogRequest,
+        missingItems: catalogPricing.missingItems,
+        matchedItems: catalogPricing.matchedItems,
+      } : null,
       analysis: analysisResult,
       quickReplyTriggered: analysisResult?.trigger_quick_reply || null,
       sendMedia: analysisResult?.send_media || null,
@@ -1662,7 +1844,13 @@ async function processAI({ contact, history, message, store, agentName, companyI
     });
 
     // -- AUTO LEARN (Self-Learning from API success) --
-    if (finalResult.response && finalResult.response.length >= 15 && message && message.length >= 15) {
+    if (
+      typeof aiLocalBrainService.autoLearn === 'function' &&
+      finalResult.response &&
+      finalResult.response.length >= 15 &&
+      message &&
+      message.length >= 15
+    ) {
       aiLocalBrainService.autoLearn(resolvedAgentKey, resolvedCompanyId, message, finalResult.response)
         .catch(err => console.error('[AI SERVICE] Auto-Learn error:', err.message));
     }

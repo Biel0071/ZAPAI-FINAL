@@ -976,7 +976,20 @@ app.get('/api/traces/stats', (_req, res) => {
 
 // ─── Phase 6: Enterprise Stabilization endpoints ───
 
-app.get('/api/ai/memory/search', async (req, res) => {
+function requireMemoryAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return sendSafeJson(res, { success: false, error: 'Autenticação da empresa obrigatória.' }, 401);
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return sendSafeJson(res, { success: false, error: 'Acesso administrativo da empresa obrigatório.' }, 403);
+  }
+  return next();
+}
+
+app.get('/api/ai/memory/search', requireMemoryAdmin, async (req, res) => {
   try {
     const query = req.query.q || req.query.query || '';
     const results = await aiMemoryEngine.searchPersisted(req.authTenantId,req.query.sessionId,query);
@@ -986,7 +999,7 @@ app.get('/api/ai/memory/search', async (req, res) => {
   }
 });
 
-app.get('/api/ai/memory/analytics', async (req, res) => {
+app.get('/api/ai/memory/analytics', requireMemoryAdmin, async (req, res) => {
   try {
     return sendSafeJson(res, { success: true, data: aiMemoryEngine.getMemoryAnalytics({conversationMemory:await aiMemoryEngine.searchPersisted(req.authTenantId,req.query.sessionId)}) });
   } catch (error) {
@@ -994,7 +1007,7 @@ app.get('/api/ai/memory/analytics', async (req, res) => {
   }
 });
 
-app.post('/api/ai/memory/flush', async (req, res) => {
+app.post('/api/ai/memory/flush', requireMemoryAdmin, async (req, res) => {
   try {
     await aiMemoryEngine.assertSession(req.authTenantId,req.body.sessionId);
     const flushed = await aiMemoryEngine.projectPending(req.authTenantId,req.body.sessionId);

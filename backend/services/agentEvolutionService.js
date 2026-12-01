@@ -41,6 +41,24 @@ function decrypt(text) {
 
 async function resolveProvider(store, companyId = 'default') {
   try {
+    const aiModelRouter = require('./aiModelRouter');
+    const candidates = await aiModelRouter.selectExecutionCandidates({
+      companyId,
+      routingMode: 'AUTO',
+      providerId: 'zai',
+    });
+    if (Array.isArray(candidates) && candidates.length > 0) {
+      const first = candidates[0];
+      return {
+        id: first.providerId || 'zai',
+        apiKey: first.apiKey || '',
+        model: first.modelId || 'qwen2.5:3b',
+        active: true,
+      };
+    }
+  } catch {}
+
+  try {
     const { rows } = await query(
       `SELECT * FROM provider_keys WHERE tenant_id = $1 AND enabled = TRUE LIMIT 1`,
       [companyId]
@@ -133,28 +151,17 @@ async function detectUnansweredQuestions(agentKey, companyId = 'default', option
       if (isUncertain) {
         const questionText = (prevMsg.content || '').trim();
         if (questionText.length > 5 && questionText.length < 500) {
-          const existing = await query(
-            `
-              SELECT id FROM agent_learning_events 
-              WHERE agent_key = $1 AND customer_question = $2 AND company_id = $3
-              LIMIT 1
-            `,
-            [agentKey, questionText, companyId]
-          );
-          
-          if (existing.rows.length === 0) {
-            await agentLearningRepo.createLearningEvent({
-              agentKey,
-              eventType: 'unanswered',
-              customerQuestion: questionText,
-              aiResponse: replyText,
-              contactPhone: prevMsg.phone,
-              contactName: prevMsg.lead_name,
-              conversationId: currentMsg.conversation_id,
-              companyId,
-            });
-            createdCount++;
-          }
+          const { created } = await agentLearningRepo.createLearningEventIdempotent({
+            agentKey,
+            eventType: 'unanswered',
+            customerQuestion: questionText,
+            aiResponse: replyText,
+            contactPhone: prevMsg.phone,
+            contactName: prevMsg.lead_name,
+            conversationId: currentMsg.conversation_id,
+            companyId,
+          });
+          if (created) createdCount++;
         }
       }
     }
@@ -361,35 +368,53 @@ async function applyAgentChanges(agentKey, changes, sourceDescription, changeTyp
   });
   return updatedPayload;
 }
-async function learnFromAnswer(eventId, humanAnswer, store, companyId = 'default') {
+async function learnFromAnswer(eventId, humanAnswer, store, companyId, explicitTargetField = null) {
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) {
+    throw Object.assign(new Error('Autenticação da empresa obrigatória.'), { status: 401 });
+  }
+
   const result = await query(
-    `SELECT * FROM agent_learning_events WHERE id = $1 LIMIT 1`,
-    [eventId]
+    `SELECT * FROM agent_learning_events WHERE id = $1 AND company_id = $2 LIMIT 1`,
+    [eventId, scopedCompanyId]
   );
   if (result.rows.length === 0) {
-    throw new Error('Evento de aprendizado não encontrado.');
+    throw Object.assign(new Error('Evento de aprendizado não encontrado nesta empresa.'), { status: 404 });
   }
   
   const event = result.rows[0];
-  const agentKey = event.agent_key;
-  
-  await aiAgentService.listAgents(companyId);
-  const agent = aiAgentService.getAgentsSync(companyId).find(a => a.key === agentKey);
+  const effectiveAnswer = String(humanAnswer || event.human_answer || '').trim();
+  if (!effectiveAnswer) {
+    throw Object.assign(new Error('A resposta humana é obrigatória para ensinar o atendente.'), { status: 400 });
+  }
+
+  await aiAgentService.listAgents(scopedCompanyId);
+  const companyAgents = aiAgentService.getAgentsSync(scopedCompanyId);
+  const agent = companyAgents.find(a => a.key === event.agent_key)
+    || companyAgents.find(a => a.active !== false && !a.isPlatformAssistant)
+    || companyAgents[0];
   if (!agent) {
     throw new Error('Atendente associado não encontrado.');
   }
-  
-  const provider = await resolveProvider(store, companyId);
-  if (!provider) {
-    throw new Error('Provedor de IA ativo não configurado.');
-  }
-  
-  const formatPrompt = `Você é um analista de dados especialista. Um cliente fez uma pergunta e o dono da empresa ensinou a resposta correta.
+  const agentKey = agent.key;
+
+  const normalizedExplicitField = ['faq', 'rules', 'products', 'memory'].includes(String(explicitTargetField || '').trim().toLowerCase())
+    ? String(explicitTargetField).trim().toLowerCase()
+    : null;
+  let targetField = normalizedExplicitField
+    || (/r\$\s*\d|pre[cç]o|valor|frete|milheiro|unidade|saco/i.test(effectiveAnswer) ? 'products' : 'faq');
+  let formattedContent = targetField === 'faq'
+    ? `P: ${event.customer_question}\nR: ${effectiveAnswer}`
+    : `${event.customer_question}: ${effectiveAnswer}`;
+
+  const provider = await resolveProvider(store, scopedCompanyId);
+  if (provider) {
+    const formatPrompt = `Você é um analista de dados especialista. Um cliente fez uma pergunta e o dono da empresa ensinou a resposta correta.
 Sua tarefa é formatar essa resposta de forma limpa para ser adicionada à base de conhecimento do atendente virtual.
 
 DADOS DA INTERAÇÃO:
 Pergunta do Cliente: "${event.customer_question}"
-Resposta do Dono: "${humanAnswer}"
+Resposta do Dono: "${effectiveAnswer}"
 
 Determine qual o melhor campo do atendente para armazenar essa informação ("faq" ou "rules" ou "products" ou "memory"). 
 Geralmente:
@@ -404,36 +429,34 @@ Retorne APENAS um bloco de código JSON válido contendo:
   "formattedContent": "conteúdo formatado de forma limpa. Se for FAQ, inclua em formato de Pergunta e Resposta clara. Ex: 'P: [Pergunta]\\nR: [Resposta]'"
 }`;
 
-  const formatResult = await testProviderConnection(provider, {
-    model: provider.model,
-    message: 'Formate a informação de treinamento.',
-    prompt: formatPrompt,
-    maxTokens: 1000,
-    temperature: 0.1,
-    timeoutMs: 30000,
-  });
-  
-  if (!formatResult.ok) {
-    throw new Error('Falha ao conectar com o provedor de IA para formatar a resposta.');
-  }
-  
-  let responseText = formatResult.response.trim();
-  if (responseText.startsWith('```json')) {
-    responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-  } else if (responseText.startsWith('```')) {
-    responseText = responseText.replace(/```/g, '').trim();
-  }
-  
-  let targetField = 'faq';
-  let formattedContent = '';
-  
-  try {
-    const parsed = JSON.parse(responseText);
-    targetField = parsed.targetField || 'faq';
-    formattedContent = parsed.formattedContent || '';
-  } catch (err) {
-    targetField = 'faq';
-    formattedContent = `P: ${event.customer_question}\nR: ${humanAnswer}`;
+    try {
+      const formatResult = await testProviderConnection(provider, {
+        model: provider.model,
+        message: 'Formate a informação de treinamento.',
+        prompt: formatPrompt,
+        maxTokens: 1000,
+        temperature: 0.1,
+        timeoutMs: 25000,
+      });
+
+      if (formatResult?.ok && formatResult.response) {
+        let responseText = formatResult.response.trim();
+        if (responseText.startsWith('```json')) {
+          responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
+        } else if (responseText.startsWith('```')) {
+          responseText = responseText.replace(/```/g, '').trim();
+        }
+        const parsed = JSON.parse(responseText);
+        if (parsed.formattedContent) {
+          if (!normalizedExplicitField && ['faq', 'rules', 'products', 'memory'].includes(parsed.targetField)) {
+            targetField = parsed.targetField;
+          }
+          formattedContent = parsed.formattedContent;
+        }
+      }
+    } catch (_) {
+      // Deterministic fallback above already populated targetField & formattedContent
+    }
   }
   
   const changes = {
@@ -448,7 +471,7 @@ Retorne APENAS um bloco de código JSON válido contendo:
     changes,
     `Pergunta respondida: "${event.customer_question}"`,
     'question_learned',
-    companyId
+    scopedCompanyId
   );
   
   await query(
@@ -458,9 +481,9 @@ Retorne APENAS um bloco de código JSON válido contendo:
           status = 'applied',
           applied_to_field = $3,
           resolved_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND company_id = $4
     `,
-    [eventId, humanAnswer, targetField]
+    [eventId, effectiveAnswer, targetField, scopedCompanyId]
   );
   
   return { targetField, formattedContent };

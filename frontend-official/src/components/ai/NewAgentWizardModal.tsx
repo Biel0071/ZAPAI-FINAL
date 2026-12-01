@@ -154,7 +154,7 @@ export function NewAgentWizardModal({
     if (visible) {
       setStep(1);
       if (defaultRole) setRole(defaultRole);
-      setName(defaultRole === "Suporte" ? "Rafael" : defaultRole === "Pós-venda" ? "Mariana" : "Camila");
+      setName("");
 
       // Fetch stores and sessions
       apiService.getStores().then((res) => {
@@ -275,7 +275,7 @@ export function NewAgentWizardModal({
 \n\nTom de atendimento: ${personality}. Seja prestativo e acolhedor. Não invente fatos comerciais.`
         : `Você é ${name.trim()}, atendente digital oficial da loja ${selectedStore?.name || "ZAI"}. Especialidade: ${role}. Atue com tom ${personality}, prestativo e acolhedor, tirando dúvidas com precisão comercial.`,
       promptTemplate: selectedTemplate ? { id: selectedTemplate.id, versionId: selectedTemplate.version_id, version: selectedTemplate.version } : null,
-      avatar: gender === "female" ? "/assets/evolution/camila_avatar.png" : "/assets/evolution/joao_avatar.png",
+      avatar: gender === "female" ? "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png" : "/assets/avatar_factory/catalog/sprite_r1_c1_clean.png",
       avatarConfig: {
         agentId: agentKey || `attendant-${Date.now()}`,
         name: name.trim(),
@@ -603,7 +603,7 @@ export function NewAgentWizardModal({
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">Nome do Atendente *</label>
                 <Input
-                  placeholder="Ex: Camila, Rafael, Mariana..."
+                  placeholder="Digite o nome do atendente (ex: Ana, Lucas, Sofia)..."
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="rounded-xl text-xs"
@@ -744,7 +744,7 @@ export function NewAgentWizardModal({
                 />
                 <div>
                   <p className="text-xs font-bold text-foreground">Atendente Feminina</p>
-                  <p className="text-[11px] text-muted-foreground">Modelo Camila (2.5D Chibi)</p>
+                  <p className="text-[11px] text-muted-foreground">Visual Feminino (3D/2.5D)</p>
                 </div>
               </div>
 
@@ -764,7 +764,7 @@ export function NewAgentWizardModal({
                 />
                 <div>
                   <p className="text-xs font-bold text-foreground">Atendente Masculino</p>
-                  <p className="text-[11px] text-muted-foreground">Modelo Rafael (2.5D Chibi)</p>
+                  <p className="text-[11px] text-muted-foreground">Visual Masculino (3D/2.5D)</p>
                 </div>
               </div>
             </div>
