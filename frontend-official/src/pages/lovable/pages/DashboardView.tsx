@@ -238,7 +238,7 @@ export function DashboardView({
   activeSessionName,
 }: DashboardViewProps) {
   const navigate = useNavigate();
-  const hasMappedRows = isSessionConnected && mapRows.length > 0;
+  const hasMappedRows = isSessionConnected && (mapRows.length > 0 || viewModel.map.leadPins.length > 0);
   const runtimeToneValue = viewModel.overviewCards?.[1]?.tone ?? "offline";
   const operationStatus: "healthy" | "reconnecting" | "attention" =
     isSessionConnected && runtimeToneValue === "online"
@@ -299,18 +299,17 @@ export function DashboardView({
         const matchAddress = pin.address.toLowerCase().includes(query);
         if (!matchName && !matchPhone && !matchAddress) return false;
       }
+      const ddd = pin.ddd || getPhoneDdd(pin.phone);
+      const meta = ddd ? DDD_METADATA[ddd] : undefined;
+      const region = pin.region || meta?.region;
+      const stateCode = pin.stateCode || meta?.stateCode;
       if (selectedGeoFilter.type === "region") {
-        const ddd = getPhoneDdd(pin.phone);
-        const meta = DDD_METADATA[ddd];
-        return meta && meta.region === selectedGeoFilter.value;
+        return region === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "state") {
-        const ddd = getPhoneDdd(pin.phone);
-        const meta = DDD_METADATA[ddd];
-        return meta && meta.stateCode === selectedGeoFilter.value;
+        return stateCode === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "ddd") {
-        const ddd = getPhoneDdd(pin.phone);
         return ddd === selectedGeoFilter.value;
       }
       return true;
@@ -335,6 +334,59 @@ export function DashboardView({
       hasExactCoords: boolean;
     }> = [];
     const seenIds = new Set<string>();
+
+    if (Array.isArray(viewModel.map.mappedLeads)) {
+      for (const lead of viewModel.map.mappedLeads) {
+        const convId = String(lead.id);
+        seenIds.add(convId);
+        const rawMappedPhone = lead.mapped_phone && !String(lead.mapped_phone).toLowerCase().includes("@lid")
+          ? lead.mapped_phone
+          : "";
+        const displayPhone = rawMappedPhone || lead.phone || "";
+        const ddd = lead.ddd || getPhoneDdd(displayPhone);
+        const meta = ddd ? DDD_METADATA[ddd] : null;
+        mapped.push({
+          id: convId,
+          pinId: `lead-pin-${convId}`,
+          name: lead.name || displayPhone || "Lead",
+          phone: displayPhone,
+          address: lead.address || (meta ? `${meta.stateName} (DDD ${ddd})` : "Brasil"),
+          ddd: ddd || "—",
+          state: lead.stateCode || meta?.stateCode || "—",
+          stateName: lead.stateName || meta?.stateName || "Brasil",
+          region: lead.region || meta?.region || "—",
+          funnelStage: lead.funnel_stage || "new_lead",
+          lat: Number(lead.lat ?? meta?.lat ?? 0),
+          lng: Number(lead.lng ?? meta?.lng ?? 0),
+          hasExactCoords: Boolean(lead.hasExactCoords),
+        });
+      }
+
+      for (const pin of viewModel.map.leadPins || []) {
+        const convId = pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", "");
+        if (seenIds.has(convId)) continue;
+        seenIds.add(convId);
+        const ddd = pin.ddd || getPhoneDdd(pin.phone || "");
+        const meta = ddd ? DDD_METADATA[ddd] : null;
+        mapped.push({
+          id: convId,
+          pinId: pin.id,
+          name: pin.name,
+          phone: pin.phone,
+          address: pin.address,
+          ddd: ddd || "—",
+          state: pin.stateCode || meta?.stateCode || "—",
+          stateName: pin.stateName || meta?.stateName || "Brasil",
+          region: pin.region || meta?.region || "—",
+          funnelStage: pin.funnelStage,
+          lat: pin.lat,
+          lng: pin.lng,
+          hasExactCoords: pin.hasExactCoords ?? false,
+        });
+      }
+
+      return mapped;
+    }
 
     for (const pin of viewModel.map.leadPins || []) {
       const convId = pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", "");
@@ -361,7 +413,10 @@ export function DashboardView({
     for (const c of viewModel.conversations || []) {
       const convId = String(c.id);
       if (seenIds.has(convId)) continue;
-      const ddd = getPhoneDdd(c.phone || "");
+      const rawPhone = c.phone || "";
+      const mappedPhone = (c as any).mapped_phone || (c as any).mappedPhone || "";
+      const effectivePhone = getPhoneDdd(rawPhone) ? rawPhone : (mappedPhone || rawPhone);
+      const ddd = getPhoneDdd(effectivePhone);
       const meta = ddd ? DDD_METADATA[ddd] : null;
       let lat = 0;
       let lng = 0;
@@ -383,8 +438,8 @@ export function DashboardView({
       mapped.push({
         id: convId,
         pinId: `lead-pin-${c.id}`,
-        name: c.contactName || c.phone || "Lead",
-        phone: c.phone || "",
+        name: c.contactName || effectivePhone || "Lead",
+        phone: effectivePhone,
         address: c.notes?.match(/Endereço de Entrega:\s*(.+)/i)?.[1]?.trim() || (meta ? `${meta.stateName} (DDD ${ddd})` : "Brasil"),
         ddd: ddd || "—",
         state: meta?.stateCode || "—",
@@ -398,7 +453,7 @@ export function DashboardView({
     }
 
     return mapped;
-  }, [viewModel.map.leadPins, viewModel.conversations]);
+  }, [viewModel.map.mappedLeads, viewModel.map.leadPins, viewModel.conversations]);
 
   const filteredRegionalLeads = useMemo(() => {
     return allLeadsInPeriod.filter((lead) => {
@@ -600,11 +655,21 @@ export function DashboardView({
     : "—";
 
   const closingLeads = useMemo(() => {
+    if (Array.isArray(viewModel.commercialMetrics?.topDeals)) {
+      return viewModel.commercialMetrics.topDeals.slice(0, 10).map((deal) => ({
+        id: String(deal.id),
+        contactName: deal.name || deal.phone,
+        phone: deal.phone || "",
+        funnel_stage: deal.funnel_stage,
+        lead_temperature: deal.lead_temperature,
+        status: deal.status,
+      })) as any[];
+    }
     return (viewModel.conversations || [])
       .filter((c) => isLeadClosed(c) || isLeadInDecision(c))
       .sort((a, b) => (isLeadClosed(a) ? -1 : 1))
       .slice(0, 10);
-  }, [viewModel.conversations]);
+  }, [viewModel.commercialMetrics?.topDeals, viewModel.conversations]);
 
   return (
     <div className="space-y-6">
@@ -996,8 +1061,8 @@ export function DashboardView({
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${isLeadClosed(lead) ? 'bg-success/10 text-success border-success/20' : 'bg-warning/10 text-warning border-warning/20'}`}>
-                              {isLeadClosed(lead) ? 'Fechado' : 'Negociação'}
+                            <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${(isLeadClosed(lead) || ["closed", "won"].includes(String(lead.status || "").toLowerCase())) ? 'bg-success/10 text-success border-success/20' : 'bg-warning/10 text-warning border-warning/20'}`}>
+                              {(isLeadClosed(lead) || ["closed", "won"].includes(String(lead.status || "").toLowerCase())) ? 'Fechado' : 'Negociação'}
                             </Badge>
                             <Button size="sm" variant="secondary" className="h-6 text-[9px] px-2 rounded-md" onClick={() => navigate(`/inbox?chatId=${lead.phone}`)}>
                               Abrir

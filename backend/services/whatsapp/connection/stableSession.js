@@ -45,6 +45,7 @@ const { buildInboundDebugPayload } = require('../inbound/debug');
 const {
   buildRealtimeDeduplicationKey,
   downloadMedia,
+  extractMessageLidPairs,
   formatInboundSavedMessage,
   persistInboundMessageFallback,
   persistRealtimeMessage,
@@ -1421,7 +1422,9 @@ async function createStableSession({
       session.connectedAt = Date.now();
       session.lastPingAt = Date.now();
       session.whatsAppName = sock.user?.name || null;
-      scanLidMapping(sock);
+      syncQuickRepliesFromBaileys(normalizedSessionName, session.companyId, { forceResync: false }).catch((qrSyncErr) => {
+        console.warn('[WHATSAPP_QUICK_REPLIES] Auto-sync on open warning:', qrSyncErr?.message || qrSyncErr);
+      });
       session.hasConflict = false;
       session.isBanned = false;
       session.lastDisconnectCode = null;
@@ -1942,7 +1945,12 @@ async function createStableSession({
         console.log(`[DEBUG_WHATSAPP]   m: ${m?.key?.id} -> JID=${m?.key?.remoteJid}, fromMe=${m?.key?.fromMe}`);
       }
     }
-    scanLidMapping(sock);
+    const upsertCompanyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const msgItem of messages || []) {
+      for (const [lidJid, pnJid] of extractMessageLidPairs(msgItem)) {
+        lidMapper.saveMapping(lidJid, pnJid, upsertCompanyId).catch(() => {});
+      }
+    }
     const batchCount = Array.isArray(messages) ? messages.length : 0;
 
     if (batchCount > 0) {
@@ -2663,9 +2671,19 @@ async function createStableSession({
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
 
     // 1. Ingest contacts to update names, pushNames, and profile info
+    if (Array.isArray(chats) && chats.length > 0) {
+      for (const chat of chats) {
+        if (chat && (chat.lidJid || chat.lid || chat.pnJid)) {
+          processContactForLidMapping(
+            { id: chat.id, lid: chat.lidJid || chat.lid, pnJid: chat.pnJid || chat.jid },
+            companyId
+          );
+        }
+      }
+    }
     if (Array.isArray(contacts) && contacts.length > 0) {
       for (const contact of contacts) {
-        processContactForLidMapping(contact);
+        processContactForLidMapping(contact, companyId);
       }
       contactsEngine.fullSync(contacts, normalizedSessionName, companyId, io || global.io).catch(() => {});
     }
@@ -2823,14 +2841,49 @@ async function createStableSession({
     }
   });
 
+  sock.ev.on('quick-replies.upsert', async (items) => {
+    const runImport = async () => {
+      try {
+        const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+        const { mapQuickReplyAction } = require('../labelsSync');
+        const entries = (Array.isArray(items) ? items : [items])
+          .filter(Boolean)
+          .map((item) => mapQuickReplyAction(item))
+          .filter(Boolean);
+        if (!entries.length) return;
+        const imported = await quickReplyService.importWhatsappQuickReplies(companyId, entries, {
+          sessionId: normalizedSessionName,
+        });
+        const activeIo = io || session.io || global.io;
+        if (activeIo && (imported.created || imported.updated || imported.deleted)) {
+          activeIo.emit('quick_replies:synced', {
+            sessionId: normalizedSessionName,
+            companyId,
+            extracted: entries.length,
+            ...imported,
+            source: 'whatsapp',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        console.warn('[WHATSAPP_QUICK_REPLIES] Error handling quick-replies.upsert:', err?.message || err);
+      }
+    };
+    const chained = Promise.resolve(session._pendingQuickReplyImport)
+      .catch(() => {})
+      .then(runImport);
+    session._pendingQuickReplyImport = chained;
+    await chained;
+  });
+
   // ── Contacts sync ──────────────────────────────────────────────────────
   sock.ev.on('contacts.set', ({ contacts = [] }) => {
     session.lastPingAt = Date.now();
     if (session.isDisposed || session.isClosing) return;
-    for (const contact of contacts || []) {
-      processContactForLidMapping(contact);
-    }
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const contact of contacts || []) {
+      processContactForLidMapping(contact, companyId);
+    }
     contactsEngine.fullSync(
       contacts || [],
       normalizedSessionName,
@@ -2844,10 +2897,10 @@ async function createStableSession({
   sock.ev.on('contacts.upsert', (contacts) => {
     session.lastPingAt = Date.now();
     if (session.isDisposed || session.isClosing) return;
-    for (const contact of contacts || []) {
-      processContactForLidMapping(contact);
-    }
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const contact of contacts || []) {
+      processContactForLidMapping(contact, companyId);
+    }
     contactsEngine.fullSync(
       contacts || [],
       normalizedSessionName,
@@ -2866,13 +2919,14 @@ async function createStableSession({
       store.contacts = Object.create(null);
     }
 
+    const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
     for (const contact of updates || []) {
       const id = contact?.id || '';
       if (!id) {
         continue;
       }
 
-      processContactForLidMapping(contact);
+      processContactForLidMapping(contact, companyId);
 
       store.contacts[id] = { ...(store.contacts[id] || {}), ...contact };
       const normalizedId = normalizeContactKey(id);
@@ -2882,7 +2936,6 @@ async function createStableSession({
     }
 
     // Sync through ContactsEngine pipeline (incremental + persist + emit)
-    const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
     contactsEngine.fullSync(
       updates || [],
       normalizedSessionName,
@@ -2950,56 +3003,107 @@ async function createStableSession({
 
 const lidMapper = require('../shared/lidMapper');
 
-function processContactForLidMapping(contact) {
-  if (!contact) return;
-  const id = contact.id || contact.jid || '';
-  const lid = contact.lid || '';
-  if (id && lid) {
-    const idIsLid = id.endsWith('@lid');
-    const lidIsLid = lid.endsWith('@lid');
-    const idIsJid = id.endsWith('@s.whatsapp.net');
-    const lidIsJid = lid.endsWith('@s.whatsapp.net');
+function processContactForLidMapping(contact, companyId = null) {
+  if (!contact || typeof contact !== 'object') return;
+  const candidates = [
+    contact.id,
+    contact.jid,
+    contact.pnJid,
+    contact.phone,
+    contact.lid,
+    contact.lidJid,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
 
-    let lidStr = null;
-    let jidStr = null;
+  const lidStr = candidates.find((v) => v.endsWith('@lid'))
+    || (contact.lid && /^\d{14,}$/.test(String(contact.lid).replace(/\D/g, '')) ? String(contact.lid) : null)
+    || (contact.lidJid && /^\d{14,}$/.test(String(contact.lidJid).replace(/\D/g, '')) ? String(contact.lidJid) : null);
 
-    if (idIsLid) lidStr = id;
-    if (lidIsLid) lidStr = lid;
-    if (idIsJid) jidStr = id;
-    if (lidIsJid) jidStr = lid;
+  const jidStr = candidates.find((v) => v.endsWith('@s.whatsapp.net') || v.endsWith('@c.us'))
+    || [contact.pnJid, contact.jid, contact.phone]
+      .map((v) => String(v || '').trim())
+      .find((v) => {
+        if (!v || v.includes('@')) return false;
+        const d = v.split(':')[0].replace(/\D/g, '');
+        return d.length >= 10 && d.length <= 13;
+      });
 
-    if (lidStr && jidStr) {
-      const lidDigits = lidStr.split('@')[0];
-      const jidDigits = jidStr.split('@')[0];
-      lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
+  if (lidStr && jidStr) {
+    const lidDigits = lidStr.split('@')[0].split(':')[0];
+    const jidDigits = jidStr.split('@')[0].split(':')[0];
+    if (lidDigits && jidDigits && lidDigits !== jidDigits) {
+      lidMapper.saveMapping(lidDigits, jidDigits, companyId).catch((err) => {
         console.error('[LID-MAPPER] Failed to save mapping:', err);
       });
     }
   }
 }
 
-function scanLidMapping(sockInstance) {
-  if (!sockInstance) return;
-  const mapping = sockInstance.lidMapping;
-  if (mapping) {
-    if (mapping instanceof Map) {
-      for (const [lid, jid] of mapping.entries()) {
-        const lidDigits = String(lid).split('@')[0];
-        const jidDigits = String(jid).split('@')[0];
-        lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
-          console.error('[LID-MAPPER] Failed to save mapping from Map:', err);
-        });
-      }
-    } else if (typeof mapping === 'object') {
-      for (const [lid, jid] of Object.entries(mapping)) {
-        const lidDigits = String(lid).split('@')[0];
-        const jidDigits = String(jid).split('@')[0];
-        lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
-          console.error('[LID-MAPPER] Failed to save mapping from Object:', err);
-        });
-      }
+async function syncQuickRepliesFromBaileys(sessionId = DEFAULT_SESSION, companyId = null, options = {}) {
+  const normalizedSessionId = normalizeSessionName(sessionId || DEFAULT_SESSION);
+  const session = activeSessions[normalizedSessionId];
+  if (!session || session.isDisposed || session.isClosing || !session.sock || typeof session.sock.resyncAppState !== 'function') {
+    return { success: false, connected: false, reason: 'session_not_connected', synced: false };
+  }
+
+  const isConnected = session.status === 'connected' || Boolean(session.sock?.user?.id);
+  if (!isConnected) {
+    return { success: false, connected: false, reason: 'session_not_connected', synced: false };
+  }
+
+  const resolvedCompanyId = String(companyId || session.companyId || process.env.DEFAULT_COMPANY_ID || 'default').trim() || 'default';
+  if (companyId && session.companyId && String(session.companyId).trim() !== String(companyId).trim()) {
+    return { success: false, connected: false, reason: 'session_tenant_mismatch', synced: false };
+  }
+  const forceResync = Boolean(options?.forceResync);
+
+  if (!forceResync) {
+    const existing = await quickReplyService.listQuickReplies({
+      companyId: resolvedCompanyId,
+      sessionId: normalizedSessionId,
+      role: 'admin',
+    }).catch(() => []);
+    const hasWhatsappForSession = existing.some(
+      (item) => item.source === 'whatsapp' && (item.sessionId === normalizedSessionId || (!item.sessionId && normalizedSessionId === DEFAULT_SESSION))
+    );
+    if (hasWhatsappForSession) {
+      return { success: true, connected: true, synced: false, skipped: true, reason: 'already_synced' };
     }
   }
+
+  if (typeof session.authState?.keys?.set === 'function') {
+    await session.authState.keys.set({ 'app-state-sync-version': { regular: null } });
+  }
+
+  const wasBuffering = Boolean(session.sock?.ev?.isBuffering?.());
+  await session.sock.resyncAppState(['regular'], false);
+  try {
+    if (!wasBuffering && session.sock?.ev?.isBuffering?.()) {
+      session.sock.ev.flush();
+    }
+  } catch (_) {}
+  if (session._pendingQuickReplyImport) {
+    await session._pendingQuickReplyImport.catch(() => {});
+  }
+
+  const syncedItems = await quickReplyService.listQuickReplies({
+    companyId: resolvedCompanyId,
+    sessionId: normalizedSessionId,
+    role: 'admin',
+  }).catch(() => []);
+  const whatsappCount = syncedItems.filter(
+    (item) => item.source === 'whatsapp' && (item.sessionId === normalizedSessionId || (!item.sessionId && normalizedSessionId === DEFAULT_SESSION))
+  ).length;
+
+  return {
+    success: true,
+    connected: true,
+    synced: true,
+    sessionId: normalizedSessionId,
+    companyId: resolvedCompanyId,
+    count: whatsappCount,
+  };
 }
 
 const aiDebounceTimers = new Map();
@@ -3260,6 +3364,6 @@ module.exports = {
   loadRealtimeHistory,
   runAIForChat,
   shouldRefreshSummary,
-  scanLidMapping,
+  syncQuickRepliesFromBaileys,
   processContactForLidMapping,
 };

@@ -86,6 +86,7 @@ import { useProtectedMediaUrl } from "@/core/runtime/hooks/useProtectedMediaUrl"
 import { notify } from "@/core/services/notifyService";
 import { apiService, requestApiEndpoint, type ChatMessage, type Conversation } from "@/core/services/apiService";
 import type { AiMemoryRecord, InboxAiRuntime, PreviewMediaState, QuickReplyCategoryAppearance, QuickReplyItem } from "../types";
+import { cleanQuickReplyPreviewText, looksLikeRawJson } from "../quickReplySlash";
 import {
   extractMessageAssetUrl,
   formatPhoneNumber,
@@ -2213,43 +2214,43 @@ export const SidebarPanel = memo(function SidebarPanel({
               </div>
             )}
 
-            {/* Source Tabs: Todas / WhatsApp Web / Sistema */}
+            {/* Source Tabs: Todos / WhatsApp / ZAI */}
             <div className="grid grid-cols-3 gap-1 rounded-xl border border-border/60 bg-muted/20 p-1">
               <button
                 type="button"
                 onClick={() => setQrSourceFilter("all")}
                 className={cn(
-                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
                   qrSourceFilter === "all"
                     ? "bg-foreground text-background shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                Todas ({quickReplies.length})
+                Todos ({quickReplies.length})
               </button>
               <button
                 type="button"
                 onClick={() => setQrSourceFilter("whatsapp")}
                 className={cn(
-                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
                   qrSourceFilter === "whatsapp"
                     ? "bg-emerald-600 text-white shadow-xs"
                     : "text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20",
                 )}
               >
-                WhatsApp Web ({quickReplies.filter((r) => r.source === "whatsapp").length})
+                WhatsApp ({quickReplies.filter((r) => r.source === "whatsapp").length})
               </button>
               <button
                 type="button"
                 onClick={() => setQrSourceFilter("system")}
                 className={cn(
-                  "rounded-lg px-2 py-1 text-[10px] font-semibold transition-all",
+                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
                   qrSourceFilter === "system"
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20",
                 )}
               >
-                Sistema ({quickReplies.filter((r) => r.source !== "whatsapp").length})
+                ZAI ({quickReplies.filter((r) => r.source !== "whatsapp").length})
               </button>
             </div>
 
@@ -2429,7 +2430,9 @@ export const SidebarPanel = memo(function SidebarPanel({
                     >
                       <div className="min-w-0 flex-1 pr-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-foreground truncate">{reply.title}</span>
+                          <span className="text-xs font-semibold text-foreground truncate">
+                            {reply.title && !looksLikeRawJson(reply.title) ? reply.title : cleanQuickReplyPreviewText(reply)}
+                          </span>
                           {reply.category && (
                             <span className="rounded bg-muted px-1.5 py-0.2 text-[9px] text-muted-foreground uppercase">{reply.category}</span>
                           )}
@@ -2437,7 +2440,7 @@ export const SidebarPanel = memo(function SidebarPanel({
                             <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono">{(reply as any).sessionId}</span>
                           )}
                         </div>
-                        <p className="line-clamp-1 text-[11px] text-muted-foreground/90 mt-0.5">{reply.text}</p>
+                        <p className="line-clamp-1 text-[11px] text-muted-foreground/90 mt-0.5">{getQuickReplyPreviewText(reply, variableContext)}</p>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <Button
@@ -2680,10 +2683,10 @@ export const SidebarPanel = memo(function SidebarPanel({
                                         : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35",
                                     )}
                                   >
-                                    {reply.source === "whatsapp" ? "WA" : "SYS"}
+                                    {reply.source === "whatsapp" ? "WA" : "ZAI"}
                                   </span>
                                   <span className="truncate text-xs font-semibold text-foreground/95 shrink-0 max-w-[50%]">
-                                    {reply.title || reply.text}
+                                    {reply.title && !looksLikeRawJson(reply.title) ? reply.title : cleanQuickReplyPreviewText(reply)}
                                   </span>
                                   {(reply as any).sessionId && (
                                     <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono shrink-0">
@@ -3194,7 +3197,7 @@ export const SidebarPanel = memo(function SidebarPanel({
     <aside
       className={cn(
         "h-full min-h-0 w-full border-l border-border/60 bg-background",
-        isTabletLayout ? "hidden" : "hidden lg:flex lg:flex-col"
+        isTabletLayout ? "hidden" : "hidden md:flex md:flex-col"
       )}
       aria-label="Painel da conversa"
     >

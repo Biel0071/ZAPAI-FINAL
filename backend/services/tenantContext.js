@@ -101,8 +101,14 @@ function tenantContextMiddleware(req, res, next) {
 
 function getCompanyId(req, fallback) {
   return String(
-    req?.tenantId || req?.companyId || fallback ||
-    process.env.DEFAULT_COMPANY_ID || 'default'
+    req?.tenantId ||
+    req?.companyId ||
+    req?.authTenantId ||
+    req?.auth?.tenantId ||
+    req?.auth?.companyId ||
+    fallback ||
+    process.env.DEFAULT_COMPANY_ID ||
+    'default'
   ).trim();
 }
 

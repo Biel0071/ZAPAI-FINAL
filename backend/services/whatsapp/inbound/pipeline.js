@@ -26,6 +26,41 @@ const messageDedupeService = require('../../messageDedupeService');
 const enterpriseMessageService = require('../../enterprise/message-service');
 const enterpriseMediaService = require('../../enterprise/media-service');
 const { normalizePhone } = require('../shared/identifiers');
+const lidMapper = require('../shared/lidMapper');
+
+function extractMessageLidPairs(messageData = {}) {
+  const key = messageData?.key || {};
+  const pairs = [];
+
+  const remoteJid = String(key.remoteJid || '').trim();
+  const senderLid = String(key.senderLid || '').trim();
+  const senderPn = String(key.senderPn || '').trim();
+  const participant = String(key.participant || messageData?.participant || '').trim();
+  const participantLid = String(key.participantLid || '').trim();
+  const participantPn = String(key.participantPn || '').trim();
+
+  const resolvedSenderLid = senderLid.endsWith('@lid')
+    ? senderLid
+    : (remoteJid.endsWith('@lid') ? remoteJid : '');
+  const resolvedSenderPn = senderPn.endsWith('@s.whatsapp.net')
+    ? senderPn
+    : (remoteJid.endsWith('@s.whatsapp.net') ? remoteJid : '');
+  if (resolvedSenderLid && resolvedSenderPn) {
+    pairs.push([resolvedSenderLid, resolvedSenderPn]);
+  }
+
+  const resolvedParticipantLid = participantLid.endsWith('@lid')
+    ? participantLid
+    : (participant.endsWith('@lid') ? participant : '');
+  const resolvedParticipantPn = participantPn.endsWith('@s.whatsapp.net')
+    ? participantPn
+    : (participant.endsWith('@s.whatsapp.net') ? participant : '');
+  if (resolvedParticipantLid && resolvedParticipantPn) {
+    pairs.push([resolvedParticipantLid, resolvedParticipantPn]);
+  }
+
+  return pairs;
+}
 const { toUnixMillis } = require('../shared/time');
 const {
   extractMessageText,
@@ -98,6 +133,17 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
     return null;
   }
 
+  const lidPairs = extractMessageLidPairs(messageData);
+  const phoneBase = String(phone).trim().toLowerCase().split('@')[0].split(':')[0];
+  let directResolvedPhone = null;
+  for (const [lidJid, pnJid] of lidPairs) {
+    lidMapper.saveMapping(lidJid, pnJid, scopedCompanyId).catch(() => {});
+    const lidBase = String(lidJid).trim().toLowerCase().split('@')[0].split(':')[0];
+    if (String(phone).trim() === lidJid || (phoneBase && phoneBase === lidBase)) {
+      directResolvedPhone = normalizePhone(pnJid);
+    }
+  }
+
   const normalizedMessage = unwrapMessageContent(messageData.message || {});
   const { mediaMessage, mediaType } = getMediaDescriptor(normalizedMessage);
   const text = extractMessageText(messageData);
@@ -128,7 +174,7 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
     mimeType: mediaInfo?.mimeType || mediaMessage?.mimetype || null,
     name,
     participant,
-    phone: isGroup ? phone : normalizePhone(phone),
+    phone: isGroup ? phone : (directResolvedPhone || normalizePhone(phone)),
     size: mediaInfo?.size || (mediaMessage?.fileLength ? Number(mediaMessage.fileLength) : null),
     text,
     timestamp: new Date(timestamp).toISOString(),
@@ -341,6 +387,7 @@ module.exports = {
   buildRealtimeDeduplicationKey,
   downloadMedia,
   extractIncomingMessage,
+  extractMessageLidPairs,
   formatInboundSavedMessage,
   persistInboundMessageFallback,
   persistRealtimeMessage,

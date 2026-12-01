@@ -1448,9 +1448,13 @@ export function getQuickReplyPreviewText(
     company?: string | null;
   },
 ): string {
-  const items = item.items || [{ type: "text", value: item.text }];
+  const isRawJson = (val?: string | null) => {
+    const trimmed = String(val ?? "").trim();
+    return (trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"));
+  };
+  const items = (item.steps?.length ? item.steps : item.items) || [{ type: "text", value: item.text }];
   const textParts = items
-    .filter((entry) => entry.type === "text")
+    .filter((entry) => entry.type === "text" && !isRawJson(entry.value))
     .map((entry) => interpolateTemplateVariables(entry.value, context))
     .filter(Boolean);
 
@@ -1461,7 +1465,9 @@ export function getQuickReplyPreviewText(
     .map((entry) => getMediaTypeLabel(entry.type === "pdf" ? "document" : entry.type))
     .filter(Boolean);
 
-  return mediaLabels.join(" ⬢ ") || item.text;
+  if (mediaLabels.length > 0) return mediaLabels.join(" ⬢ ");
+  if (item.text && !isRawJson(item.text)) return interpolateTemplateVariables(item.text, context);
+  return item.title || "Fluxo sequencial";
 }
 
 export function getUploadLimitBytes(mediaType: ComposerAttachment["mediaType"]): number {

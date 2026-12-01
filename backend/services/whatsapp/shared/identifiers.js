@@ -47,37 +47,25 @@ function normalizePhone(phone = '') {
     if (global.lidToPhoneMap && global.lidToPhoneMap.has(rawLid)) {
       return normalizePhone(global.lidToPhoneMap.get(rawLid));
     }
-    // 2. Check active sessions (in memory)
+    // 2. Check active sessions (in memory contact store — Baileys 6.7.23 does not expose sock.lidMapping)
     try {
       const registry = require('../state/registry');
       if (registry && registry.activeSessions) {
         for (const session of Object.values(registry.activeSessions)) {
-          const sock = session?.sock;
-          const mapping = sock?.lidMapping;
-          if (mapping) {
-            let jid = null;
-            if (mapping instanceof Map && mapping.has(rawLid)) {
-              jid = mapping.get(rawLid);
-            } else if (typeof mapping === 'object' && mapping[rawLid]) {
-              jid = mapping[rawLid];
-            }
-            if (jid) {
-              const mappedPhone = jid.split('@')[0];
-              const lidMapper = require('./lidMapper');
-              lidMapper.saveMapping(rawLid, mappedPhone).catch((err) => {
-                console.error('[LID-RESOLVE] Async save mapping failed:', err);
-              });
-              return normalizePhone(mappedPhone);
-            }
-          }
           const store = session?.realtimeStore;
           if (store?.contacts) {
             for (const contact of Object.values(store.contacts)) {
-              if (contact && (contact.lid === rawLid || contact.id === rawLid || contact.id === `${rawLid}@lid`)) {
-                if (contact.id && contact.id.endsWith('@s.whatsapp.net')) {
-                  const mappedPhone = contact.id.split('@')[0];
+              if (!contact) continue;
+              const contactLid = String(contact.lid || contact.lidJid || '').split('@')[0];
+              const contactId = String(contact.id || '');
+              if (contactLid === rawLid || contactId === rawLid || contactId === `${rawLid}@lid`) {
+                const pnJid = [contact.jid, contact.pnJid, contact.id].find(
+                  (candidate) => typeof candidate === 'string' && candidate.endsWith('@s.whatsapp.net')
+                );
+                if (pnJid) {
+                  const mappedPhone = pnJid.split('@')[0];
                   const lidMapper = require('./lidMapper');
-                  lidMapper.saveMapping(rawLid, mappedPhone).catch((err) => {
+                  lidMapper.saveMapping(rawLid, mappedPhone, session?.companyId).catch((err) => {
                     console.error('[LID-RESOLVE] Async save mapping from contact failed:', err);
                   });
                   return normalizePhone(mappedPhone);

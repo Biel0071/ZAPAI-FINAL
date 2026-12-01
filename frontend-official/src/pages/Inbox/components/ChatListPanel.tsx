@@ -614,6 +614,7 @@ export const ChatListPanel = memo(function ChatListPanel({
                     onClick={onToggleCollapse}
                     className="h-9 w-9 shrink-0 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60"
                     title="Recolher painel de conversas"
+                    aria-label="Recolher painel de conversas"
                   >
                     <CaretLeft className="h-4 w-4" weight="bold" />
                   </Button>

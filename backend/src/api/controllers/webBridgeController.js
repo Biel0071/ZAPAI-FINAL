@@ -75,8 +75,35 @@ class WebBridgeController {
       const companyId = req.authTenantId || req.auth?.tenantId || req.user?.companyId || req.body?.companyId || 'default';
       const sessionId = req.body?.sessionId || 'main';
       const launchIfDisconnected = Boolean(req.body?.launchIfDisconnected);
-      const result = await webQuickReplyExtractor.extractQuickReplies(sessionId, companyId, { launchIfDisconnected });
-      return res.status(200).json(result);
+      const rawForce = req.body?.forceResync;
+      const forceResync = rawForce !== undefined
+        ? (rawForce === true || rawForce === 'true' || rawForce === 1 || rawForce === '1')
+        : true;
+      let webResult = null;
+      let webError = null;
+      try {
+        webResult = await webQuickReplyExtractor.extractQuickReplies(sessionId, companyId, { launchIfDisconnected });
+      } catch (err) {
+        webError = err;
+      }
+
+      if (webResult?.success) {
+        return res.status(200).json({ ...webResult, via: 'webbridge' });
+      }
+
+      // Fallback to connected Baileys socket app-state resync when headless WebBridge is unavailable/disconnected
+      try {
+        const { syncQuickRepliesFromBaileys } = require('../../../services/whatsapp/connection/stableSession');
+        const baileysResult = await syncQuickRepliesFromBaileys(sessionId, companyId, { forceResync });
+        if (baileysResult?.success) {
+          return res.status(200).json({ ...baileysResult, via: 'baileys' });
+        }
+      } catch (_) {}
+
+      if (webError) {
+        throw webError;
+      }
+      return res.status(200).json(webResult || { success: false, connected: false, reason: 'unavailable' });
     } catch (err) {
       console.error('[WEB-BRIDGE-CONTROLLER] Erro ao sincronizar respostas rápidas:', err);
       return res.status(500).json({ success: false, error: err.message });

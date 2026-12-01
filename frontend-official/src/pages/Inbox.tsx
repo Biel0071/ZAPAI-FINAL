@@ -710,7 +710,7 @@ export default function Inbox() {
           isMobile={state.isMobile}
           mobileScreen={state.mobileScreen}
           leftPanelCollapsed={state.leftPanelCollapsed}
-          onLeftPanelCollapsedChange={state.setLeftPanelCollapsed}
+          onLeftPanelCollapsedChange={state.handleLeftPanelCollapsedChange}
           rightPanelCollapsed={state.rightPanelCollapsed}
           onRightPanelCollapsedChange={state.setRightPanelCollapsed}
           leftPanel={

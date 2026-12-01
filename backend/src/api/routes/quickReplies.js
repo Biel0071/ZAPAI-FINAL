@@ -7,6 +7,7 @@ router.get('/api/quick-replies/categories', quickRepliesController.getQuickReply
 router.put('/api/quick-replies/categories', quickRepliesController.saveQuickReplyCategory);
 router.post('/api/quick-replies', quickRepliesController.createQuickReply);
 router.post('/api/quick-replies/import-whatsapp', quickRepliesController.importWhatsappQuickReplies);
+router.post('/api/quick-replies/sync-whatsapp', quickRepliesController.syncWhatsappQuickReplies);
 router.put('/api/quick-replies/:id', quickRepliesController.updateQuickReply);
 router.delete('/api/quick-replies/:id', quickRepliesController.deleteQuickReply);
 router.post('/api/quick-replies/:id/execute', quickRepliesController.executeQuickReplyFlow);

@@ -175,7 +175,12 @@ async function writeQuickReplies(items, companyId, removedId = null) {
       );
       if (!saved.rows?.length) throw Object.assign(new Error('Resposta rápida pertence a outra empresa.'), { status: 403 });
     }
-    if (removedId) await query('DELETE FROM quick_replies WHERE id = $1 AND company_id = $2', [removedId, companyId]);
+    const idsToDelete = Array.isArray(removedId)
+      ? removedId.filter(Boolean)
+      : (removedId ? [removedId] : []);
+    for (const delId of idsToDelete) {
+      await query('DELETE FROM quick_replies WHERE id = $1 AND company_id = $2', [delId, companyId]);
+    }
   } catch (dbErr) {
     if (process.env.NODE_ENV === 'production' || /outra empresa/.test(dbErr.message)) throw dbErr;
     console.warn('[QuickReplyService] Database unavailable; preserving tenant file storage.');
@@ -588,10 +593,9 @@ async function saveQuickReply(payload = {}) {
 }
 
 /**
- * Manual/automatic import of WhatsApp Business quick replies (shortcut + text)
- * as source='whatsapp'. Idempotent: id derives from the shortcut.
- * NOTE: Baileys 6.7.x does not emit the app-state `quick_reply` action, so the
- * list must be provided by the user until the library exposes it.
+ * Automatic/manual import of WhatsApp Business quick replies (shortcut + text)
+ * as source='whatsapp'. Idempotent: id derives from sessionId + shortcut.
+ * Supports deleted=true from app-state mutations to remove matching WhatsApp items.
  */
 async function importWhatsappQuickReplies(companyId, entries = [], options = {}) {
   companyId = requireCompanyId(companyId);
@@ -602,12 +606,29 @@ async function importWhatsappQuickReplies(companyId, entries = [], options = {})
     let created = 0;
     let updated = 0;
     let skipped = 0;
+    let deleted = 0;
+    const removedIds = [];
     for (const entry of list) {
+      const isDeleted = Boolean(entry?.deleted);
       const shortcut = String(entry?.shortcut || '').replace(/^\/+/, '').trim().slice(0, 60);
       const message = String(entry?.message ?? entry?.text ?? '').trim();
-      if (!shortcut || !message) { skipped += 1; continue; }
-      const id = `wa-qr-${crypto.createHash('sha1').update(`${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
-      const index = all.findIndex((item) => item.id === id);
+      if (!shortcut || (!isDeleted && !message)) { skipped += 1; continue; }
+      const legacyId = `wa-qr-${crypto.createHash('sha1').update(`${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
+      const scopedId = `wa-qr-${crypto.createHash('sha1').update(`${companyId}:${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
+      const legacyIndex = all.findIndex((item) => item.id === legacyId);
+      const scopedIndex = all.findIndex((item) => item.id === scopedId);
+      const index = scopedIndex >= 0 ? scopedIndex : legacyIndex;
+      const id = index >= 0 ? all[index].id : scopedId;
+      if (isDeleted) {
+        if (index >= 0 && (all[index].source === 'whatsapp' || String(all[index].id || '').startsWith('wa-qr-'))) {
+          all.splice(index, 1);
+          removedIds.push(id);
+          deleted += 1;
+        } else {
+          skipped += 1;
+        }
+        continue;
+      }
       const next = normalizeQuickReply({
         ...(index >= 0 ? all[index] : {}),
         id,
@@ -619,12 +640,13 @@ async function importWhatsappQuickReplies(companyId, entries = [], options = {})
         items: [{ type: 'text', value: message }],
         steps: [],
         category: 'whatsapp',
+        tags: Array.isArray(entry?.keywords) ? entry.keywords.map((k) => String(k || '').trim()).filter(Boolean) : (index >= 0 ? all[index].tags : []),
         ...(sessionId ? { sessionId, scopeLevel: 'session' } : {}),
       });
       if (index >= 0) { all[index] = next; updated += 1; } else { all.unshift(next); created += 1; }
     }
-    if (created || updated) await writeQuickReplies(all, companyId);
-    return { created, updated, skipped };
+    if (created || updated || deleted) await writeQuickReplies(all, companyId, removedIds);
+    return deleted > 0 ? { created, updated, skipped, deleted } : { created, updated, skipped };
   });
 }
 

@@ -8,6 +8,7 @@ import { apiService, requestApiEndpoint, type ChatMessage, type Conversation, ty
 import { notify } from "@/core/services/notifyService";
 import { generateUuid } from "@/core/lib/utils";
 import { listConversationControls, upsertConversationControl } from "@/core/services/conversationControlStore";
+import { getSharedSocket } from "@/core/runtime/socket/socketManager";
 import { useInboxSocket } from "./useInboxSocket";
 import {
   isSessionActive,
@@ -272,36 +273,48 @@ export function useInboxState() {
       } catch {}
     }
   }, [rightPanelTab]);
-  const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return window.localStorage.getItem("zapai_right_panel_collapsed") === "1";
-  });
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return window.localStorage.getItem("zapai_left_panel_collapsed") === "1";
   });
-  const toggleLeftPanelCollapsed = useCallback(() => {
-    setLeftPanelCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem("zapai_left_panel_collapsed", next ? "1" : "0");
-      } catch {}
-      return next;
-    });
+  const leftPanelCollapsedRef = useRef(leftPanelCollapsed);
+  leftPanelCollapsedRef.current = leftPanelCollapsed;
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const width = window.innerWidth;
+    const saved = window.localStorage.getItem("zapai_right_panel_collapsed");
+    const leftSavedCollapsed = window.localStorage.getItem("zapai_left_panel_collapsed") === "1";
+    if (width >= 768 && width < 1280) {
+      if (!leftSavedCollapsed) return true;
+      return saved === "1";
+    }
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    return false;
+  });
+  const handleLeftPanelCollapsedChange = useCallback((nextCollapsed: boolean) => {
+    if (nextCollapsed === leftPanelCollapsedRef.current) return;
+    setLeftPanelCollapsed(nextCollapsed);
+    try {
+      window.localStorage.setItem("zapai_left_panel_collapsed", nextCollapsed ? "1" : "0");
+    } catch {}
+    if (typeof window !== "undefined") {
+      const width = window.innerWidth;
+      if (nextCollapsed && width >= 768 && width < 1440) {
+        setRightPanelCollapsed(false);
+      } else if (!nextCollapsed && width >= 768 && width < 1280) {
+        setRightPanelCollapsed(true);
+      }
+    }
   }, []);
+  const toggleLeftPanelCollapsed = useCallback(() => {
+    handleLeftPanelCollapsedChange(!leftPanelCollapsedRef.current);
+  }, [handleLeftPanelCollapsedChange]);
   const [mobileScreen, setMobileScreen] = useState<"conversations" | "chat">("conversations");
   const [isTabletLayout, setIsTabletLayout] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
-    return window.innerWidth < 1024;
+    return window.innerWidth < 768;
   });
-
-  useEffect(() => {
-    const handleResize = () => {
-      setIsTabletLayout(window.innerWidth < 1024);
-    };
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
 
   const [keyboardOffset, setKeyboardOffset] = useState(0);
 
@@ -1086,9 +1099,8 @@ export function useInboxState() {
       frameId = requestAnimationFrame(() => {
         const nextH = Math.max(360, window.innerHeight - 200);
         setConversationListHeight((prev) => (Math.abs(prev - nextH) > 4 ? nextH : prev));
-        const compactRightPanel = window.innerWidth < 1440;
-        setIsTabletLayout((prev) => (prev !== compactRightPanel ? compactRightPanel : prev));
-        if (compactRightPanel) setRightPanelCollapsed(true);
+        const nextMobileSheet = window.innerWidth < 768;
+        setIsTabletLayout((prev) => (prev !== nextMobileSheet ? nextMobileSheet : prev));
       });
     };
     onResize();
@@ -3460,7 +3472,12 @@ export function useInboxState() {
     void loadQuickReplies();
     const reload = () => { void loadQuickReplies(); };
     window.addEventListener("zapai:quick-replies-reload", reload);
-    return () => window.removeEventListener("zapai:quick-replies-reload", reload);
+    const socket = typeof getSharedSocket === "function" ? getSharedSocket() : null;
+    socket?.on("quick_replies:synced", reload);
+    return () => {
+      window.removeEventListener("zapai:quick-replies-reload", reload);
+      socket?.off("quick_replies:synced", reload);
+    };
   }, [loadQuickReplyCategoryAppearance, activeSession?.id, storeActiveSessionId]);
 
   const saveQuickReplyCategoryAppearance = async (category: string, appearance: { emoji: string; color: string }) => {
@@ -3870,7 +3887,7 @@ export function useInboxState() {
     showLeadPanel, setShowLeadPanel,
     rightPanelTab, setRightPanelTab,
     rightPanelCollapsed, setRightPanelCollapsed,
-    leftPanelCollapsed, setLeftPanelCollapsed, toggleLeftPanelCollapsed,
+    leftPanelCollapsed, setLeftPanelCollapsed, handleLeftPanelCollapsedChange, toggleLeftPanelCollapsed,
     mobileScreen, setMobileScreen,
     isMobile,
     isTabletLayout,

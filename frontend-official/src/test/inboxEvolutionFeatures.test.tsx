@@ -59,50 +59,167 @@ function createActiveChatProps(quickReplies: QuickReplyItem[]): ComponentProps<t
 }
 
 describe("Inbox evolution: 3-tab quick replies + auto audio transcription", () => {
-  it("filters slash options by source tab (all / whatsapp / system) and sets source", () => {
+  it("filters slash options by source tab (all / whatsapp / system), sets source, and cleans JSON previews", () => {
     const replies: QuickReplyItem[] = [
-      { id: "wa-1", title: "/ola", shortcut: "ola", category: "whatsapp", text: "Oi via WA Web", source: "whatsapp" },
+      { id: "wa-1", title: "/ola", shortcut: "ola", category: "whatsapp", text: "Oi via WA", source: "whatsapp" },
       { id: "sys-1", title: "Entrega", category: "vendas", text: "Prazo de entrega 2 dias", source: "system" },
+      {
+        id: "sys-json",
+        title: "Catálogo JSON",
+        shortcut: "catalogo",
+        category: "vendas",
+        text: JSON.stringify([{ type: "text", value: "Confira nosso catálogo atualizado" }, { type: "image", value: "/media/cat.png" }]),
+        items: [{ type: "text", value: "Confira nosso catálogo atualizado" }, { type: "image", value: "/media/cat.png" }],
+        isFlow: true,
+        source: "system",
+      },
     ];
-    expect(buildSlashOptions(replies, "/", "all")).toHaveLength(2);
+    expect(buildSlashOptions(replies, "/", "all")).toHaveLength(3);
     const waOnly = buildSlashOptions(replies, "/", "whatsapp");
     expect(waOnly).toHaveLength(1);
     expect(waOnly[0].source).toBe("whatsapp");
+    expect(waOnly[0].desc).toContain("WhatsApp:");
     const sysOnly = buildSlashOptions(replies, "/", "system");
-    expect(sysOnly).toHaveLength(1);
+    expect(sysOnly).toHaveLength(2);
     expect(sysOnly[0].source).toBe("system");
+    expect(sysOnly[0].desc).toContain("ZAI:");
+    const jsonOption = sysOnly.find((o) => o.reply.id === "sys-json")!;
+    expect(jsonOption.text).toBe("Confira nosso catálogo atualizado");
+    expect(jsonOption.text).not.toContain("{");
+
+    const jsonTitleReply: QuickReplyItem = {
+      id: "sys-json-title",
+      title: '{"steps":[{"type":"text","value":"Bom dia, cliente!"}]}',
+      category: "geral",
+      text: '{"steps":[{"type":"text","value":"Bom dia, cliente!"}]}',
+      source: "system",
+    };
+    const [cleaned] = buildSlashOptions([jsonTitleReply], "/", "all");
+    expect(cleaned.text).toBe("Bom dia, cliente!");
+    expect(cleaned.cmd).not.toContain("steps");
+    expect(cleaned.text).not.toContain("{");
   });
 
-  it("renders 3 clickable source tabs with distinct colors in ActiveChatPane quick replies bar", async () => {
-    vi.spyOn(apiService, "syncWhatsappQuickReplies").mockResolvedValue({ success: false, extracted: 0, created: 0, updated: 0, skipped: 0 });
+  it("renders Todos / WhatsApp / ZAI tabs, 2-row carousel without 12-item cap, drag click guard, and auto-syncs WA", async () => {
+    const syncSpy = vi.spyOn(apiService, "syncWhatsappQuickReplies").mockResolvedValue({
+      success: true,
+      extracted: 1,
+      created: 1,
+      updated: 0,
+      skipped: 0,
+    });
     const replies: QuickReplyItem[] = [
-      { id: "wa-1", title: "/wa_pix", shortcut: "wa_pix", category: "whatsapp", text: "Pix WhatsApp Web", source: "whatsapp" },
-      { id: "sys-1", title: "Sistema Entrega", category: "vendas", text: "Dados entrega sistema", source: "system" },
+      { id: "wa-1", title: "/wa_pix", shortcut: "wa_pix", category: "whatsapp", text: "Pix WhatsApp", source: "whatsapp" },
+      ...Array.from({ length: 14 }, (_, i) => ({
+        id: `sys-${i + 1}`,
+        title: `ZAI ${i + 1}`,
+        category: "vendas",
+        text: `Dados ZAI ${i + 1}`,
+        source: "system" as const,
+      })),
     ];
 
+    const props = createActiveChatProps(replies);
     await mount(
       <MemoryRouter>
-        <ActiveChatPane {...createActiveChatProps(replies)} />
+        <ActiveChatPane {...props} />
       </MemoryRouter>,
     );
+
+    expect(syncSpy).toHaveBeenCalledWith("main", false);
 
     const bar = container!.querySelector('[data-testid="quick-replies-bar"]')!;
     expect(bar).toBeTruthy();
     expect(bar.querySelectorAll('[data-quick-reply-source="whatsapp"]')).toHaveLength(1);
-    expect(bar.querySelectorAll('[data-quick-reply-source="system"]')).toHaveLength(1);
+    expect(bar.querySelectorAll('[data-quick-reply-source="system"]')).toHaveLength(14);
+    expect(bar.textContent).not.toContain("ver todas");
 
-    const waTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("WhatsApp Web")) as HTMLButtonElement;
-    const sysTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("Sistema")) as HTMLButtonElement;
+    const carousel = bar.querySelector('[data-testid="quick-replies-carousel"]') as HTMLDivElement;
+    expect(carousel.className).toContain("grid-rows-2");
+    expect(carousel.className).toContain("grid-flow-col");
+
+    const allTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("Todos")) as HTMLButtonElement;
+    const waTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("WhatsApp")) as HTMLButtonElement;
+    const zaiTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("ZAI")) as HTMLButtonElement;
+    expect(allTab).toBeTruthy();
+    expect(waTab).toBeTruthy();
+    expect(zaiTab).toBeTruthy();
 
     await act(async () => { waTab.click(); });
     expect(bar.className).toContain("emerald");
     expect(bar.querySelectorAll('[data-quick-reply-source="whatsapp"]')).toHaveLength(1);
     expect(bar.querySelectorAll('[data-quick-reply-source="system"]')).toHaveLength(0);
 
-    await act(async () => { sysTab.click(); });
+    await act(async () => { zaiTab.click(); });
     expect(bar.className).toContain("indigo");
-    expect(bar.querySelectorAll('[data-quick-reply-source="system"]')).toHaveLength(1);
+    expect(bar.querySelectorAll('[data-quick-reply-source="system"]')).toHaveLength(14);
     expect(bar.querySelectorAll('[data-quick-reply-source="whatsapp"]')).toHaveLength(0);
+
+    // Dragging > 4px must suppress click on quick reply pill
+    const firstZaiBtn = bar.querySelector('[data-quick-reply-source="system"]') as HTMLButtonElement;
+    await act(async () => {
+      carousel.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100 }));
+      carousel.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 60 }));
+      carousel.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 60 }));
+      firstZaiBtn.click();
+    });
+    expect(props.setMessageInput).not.toHaveBeenCalled();
+
+    // Flush the micro-timer reset and verify normal click works
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      firstZaiBtn.click();
+    });
+    expect(props.setMessageInput).toHaveBeenCalledWith("Dados ZAI 1");
+
+    // Manual "Detectar WA" triggers forceResync = true
+    const detectBtn = Array.from(bar.querySelectorAll("button")).find((b) => b.textContent?.includes("Detectar WA")) as HTMLButtonElement;
+    expect(detectBtn).toBeTruthy();
+    await act(async () => { detectBtn.click(); });
+    expect(syncSpy).toHaveBeenCalledWith("main", true);
+  });
+
+  it("keeps Gerenciar button accessible when 0 quick replies exist and strips raw JSON from pill labels", async () => {
+    vi.spyOn(apiService, "syncWhatsappQuickReplies").mockResolvedValue({
+      success: false,
+      extracted: 0,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+    });
+
+    await mount(
+      <MemoryRouter>
+        <ActiveChatPane {...createActiveChatProps([])} />
+      </MemoryRouter>,
+    );
+    const barEmpty = container!.querySelector('[data-testid="quick-replies-bar"]')!;
+    const gerenciarBtn = Array.from(barEmpty.querySelectorAll("button")).find((b) => b.textContent?.includes("Gerenciar"));
+    expect(gerenciarBtn).toBeTruthy();
+
+    await act(async () => { root!.unmount(); });
+    root = null;
+    container!.remove();
+    container = null;
+
+    await mount(
+      <MemoryRouter>
+        <ActiveChatPane
+          {...createActiveChatProps([
+            {
+              id: "qr-raw-json-title",
+              title: '{"steps":[{"type":"text","value":"Mensagem limpa da pill"}]}',
+              category: "geral",
+              text: '{"steps":[{"type":"text","value":"Mensagem limpa da pill"}]}',
+              source: "system",
+            },
+          ])}
+        />
+      </MemoryRouter>,
+    );
+    const barWithJson = container!.querySelector('[data-testid="quick-replies-bar"]')!;
+    expect(barWithJson.textContent).toContain("Mensagem limpa da pill");
+    expect(barWithJson.textContent).not.toContain("{");
   });
 
   it("auto-transcribes untranscribed client audio and displays transcription below player", async () => {

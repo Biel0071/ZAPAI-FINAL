@@ -117,12 +117,23 @@ async function handleLabelAssociation(evt, ctx, deps = defaultDeps()) {
   return updated;
 }
 
-/** Pure mapper for an app-state quick_reply action (shortcut + message). */
+/** Pure mapper for an app-state quick_reply action (shortcut + message + optional deleted flag). */
 function mapQuickReplyAction(action = {}) {
+  if (!action || typeof action !== 'object') return null;
   const shortcut = String(action.shortcut || '').replace(/^\/+/, '').trim();
   const message = String(action.message || '').trim();
-  if (!shortcut || !message) return null;
-  return { shortcut, message, keywords: Array.isArray(action.keywords) ? action.keywords.map(String) : [] };
+  const hasDeleted = Object.prototype.hasOwnProperty.call(action, 'deleted') && action.deleted !== undefined;
+  const deleted = Boolean(action.deleted);
+  if (!shortcut || (!deleted && !message)) return null;
+  const mapped = {
+    shortcut,
+    message,
+    keywords: Array.isArray(action.keywords) ? action.keywords.map(String) : [],
+  };
+  if (hasDeleted) {
+    mapped.deleted = deleted;
+  }
+  return mapped;
 }
 
 module.exports = { handleLabelEdit, handleLabelAssociation, mapQuickReplyAction, placeholderName, WPP_LABEL_COLORS };

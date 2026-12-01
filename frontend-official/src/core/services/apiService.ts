@@ -255,6 +255,74 @@ export interface AnalyticsSummary {
   topWords: string[];
 }
 
+export interface DashboardSummaryDeal {
+  id: number | string;
+  name: string;
+  phone: string;
+  funnel_stage: string;
+  lead_temperature: string;
+  status: string;
+  lastMessageAt: string | null;
+}
+
+export interface DashboardSummaryMappedLead {
+  id: number | string;
+  name: string;
+  phone: string;
+  mapped_phone?: string | null;
+  address: string;
+  ddd?: string | null;
+  stateCode?: string | null;
+  stateName?: string | null;
+  region?: string | null;
+  funnel_stage: string;
+  lat: number;
+  lng: number;
+  hasExactCoords: boolean;
+  lastMessageAt?: string | null;
+}
+
+export interface DashboardSummaryResponse {
+  sessionId: string;
+  dateRange: string;
+  summary: {
+    totalConversations: number;
+    activeQueue: number;
+    contactsCount: number;
+    hotLeadsCount: number;
+    closedLeadsCount: number;
+    temperatures: { hot: number; warm: number; cold: number };
+    hourlyData: Array<{ block: string; label: string; volume: number }>;
+    topDeals: DashboardSummaryDeal[];
+  };
+  map: {
+    totalMapped: number;
+    activeStates: number;
+    identifiedDdds: number;
+    topRegionLabel: string;
+    regionRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
+    stateRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
+    dddRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
+    points: Array<{ id: string; label: string; count: number; lat: number; lng: number }>;
+    leadPins: Array<{
+      id: string;
+      name: string;
+      phone: string;
+      address: string;
+      lat: number;
+      lng: number;
+      funnelStage: string;
+      ddd?: string;
+      stateCode?: string;
+      stateName?: string;
+      region?: string;
+      hasExactCoords?: boolean;
+      conversationId?: string | number;
+    }>;
+    mappedLeads: DashboardSummaryMappedLead[];
+  };
+}
+
 export interface MetricsSummary {
   activeSessionsCount?: number;
   messagesCount?: number;
@@ -1873,6 +1941,25 @@ export const apiService = {
       method: "GET",
     }),
 
+  async getDashboardSummary(params?: {
+    sessionId?: string | null;
+    dateRange?: string;
+    startDate?: string;
+    endDate?: string;
+    timeStart?: string;
+    timeEnd?: string;
+  }) {
+    const endpoint = withQuery("/api/analytics/dashboard-summary", {
+      sessionId: params?.sessionId && params.sessionId !== "all" ? params.sessionId : undefined,
+      dateRange: params?.dateRange || undefined,
+      startDate: params?.startDate || undefined,
+      endDate: params?.endDate || undefined,
+      timeStart: params?.timeStart || undefined,
+      timeEnd: params?.timeEnd || undefined,
+    });
+    return request<DashboardSummaryResponse>({ endpoint, method: "GET" });
+  },
+
   async getMetrics(sessionId?: string | null, window?: { start: string; end: string }) {
     const params = new URLSearchParams();
     if (sessionId) params.set('sessionId', sessionId);
@@ -3038,11 +3125,20 @@ export const apiService = {
   async importWhatsappQuickReplies(entries: Array<{ shortcut: string; message: string }>) {
     return request<{ success: boolean; created: number; updated: number; skipped: number }>({ endpoint: "/api/quick-replies/import-whatsapp", method: "POST", body: { entries } });
   },
-  async syncWhatsappQuickReplies(sessionId?: string, launchIfDisconnected = false) {
-    return request<{ success: boolean; connected?: boolean; reason?: string; extracted: number; created: number; updated: number; skipped: number }>({
-      endpoint: "/api/webbridge/sync-quick-replies",
+  async syncWhatsappQuickReplies(sessionId?: string, forceResync = false) {
+    return request<{
+      success: boolean;
+      connected?: boolean;
+      reason?: string;
+      via?: string;
+      extracted: number;
+      created: number;
+      updated: number;
+      skipped: number;
+    }>({
+      endpoint: "/api/quick-replies/sync-whatsapp",
       method: "POST",
-      body: { sessionId: sessionId || "main", launchIfDisconnected },
+      body: { sessionId: sessionId || "main", forceResync },
       timeoutMs: 45_000,
     });
   },

@@ -81,7 +81,7 @@ import { ProductDetailDrawer, type CartItem } from "./ProductDetailDrawer";
 import { ProductFormModal, type EditableProduct } from "@/components/products/ProductFormModal";
 import { ShoppingBag } from "lucide-react";
 import { FlowExecutionBanner, matchesConversationFlow, type FlowExecutionData } from "./FlowExecutionBanner";
-import { buildSlashOptions, needsFlowPreview, type QuickReplySourceFilter, type SlashOption } from "../quickReplySlash";
+import { buildSlashOptions, cleanQuickReplyPreviewText, looksLikeRawJson, needsFlowPreview, type QuickReplySourceFilter, type SlashOption } from "../quickReplySlash";
 import { ZaiAssistantComposer } from "./ZaiAssistantComposer";
 import { useAiCountdown } from "@/state/hooks/useAiCountdown";
 import { getSharedSocket } from "@/core/runtime/socket/socketManager";
@@ -315,46 +315,60 @@ export const ActiveChatPane = memo(function ActiveChatPane({
   const [contextCapsuleExpanded, setContextCapsuleExpanded] = useState(false);
   const [quickReplySourceTab, setQuickReplySourceTab] = useState<QuickReplySourceFilter>("all");
   const [syncingWaReplies, setSyncingWaReplies] = useState(false);
-  const waAutoSyncAttemptedRef = useRef(false);
+  const waAutoSyncSessionRef = useRef<string | null>(null);
+  const quickReplyCarouselRef = useRef<HTMLDivElement | null>(null);
+  const quickReplyDragRef = useRef<{ isDown: boolean; startX: number; scrollLeft: number; hasDragged: boolean }>({
+    isDown: false,
+    startX: 0,
+    scrollLeft: 0,
+    hasDragged: false,
+  });
   const sheetRequestVersion = useRef(0);
+  const storeActiveSessionId = useAppStore((state) => state.activeSessionId);
+  const effectiveQuickReplySessionId =
+    (storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : selectedConversation?.sessionId) || "main";
 
-  const handleSyncWhatsappQuickReplies = useCallback(async (launchIfDisconnected = true) => {
+  const handleSyncWhatsappQuickReplies = useCallback(async (forceResync = true) => {
     if (syncingWaReplies) return;
+    if (typeof apiService?.syncWhatsappQuickReplies !== "function") return;
     setSyncingWaReplies(true);
     try {
-      const targetSession = selectedConversation?.sessionId || "main";
-      const res = await apiService.syncWhatsappQuickReplies(targetSession, launchIfDisconnected);
+      const res = await apiService.syncWhatsappQuickReplies(effectiveQuickReplySessionId, forceResync);
       if (res?.success) {
         window.dispatchEvent(new Event("zapai:quick-replies-reload"));
-        if (launchIfDisconnected) {
+        if (forceResync) {
           toast({
-            title: res.extracted > 0 ? "Respostas do WhatsApp Web detectadas" : "WhatsApp Web conectado",
+            title: res.extracted > 0 ? "Respostas do WhatsApp detectadas" : "WhatsApp conectado",
             description: res.extracted > 0
               ? `${res.extracted} respostas verificadas (${res.created} novas, ${res.updated} atualizadas).`
-              : "Nenhuma resposta rápida configurada no WhatsApp Web. Você pode colar em Importar do WhatsApp.",
+              : "Nenhuma resposta rápida encontrada no WhatsApp conectado. Você pode importar manualmente no menu Gerenciar.",
           });
         }
-      } else if (launchIfDisconnected) {
-        window.dispatchEvent(new Event("zapai:open-whatsapp-import"));
+      } else if (forceResync) {
+        toast({
+          title: "Não foi possível detectar automaticamente",
+          description: res?.reason || "Conecte o WhatsApp ou importe suas respostas manualmente em Gerenciar > Importar do WhatsApp.",
+        });
       }
     } catch {
-      if (launchIfDisconnected) {
-        window.dispatchEvent(new Event("zapai:open-whatsapp-import"));
+      if (forceResync) {
+        toast({
+          title: "Falha ao detectar respostas do WhatsApp",
+          description: "Verifique a conexão do WhatsApp ou importe manualmente em Gerenciar.",
+          variant: "destructive",
+        });
       }
     } finally {
       setSyncingWaReplies(false);
     }
-  }, [selectedConversation?.sessionId, syncingWaReplies, toast]);
+  }, [effectiveQuickReplySessionId, syncingWaReplies, toast]);
 
   useEffect(() => {
-    if (waAutoSyncAttemptedRef.current) return;
-    if (!selectedConversation?.id) return;
-    waAutoSyncAttemptedRef.current = true;
-    const hasWa = quickReplies.some((qr) => qr.source === "whatsapp");
-    if (!hasWa) {
-      void handleSyncWhatsappQuickReplies(false);
-    }
-  }, [selectedConversation?.id, quickReplies, handleSyncWhatsappQuickReplies]);
+    if (!isWhatsappConnected || !canUseBackend) return;
+    if (waAutoSyncSessionRef.current === effectiveQuickReplySessionId) return;
+    waAutoSyncSessionRef.current = effectiveQuickReplySessionId;
+    void handleSyncWhatsappQuickReplies(false);
+  }, [isWhatsappConnected, canUseBackend, effectiveQuickReplySessionId, handleSyncWhatsappQuickReplies]);
 
   useEffect(() => {
     setGeneratingSheet(false);
@@ -1671,21 +1685,25 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                   </DropdownMenuContent>
                 </DropdownMenu>
 
-                {/* Painel button for Mobile/Tablet */}
-                {(isTabletLayout || isMobile) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 w-8 p-0 xl:w-auto xl:px-2.5 rounded-lg text-xs font-medium text-foreground hover:bg-muted flex items-center justify-center gap-1.5 transition-colors border border-border/40 shrink-0"
-                    onClick={() => setShowLeadPanel(true)}
-                    title="Abrir painel de atendimento e ferramentas"
-                    aria-label="Abrir painel da conversa"
-                  >
-                    <Info className="h-4 w-4 text-primary shrink-0" weight="bold" />
-                    <span className="hidden xl:inline text-xs font-semibold">Painel</span>
-                  </Button>
-                )}
+                {/* Painel button (Mobile/Tablet Sheet OR Split Desktop Lateral Toggle) */}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 w-8 p-0 xl:w-auto xl:px-2.5 rounded-lg text-xs font-medium text-foreground hover:bg-muted flex items-center justify-center gap-1.5 transition-colors border border-border/40 shrink-0"
+                  onClick={() => {
+                    if (isTabletLayout || isMobile) {
+                      setShowLeadPanel(true);
+                    } else {
+                      setRightPanelCollapsed((prev) => !prev);
+                    }
+                  }}
+                  title="Alternar painel de atendimento e ferramentas"
+                  aria-label="Abrir painel da conversa"
+                >
+                  <Info className="h-4 w-4 text-primary shrink-0" weight="bold" />
+                  <span className="hidden xl:inline text-xs font-semibold">Painel</span>
+                </Button>
               </div>
             }
           />
@@ -2269,7 +2287,6 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                   : quickReplySourceTab === "system"
                     ? systemReplies
                     : quickReplies;
-                const displayList = visibleList.slice(0, 12);
 
                 const barToneClass =
                   quickReplySourceTab === "whatsapp"
@@ -2300,7 +2317,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                               : "bg-background/60 text-muted-foreground border-border/60 hover:text-foreground",
                           )}
                         >
-                          Todas ({quickReplies.length})
+                          Todos ({quickReplies.length})
                         </button>
                         <button
                           type="button"
@@ -2315,7 +2332,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                           )}
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          WhatsApp Web ({whatsappReplies.length})
+                          WhatsApp ({whatsappReplies.length})
                         </button>
                         <button
                           type="button"
@@ -2330,7 +2347,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                           )}
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          Sistema ({systemReplies.length})
+                          ZAI ({systemReplies.length})
                         </button>
                       </div>
 
@@ -2339,28 +2356,84 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                           type="button"
                           disabled={syncingWaReplies}
                           onClick={() => void handleSyncWhatsappQuickReplies(true)}
-                          title="Detectar respostas rápidas pelo navegador WhatsApp Web"
+                          title="Detectar respostas rápidas do WhatsApp conectado"
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 transition-colors"
                         >
                           <ArrowsClockwise className={cn("h-3 w-3", syncingWaReplies && "animate-spin")} />
-                          {syncingWaReplies ? "Detectando..." : "Detectar WA Web"}
+                          {syncingWaReplies ? "Detectando..." : "Detectar WA"}
                         </button>
-                        {quickReplies.length > 0 && (
-                          <button
-                            type="button"
-                            className="px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:underline"
-                            onClick={() => { setRightPanelTab("qr"); setRightPanelCollapsed(false); if (isTabletLayout) setShowLeadPanel(true); }}
-                          >
-                            Gerenciar
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:underline"
+                          onClick={() => {
+                            setRightPanelTab("qr");
+                            setRightPanelCollapsed(false);
+                            if (isTabletLayout || isMobile) setShowLeadPanel(true);
+                          }}
+                        >
+                          Gerenciar
+                        </button>
                       </div>
                     </div>
 
-                    {displayList.length > 0 ? (
-                      <div className="flex items-center gap-1.5 w-full max-w-full overflow-x-auto no-scrollbar scroll-smooth flex-nowrap pt-0.5">
-                        {displayList.map((item, idx) => {
+                    {visibleList.length > 0 ? (
+                      <div
+                        ref={quickReplyCarouselRef}
+                        data-testid="quick-replies-carousel"
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          const el = quickReplyCarouselRef.current;
+                          if (!el) return;
+                          quickReplyDragRef.current = {
+                            isDown: true,
+                            startX: e.clientX,
+                            scrollLeft: el.scrollLeft,
+                            hasDragged: false,
+                          };
+                        }}
+                        onMouseMove={(e) => {
+                          const drag = quickReplyDragRef.current;
+                          if (!drag.isDown) return;
+                          const dx = e.clientX - drag.startX;
+                          if (Math.abs(dx) > 4) {
+                            drag.hasDragged = true;
+                          }
+                          if (drag.hasDragged && quickReplyCarouselRef.current) {
+                            e.preventDefault();
+                            quickReplyCarouselRef.current.scrollLeft = drag.scrollLeft - dx;
+                          }
+                        }}
+                        onMouseUp={() => {
+                          quickReplyDragRef.current.isDown = false;
+                          window.setTimeout(() => {
+                            quickReplyDragRef.current.hasDragged = false;
+                          }, 0);
+                        }}
+                        onMouseLeave={() => {
+                          quickReplyDragRef.current.isDown = false;
+                          window.setTimeout(() => {
+                            quickReplyDragRef.current.hasDragged = false;
+                          }, 0);
+                        }}
+                        onClickCapture={(e) => {
+                          if (quickReplyDragRef.current.hasDragged) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            quickReplyDragRef.current.hasDragged = false;
+                          }
+                        }}
+                        onWheel={(e) => {
+                          const el = quickReplyCarouselRef.current;
+                          if (!el) return;
+                          if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                            el.scrollLeft += e.deltaY;
+                          }
+                        }}
+                        className="grid grid-rows-2 grid-flow-col auto-cols-max gap-1.5 w-full max-w-full overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing touch-pan-x pt-0.5"
+                      >
+                        {visibleList.map((item, idx) => {
                           const isWa = item.source === "whatsapp";
+                          const labelText = item.title && !looksLikeRawJson(item.title) ? item.title : cleanQuickReplyPreviewText(item);
                           return (
                             <button
                               key={item.id || idx}
@@ -2389,27 +2462,20 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                                   isWa ? "bg-emerald-600/25 text-emerald-700 dark:text-emerald-300" : "bg-indigo-600/25 text-indigo-700 dark:text-indigo-300",
                                 )}
                               >
-                                {isWa ? "WA" : "SYS"}
+                                {isWa ? "WA" : "ZAI"}
                               </span>
-                              <span className="truncate max-w-[180px]">{item.title || item.text}</span>
+                              <span className="truncate max-w-[180px]">{labelText}</span>
                             </button>
                           );
                         })}
-                        {visibleList.length > 12 && (
-                          <button
-                            type="button"
-                            className="px-2 py-1 text-[11px] font-semibold text-primary hover:underline shrink-0"
-                            onClick={() => { setRightPanelTab("qr"); setRightPanelCollapsed(false); if (isTabletLayout) setShowLeadPanel(true); }}
-                          >
-                            +{visibleList.length - 12} ver todas
-                          </button>
-                        )}
                       </div>
                     ) : (
                       <p className="text-[11px] text-muted-foreground px-1">
                         {quickReplySourceTab === "whatsapp"
-                          ? "Nenhuma resposta rápida do WhatsApp Web salva ainda. Clique em \"Detectar WA Web\" ou importe em Respostas Rápidas."
-                          : "Nenhuma resposta rápida do sistema cadastrada ainda."}
+                          ? "Nenhuma resposta rápida do WhatsApp salva ainda. Clique em \"Detectar WA\" ou importe em Gerenciar."
+                          : quickReplySourceTab === "system"
+                            ? "Nenhuma resposta rápida do ZAI cadastrada ainda."
+                            : "Nenhuma resposta rápida cadastrada ainda."}
                       </p>
                     )}
                   </div>
