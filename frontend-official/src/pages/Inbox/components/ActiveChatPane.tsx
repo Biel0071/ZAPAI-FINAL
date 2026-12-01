@@ -2429,7 +2429,7 @@ export const ActiveChatPane = memo(function ActiveChatPane({
                             el.scrollLeft += e.deltaY;
                           }
                         }}
-                        className="grid grid-rows-2 grid-flow-col auto-cols-max gap-1.5 w-full max-w-full overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing touch-pan-x pt-0.5"
+                        className="grid grid-rows-1 grid-flow-col auto-cols-max gap-1.5 w-full max-w-full overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing touch-pan-x pt-0.5"
                       >
                         {visibleList.map((item, idx) => {
                           const isWa = item.source === "whatsapp";

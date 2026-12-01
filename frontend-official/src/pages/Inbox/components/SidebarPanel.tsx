@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, memo, useCallback } from "react";
+import { useEffect, useMemo, useState, memo, useCallback, useRef } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -412,6 +412,165 @@ export const SYSTEM_TAG_TRANSLATIONS: Record<string, { label: string; icon?: str
   handover_human: { label: "Transf. Humano", icon: "👤" },
 };
 
+function useHorizontalDragScroll<T extends HTMLElement = HTMLDivElement>() {
+  const ref = useRef<T | null>(null);
+  const dragRef = useRef<{
+    isDown: boolean;
+    startX: number;
+    scrollLeft: number;
+    hasDragged: boolean;
+    resetTimer: number | null;
+    detachWindow: (() => void) | null;
+  }>({
+    isDown: false,
+    startX: 0,
+    scrollLeft: 0,
+    hasDragged: false,
+    resetTimer: null,
+    detachWindow: null,
+  });
+
+  const clearResetTimer = useCallback(() => {
+    if (dragRef.current.resetTimer !== null) {
+      window.clearTimeout(dragRef.current.resetTimer);
+      dragRef.current.resetTimer = null;
+    }
+  }, []);
+
+  const scheduleHasDraggedReset = useCallback(() => {
+    clearResetTimer();
+    dragRef.current.resetTimer = window.setTimeout(() => {
+      dragRef.current.hasDragged = false;
+      dragRef.current.resetTimer = null;
+    }, 0);
+  }, [clearResetTimer]);
+
+  const applyDragMove = useCallback((clientX: number, preventDefault?: () => void) => {
+    const drag = dragRef.current;
+    if (!drag.isDown) return;
+    const dx = clientX - drag.startX;
+    if (Math.abs(dx) > 4) {
+      drag.hasDragged = true;
+    }
+    if (drag.hasDragged && ref.current) {
+      preventDefault?.();
+      ref.current.scrollLeft = drag.scrollLeft - dx;
+    }
+  }, []);
+
+  const finishDrag = useCallback(() => {
+    if (!dragRef.current.isDown) return;
+    dragRef.current.isDown = false;
+    dragRef.current.detachWindow?.();
+    dragRef.current.detachWindow = null;
+    scheduleHasDraggedReset();
+  }, [scheduleHasDraggedReset]);
+
+  const onMouseDown = useCallback(
+    (e: React.MouseEvent<T>) => {
+      if (e.button !== 0) return;
+      const el = ref.current;
+      if (!el) return;
+      clearResetTimer();
+      dragRef.current.detachWindow?.();
+      dragRef.current.isDown = true;
+      dragRef.current.startX = e.clientX;
+      dragRef.current.scrollLeft = el.scrollLeft;
+      dragRef.current.hasDragged = false;
+
+      if (typeof window !== "undefined") {
+        const handleWindowMouseMove = (moveEvent: MouseEvent) => {
+          applyDragMove(moveEvent.clientX, () => moveEvent.preventDefault());
+        };
+        const handleWindowEnd = () => {
+          finishDrag();
+        };
+        window.addEventListener("mousemove", handleWindowMouseMove);
+        window.addEventListener("mouseup", handleWindowEnd);
+        window.addEventListener("blur", handleWindowEnd);
+        dragRef.current.detachWindow = () => {
+          window.removeEventListener("mousemove", handleWindowMouseMove);
+          window.removeEventListener("mouseup", handleWindowEnd);
+          window.removeEventListener("blur", handleWindowEnd);
+        };
+      }
+    },
+    [applyDragMove, clearResetTimer, finishDrag],
+  );
+
+  const onMouseMove = useCallback(
+    (e: React.MouseEvent<T>) => {
+      applyDragMove(e.clientX, () => e.preventDefault());
+    },
+    [applyDragMove],
+  );
+
+  const onMouseUp = useCallback(() => {
+    finishDrag();
+  }, [finishDrag]);
+
+  const onClickCapture = useCallback(
+    (e: React.MouseEvent<T>) => {
+      if (dragRef.current.hasDragged) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearResetTimer();
+        dragRef.current.hasDragged = false;
+      }
+    },
+    [clearResetTimer],
+  );
+
+  const onWheel = useCallback((e: React.WheelEvent<T>) => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      el.scrollLeft += e.deltaY;
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      clearResetTimer();
+      dragRef.current.detachWindow?.();
+      dragRef.current.detachWindow = null;
+    },
+    [clearResetTimer],
+  );
+
+  return {
+    ref,
+    handlers: {
+      onMouseDown,
+      onMouseMove,
+      onMouseUp,
+      onClickCapture,
+      onWheel,
+    },
+  };
+}
+
+function HorizontalDragStrip({
+  children,
+  className,
+  ...rest
+}: React.HTMLAttributes<HTMLDivElement>) {
+  const { ref, handlers } = useHorizontalDragScroll<HTMLDivElement>();
+  return (
+    <div
+      ref={ref}
+      {...handlers}
+      {...rest}
+      className={cn(
+        "overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing touch-pan-x",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 export const SidebarPanel = memo(function SidebarPanel({
   selectedConversation,
   rightPanelTab,
@@ -469,7 +628,44 @@ export const SidebarPanel = memo(function SidebarPanel({
   selectedLead,
   setConversations,
 }: SidebarPanelProps) {
+  const panelContainerRef = useRef<HTMLElement | null>(null);
+  const [panelWidth, setPanelWidth] = useState<number>(360);
+
+  useEffect(() => {
+    const el = panelContainerRef.current;
+    if (!el) return;
+
+    const measured = el.getBoundingClientRect?.().width || el.clientWidth || 0;
+    if (measured > 0) {
+      setPanelWidth(measured);
+    }
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const nextWidth =
+        entry?.contentRect?.width ??
+        el.getBoundingClientRect?.().width ??
+        el.clientWidth ??
+        0;
+      if (typeof nextWidth === "number" && nextWidth > 0) {
+        setPanelWidth(nextWidth);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isDrawer]);
+
+  const panelWidthMode: "wide" | "medium" | "compact" =
+    panelWidth >= 380 ? "wide" : panelWidth >= 310 ? "medium" : "compact";
+
   const [showDetailedPresence, setShowDetailedPresence] = useState(false);
+  const [qrTypeMenuOpen, setQrTypeMenuOpen] = useState(false);
+  const [qrCategoryMenuOpen, setQrCategoryMenuOpen] = useState(false);
+  const suppressTypePointerOpenRef = useRef(false);
+  const wasTypeOpenOnPointerDownRef = useRef(false);
+  const suppressCategoryPointerOpenRef = useRef(false);
+  const wasCategoryOpenOnPointerDownRef = useRef(false);
   const [fileFilter, setFileFilter] = useState("all");
   const [showAllFiles, setShowAllFiles] = useState(false);
   const [previewReply, setPreviewReply] = useState<QuickReplyItem | null>(null);
@@ -1525,7 +1721,12 @@ export const SidebarPanel = memo(function SidebarPanel({
         </TooltipProvider>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3 sm:p-3.5 text-sm scrollbar-thin">
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain text-sm scrollbar-thin",
+          panelWidth < 310 ? "p-2.5" : "p-3 sm:p-3.5"
+        )}
+      >
         {/* TAB 1: UNIFIED ATENDIMENTO & CLIENTE */}
         <TabsContent value="ai" className="m-0 space-y-3">
           <InboxSectionBoundary fallbackLabel="Atendimento">
@@ -2188,7 +2389,7 @@ export const SidebarPanel = memo(function SidebarPanel({
             )}
             {/* Admin Connection Filter */}
             {isAdmin && (
-              <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-muted/40 border border-border/50 text-xs mb-1">
+              <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-muted/40 border border-border/50 text-xs mb-1 min-w-0 overflow-hidden">
                 <div className="flex items-center gap-1.5 text-muted-foreground shrink-0 font-medium text-[11px]">
                   <Smartphone className="h-3.5 w-3.5 text-primary" />
                   <span>Conexão:</span>
@@ -2196,7 +2397,7 @@ export const SidebarPanel = memo(function SidebarPanel({
                 <select
                   value={adminSelectedSession}
                   onChange={(e) => setAdminSelectedSession(e.target.value)}
-                  className="flex-1 bg-background border border-border rounded-lg px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary truncate"
+                  className="flex-1 min-w-0 w-full bg-background border border-border rounded-lg px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary truncate"
                   aria-label="Filtrar respostas rápidas por conexão"
                 >
                   <option value="current">
@@ -2215,148 +2416,227 @@ export const SidebarPanel = memo(function SidebarPanel({
             )}
 
             {/* Source Tabs: Todos / WhatsApp / ZAI */}
-            <div className="grid grid-cols-3 gap-1 rounded-xl border border-border/60 bg-muted/20 p-1">
-              <button
-                type="button"
-                onClick={() => setQrSourceFilter("all")}
-                className={cn(
-                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
-                  qrSourceFilter === "all"
-                    ? "bg-foreground text-background shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Todos ({quickReplies.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setQrSourceFilter("whatsapp")}
-                className={cn(
-                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
-                  qrSourceFilter === "whatsapp"
-                    ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20",
-                )}
-              >
-                WhatsApp ({quickReplies.filter((r) => r.source === "whatsapp").length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setQrSourceFilter("system")}
-                className={cn(
-                  "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
-                  qrSourceFilter === "system"
-                    ? "bg-indigo-600 text-white shadow-xs"
-                    : "text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20",
-                )}
-              >
-                ZAI ({quickReplies.filter((r) => r.source !== "whatsapp").length})
-              </button>
-            </div>
+            {(() => {
+              const waCount = quickReplies.filter((r) => r.source === "whatsapp").length;
+              const zaiCount = quickReplies.filter((r) => r.source !== "whatsapp").length;
+              const waFullLabel = `WhatsApp (${waCount})`;
+              return (
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-border/60 bg-muted/20 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setQrSourceFilter("all")}
+                    title={`Todos (${quickReplies.length})`}
+                    aria-label={`Todos (${quickReplies.length})`}
+                    className={cn(
+                      "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
+                      qrSourceFilter === "all"
+                        ? "bg-foreground text-background shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Todos ({quickReplies.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrSourceFilter("whatsapp")}
+                    title={waFullLabel}
+                    aria-label={waFullLabel}
+                    className={cn(
+                      "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
+                      qrSourceFilter === "whatsapp"
+                        ? "bg-emerald-600 text-white shadow-xs"
+                        : "text-emerald-600 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20",
+                    )}
+                  >
+                    {panelWidth < 285 ? `WA (${waCount})` : waFullLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrSourceFilter("system")}
+                    title={`ZAI (${zaiCount})`}
+                    aria-label={`ZAI (${zaiCount})`}
+                    className={cn(
+                      "min-w-0 truncate rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all",
+                      qrSourceFilter === "system"
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "text-indigo-600 dark:text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20",
+                    )}
+                  >
+                    ZAI ({zaiCount})
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* Top Filter Pills */}
             <div className="space-y-2">
-              <div className="flex flex-wrap gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQrPillFilter("all");
-                    setQrTypeFilter("all");
-                    setQuickReplyCategory("all");
-                    setQrSourceFilter("all");
-                  }}
-                  className={cn(
-                    "rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
-                    qrPillFilter === "all" && qrTypeFilter === "all" && quickReplyCategory === "all"
-                      ? "bg-primary text-primary-foreground font-semibold"
-                      : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  Tudo
-                </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
+              {(() => {
+                const isFilterStripScrollable = panelWidth < 380;
+                const filterPills = (
+                  <>
                     <button
                       type="button"
+                      onClick={() => {
+                        setQrPillFilter("all");
+                        setQrTypeFilter("all");
+                        setQuickReplyCategory("all");
+                        setQrSourceFilter("all");
+                      }}
                       className={cn(
-                        "flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
-                        qrTypeFilter !== "all"
+                        "shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
+                        qrPillFilter === "all" && qrTypeFilter === "all" && quickReplyCategory === "all"
                           ? "bg-primary text-primary-foreground font-semibold"
                           : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
                       )}
                     >
-                      Por Tipo <ChevronDown className="h-3 w-3" />
+                      Tudo
                     </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("all")}>Todos os tipos</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("text")}>Texto</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("audio")}>Áudio</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("image")}>Imagem</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("video")}>Vídeo</DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setQrTypeFilter("flow")}>Fluxo Sequencial</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                    <DropdownMenu
+                      open={qrTypeMenuOpen}
+                      onOpenChange={(nextOpen) => {
+                        if (suppressTypePointerOpenRef.current) {
+                          suppressTypePointerOpenRef.current = false;
+                          return;
+                        }
+                        setQrTypeMenuOpen(nextOpen);
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          onPointerDown={() => {
+                            wasTypeOpenOnPointerDownRef.current = qrTypeMenuOpen;
+                            if (isFilterStripScrollable && !qrTypeMenuOpen) {
+                              suppressTypePointerOpenRef.current = true;
+                              window.setTimeout(() => {
+                                suppressTypePointerOpenRef.current = false;
+                              }, 0);
+                            }
+                          }}
+                          onClick={() => {
+                            const wasOpen = wasTypeOpenOnPointerDownRef.current;
+                            wasTypeOpenOnPointerDownRef.current = false;
+                            if (isFilterStripScrollable && !wasOpen) {
+                              setQrTypeMenuOpen((prev) => !prev);
+                            }
+                          }}
+                          className={cn(
+                            "shrink-0 whitespace-nowrap flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
+                            qrTypeFilter !== "all"
+                              ? "bg-primary text-primary-foreground font-semibold"
+                              : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          )}
+                        >
+                          Por Tipo <ChevronDown className="h-3 w-3" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("all")}>Todos os tipos</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("text")}>Texto</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("audio")}>Áudio</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("image")}>Imagem</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("video")}>Vídeo</DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setQrTypeFilter("flow")}>Fluxo Sequencial</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
 
-                <button
-                  type="button"
-                  onClick={() => setQrPillFilter(qrPillFilter === "uncategorized" ? "all" : "uncategorized")}
-                  className={cn(
-                    "rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
-                    qrPillFilter === "uncategorized"
-                      ? "bg-primary text-primary-foreground font-semibold"
-                      : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  Sem Categoria
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setQrPillFilter(qrPillFilter === "uncategorized" ? "all" : "uncategorized")}
+                      className={cn(
+                        "shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
+                        qrPillFilter === "uncategorized"
+                          ? "bg-primary text-primary-foreground font-semibold"
+                          : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      )}
+                    >
+                      Sem Categoria
+                    </button>
 
-                {categories.length > 0 && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className={cn(
-                          "flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
-                          quickReplyCategory !== "all"
-                            ? "bg-primary text-primary-foreground font-semibold"
-                            : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                        )}
+                    {categories.length > 0 && (
+                      <DropdownMenu
+                        open={qrCategoryMenuOpen}
+                        onOpenChange={(nextOpen) => {
+                          if (suppressCategoryPointerOpenRef.current) {
+                            suppressCategoryPointerOpenRef.current = false;
+                            return;
+                          }
+                          setQrCategoryMenuOpen(nextOpen);
+                        }}
                       >
-                        Por Categoria <ChevronDown className="h-3 w-3" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      <DropdownMenuItem onClick={() => setQuickReplyCategory("all")}>
-                        Todas as categorias
-                      </DropdownMenuItem>
-                      {categories.map((cat) => {
-                        const app = quickReplyCategoryAppearance[cat.toLocaleLowerCase()] || { emoji: "📁", color: "#16a34a" };
-                        return (
-                          <DropdownMenuItem key={cat} onClick={() => setQuickReplyCategory(cat)} className="flex items-center gap-2">
-                            <CategoryMonochromeIcon iconOrEmoji={app.emoji} className="h-3.5 w-3.5" style={{ color: app.color }} />
-                            <span>{cat}</span>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            onPointerDown={() => {
+                              wasCategoryOpenOnPointerDownRef.current = qrCategoryMenuOpen;
+                              if (isFilterStripScrollable && !qrCategoryMenuOpen) {
+                                suppressCategoryPointerOpenRef.current = true;
+                                window.setTimeout(() => {
+                                  suppressCategoryPointerOpenRef.current = false;
+                                }, 0);
+                              }
+                            }}
+                            onClick={() => {
+                              const wasOpen = wasCategoryOpenOnPointerDownRef.current;
+                              wasCategoryOpenOnPointerDownRef.current = false;
+                              if (isFilterStripScrollable && !wasOpen) {
+                                setQrCategoryMenuOpen((prev) => !prev);
+                              }
+                            }}
+                            className={cn(
+                              "shrink-0 whitespace-nowrap flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
+                              quickReplyCategory !== "all"
+                                ? "bg-primary text-primary-foreground font-semibold"
+                                : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                            )}
+                          >
+                            Por Categoria <ChevronDown className="h-3 w-3" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start">
+                          <DropdownMenuItem onClick={() => setQuickReplyCategory("all")}>
+                            Todas as categorias
                           </DropdownMenuItem>
-                        );
-                      })}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
+                          {categories.map((cat) => {
+                            const app = quickReplyCategoryAppearance[cat.toLocaleLowerCase()] || { emoji: "📁", color: "#16a34a" };
+                            return (
+                              <DropdownMenuItem key={cat} onClick={() => setQuickReplyCategory(cat)} className="flex items-center gap-2">
+                                <CategoryMonochromeIcon iconOrEmoji={app.emoji} className="h-3.5 w-3.5" style={{ color: app.color }} />
+                                <span>{cat}</span>
+                              </DropdownMenuItem>
+                            );
+                          })}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
 
-                <button
-                  type="button"
-                  onClick={() => setQrPillFilter(qrPillFilter === "favorites" ? "all" : "favorites")}
-                  className={cn(
-                    "flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
-                    qrPillFilter === "favorites"
-                      ? "bg-primary text-primary-foreground font-semibold"
-                      : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  )}
-                >
-                  <Star className="h-3 w-3" />
-                  Mais Usadas
-                </button>
-              </div>
+                    <button
+                      type="button"
+                      onClick={() => setQrPillFilter(qrPillFilter === "favorites" ? "all" : "favorites")}
+                      className={cn(
+                        "shrink-0 whitespace-nowrap flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-[11px] font-medium transition-colors",
+                        qrPillFilter === "favorites"
+                          ? "bg-primary text-primary-foreground font-semibold"
+                          : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      )}
+                    >
+                      <Star className="h-3 w-3" />
+                      Mais Usadas
+                    </button>
+                  </>
+                );
+
+                return isFilterStripScrollable ? (
+                  <HorizontalDragStrip
+                    data-testid="qr-filter-pills-strip"
+                    className="flex flex-nowrap items-center gap-1 w-full pb-0.5"
+                  >
+                    {filterPills}
+                  </HorizontalDragStrip>
+                ) : (
+                  <div className="flex flex-wrap gap-1">{filterPills}</div>
+                );
+              })()}
 
               {/* Search bar + New button with Dropdown matching Image 1 */}
               <div className="flex items-center gap-1.5 sm:gap-2">
@@ -2415,33 +2695,40 @@ export const SidebarPanel = memo(function SidebarPanel({
             {/* Seção de Respostas Vinculadas a este Contato */}
             {pinnedRepliesForContact.length > 0 && (
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-2.5 shadow-sm space-y-2">
-                <div className="flex items-center justify-between px-1">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-                    <Pin className="h-3.5 w-3.5 fill-emerald-400 text-emerald-400 -rotate-45" />
-                    Vinculadas ao Contato ({pinnedRepliesForContact.length})
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 min-w-0 truncate">
+                    <Pin className="h-3.5 w-3.5 shrink-0 fill-emerald-400 text-emerald-400 -rotate-45" />
+                    <span className="truncate">Vinculadas ao Contato ({pinnedRepliesForContact.length})</span>
                   </span>
-                  <span className="text-[10px] text-muted-foreground/80">Fixas para este lead</span>
+                  {panelWidth >= 320 && (
+                    <span className="text-[10px] text-muted-foreground/80 shrink-0">Fixas para este lead</span>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   {pinnedRepliesForContact.map((reply) => (
                     <div
                       key={`contact-pinned-${reply.id}`}
-                      className="group relative flex items-center justify-between rounded-lg border border-emerald-500/20 bg-background/80 p-2 hover:border-emerald-500/40 transition-colors"
+                      className={cn(
+                        "group relative flex items-center justify-between rounded-lg border border-emerald-500/20 bg-background/80 hover:border-emerald-500/40 transition-colors",
+                        panelWidth < 310 ? "p-1.5 gap-1" : "p-2 gap-1.5"
+                      )}
                     >
-                      <div className="min-w-0 flex-1 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-foreground truncate">
+                      <HorizontalDragStrip className="min-w-0 flex-1 pr-1">
+                        <div className="flex w-max min-w-full items-center gap-1.5 whitespace-nowrap">
+                          <span className="text-xs font-semibold text-foreground whitespace-nowrap">
                             {reply.title && !looksLikeRawJson(reply.title) ? reply.title : cleanQuickReplyPreviewText(reply)}
                           </span>
-                          {reply.category && (
-                            <span className="rounded bg-muted px-1.5 py-0.2 text-[9px] text-muted-foreground uppercase">{reply.category}</span>
+                          {panelWidth >= 320 && reply.category && (
+                            <span className="rounded bg-muted px-1.5 py-0.2 text-[9px] text-muted-foreground uppercase shrink-0">{reply.category}</span>
                           )}
-                          {(reply as any).sessionId && (
-                            <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono">{(reply as any).sessionId}</span>
+                          {panelWidth >= 320 && (reply as any).sessionId && (
+                            <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono shrink-0">{(reply as any).sessionId}</span>
                           )}
                         </div>
-                        <p className="line-clamp-1 text-[11px] text-muted-foreground/90 mt-0.5">{getQuickReplyPreviewText(reply, variableContext)}</p>
-                      </div>
+                        {panelWidth >= 320 && (
+                          <p className="whitespace-nowrap text-[11px] text-muted-foreground/90 mt-0.5">{getQuickReplyPreviewText(reply, variableContext)}</p>
+                        )}
+                      </HorizontalDragStrip>
                       <div className="flex items-center gap-1 shrink-0">
                         <Button
                           type="button"
@@ -2449,6 +2736,7 @@ export const SidebarPanel = memo(function SidebarPanel({
                           size="icon"
                           className="h-7 w-7 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
                           title="Desvincular deste contato"
+                          aria-label="Desvincular deste contato"
                           onClick={(e) => void handleTogglePinToContact(reply.id, e)}
                         >
                           <PinOff className="h-3.5 w-3.5" />
@@ -2457,12 +2745,16 @@ export const SidebarPanel = memo(function SidebarPanel({
                           type="button"
                           variant="default"
                           size="sm"
-                          className="h-7 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium gap-1"
+                          className={cn(
+                            "h-7 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium gap-1",
+                            panelWidth < 310 ? "px-2" : "px-2.5"
+                          )}
                           title="Enviar para este contato"
+                          aria-label="Enviar para este contato"
                           onClick={() => void sendQuickReply(reply, 0)}
                         >
                           <Send className="h-3 w-3" />
-                          <span>Enviar</span>
+                          {panelWidth >= 310 && <span>Enviar</span>}
                         </Button>
                       </div>
                     </div>
@@ -2492,6 +2784,11 @@ export const SidebarPanel = memo(function SidebarPanel({
                 {sortedCategoryEntries.map(([categoryName, items], catIndex) => {
                   const isCollapsed = Boolean(collapsedCategories[categoryName]);
                   const appearance = quickReplyCategoryAppearance[categoryName.toLocaleLowerCase()] || { emoji: "📁", color: "#16a34a" };
+                  const isCompactWidth = panelWidthMode === "compact";
+                  const isWideWidth = panelWidthMode === "wide";
+                  const showSessionBadge = isWideWidth || (panelWidthMode === "medium" && panelWidth >= 345);
+                  const showInlineSecondaryActions = isWideWidth;
+                  const showSnippetPreview = isWideWidth;
                   return (
                     <div
                       key={categoryName}
@@ -2502,14 +2799,8 @@ export const SidebarPanel = memo(function SidebarPanel({
                           : "border-border/60 bg-card/30"
                       )}
                     >
-                      {/* Category Header (Draggable Folder) */}
+                      {/* Category Header (Folder card with isolated drag handle) */}
                       <div
-                        draggable={true}
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData("application/json", JSON.stringify({ type: "category", name: categoryName }));
-                          e.dataTransfer.effectAllowed = "move";
-                          setDraggedCategory(categoryName);
-                        }}
                         onDragEnd={() => {
                           setDraggedCategory(null);
                           setDragOverCategory(null);
@@ -2543,28 +2834,49 @@ export const SidebarPanel = memo(function SidebarPanel({
                           }
                         }}
                         className={cn(
-                          "flex items-center justify-between px-3 py-2 text-xs font-semibold text-foreground select-none cursor-grab active:cursor-grabbing transition-colors",
+                          "flex items-center justify-between py-2 text-xs font-semibold text-foreground select-none transition-colors",
+                          isCompactWidth ? "px-2 gap-1" : "px-3 gap-1.5",
                           draggedCategory === categoryName && "opacity-40",
                           dragOverCategory === categoryName ? "bg-primary/20" : "bg-muted/40 hover:bg-muted/60"
                         )}
-                        title="Arraste para reordenar esta pasta ou solte uma resposta aqui"
                       >
-                        <div className="flex items-center gap-1.5 shrink-0 text-muted-foreground/50 hover:text-foreground mr-1">
+                        <span
+                          draggable={true}
+                          data-drag-handle="category"
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData("application/json", JSON.stringify({ type: "category", name: categoryName }));
+                            e.dataTransfer.effectAllowed = "move";
+                            setDraggedCategory(categoryName);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedCategory(null);
+                            setDragOverCategory(null);
+                          }}
+                          title="Arraste para reordenar esta pasta ou solte uma resposta aqui"
+                          aria-label={`Reordenar pasta ${categoryName}`}
+                          className="flex items-center gap-1.5 shrink-0 text-muted-foreground/50 hover:text-foreground cursor-grab active:cursor-grabbing py-0.5"
+                        >
                           <GripVertical className="h-3.5 w-3.5" />
-                        </div>
-                        <button type="button" onClick={() => toggleCategoryCollapse(categoryName)} className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary transition-colors">
-                          <span
-                            aria-hidden="true"
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded"
-                            style={{ color: appearance.color }}
+                        </span>
+                        <HorizontalDragStrip className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleCategoryCollapse(categoryName)}
+                            className="flex w-max min-w-full items-center gap-1.5 text-left hover:text-primary transition-colors whitespace-nowrap py-0.5"
                           >
-                            <CategoryMonochromeIcon iconOrEmoji={appearance.emoji} className="h-4 w-4" style={{ color: appearance.color }} />
-                          </span>
-                          <span className="truncate">{categoryName}</span>
-                          <span className="rounded-full bg-muted-foreground/15 px-1.5 py-0.5 text-[10px] text-muted-foreground font-normal">{items.length}</span>
-                          {isCollapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
-                        </button>
-                        <div className="flex items-center gap-1 shrink-0 ml-1">
+                            <span
+                              aria-hidden="true"
+                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded"
+                              style={{ color: appearance.color }}
+                            >
+                              <CategoryMonochromeIcon iconOrEmoji={appearance.emoji} className="h-4 w-4" style={{ color: appearance.color }} />
+                            </span>
+                            <span className="whitespace-nowrap">{categoryName}</span>
+                            <span className="rounded-full bg-muted-foreground/15 px-1.5 py-0.5 text-[10px] text-muted-foreground font-normal shrink-0">{items.length}</span>
+                            {isCollapsed ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronUp className="h-3.5 w-3.5 shrink-0" />}
+                          </button>
+                        </HorizontalDragStrip>
+                        <div className={cn("flex items-center shrink-0", isCompactWidth ? "gap-0.5" : "gap-1 ml-1")}>
                           <button
                             type="button"
                             disabled={catIndex === 0}
@@ -2601,259 +2913,303 @@ export const SidebarPanel = memo(function SidebarPanel({
                         </div>
                       </div>
 
-                      {/* Items List (Draggable Quick Reply Items) */}
+                      {/* Items List (Quick Reply Items with Grip-only drag & per-row horizontal scroll) */}
                       {!isCollapsed && (
                         <div className="divide-y divide-border/30">
-                          {items.map((reply, replyIndex) => (
-                            <div
-                              key={reply.id}
-                              draggable={true}
-                              onDragStart={(e) => {
-                                e.stopPropagation();
-                                e.dataTransfer.setData("application/json", JSON.stringify({ type: "reply", id: reply.id, category: categoryName }));
-                                e.dataTransfer.effectAllowed = "move";
-                                setDraggedReply({ id: reply.id, category: categoryName });
-                              }}
-                              onDragEnd={() => {
-                                setDraggedReply(null);
-                                setDragOverReplyId(null);
-                              }}
-                              onDragOver={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                e.dataTransfer.dropEffect = "move";
-                                if (dragOverReplyId !== reply.id) {
-                                  setDragOverReplyId(reply.id);
-                                }
-                              }}
-                              onDragLeave={(e) => {
-                                e.stopPropagation();
-                                if (dragOverReplyId === reply.id) {
+                          {items.map((reply, replyIndex) => {
+                            const isWa = reply.source === "whatsapp";
+                            const replyDisplayTitle =
+                              reply.title && !looksLikeRawJson(reply.title)
+                                ? reply.title
+                                : cleanQuickReplyPreviewText(reply);
+                            const replySessionId = (reply as any).sessionId as string | undefined;
+
+                            return (
+                              <div
+                                key={reply.id}
+                                onDragEnd={() => {
+                                  setDraggedReply(null);
                                   setDragOverReplyId(null);
-                                }
-                              }}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setDragOverReplyId(null);
-                                try {
-                                  const raw = e.dataTransfer.getData("application/json");
-                                  if (!raw) return;
-                                  const payload = JSON.parse(raw);
-                                  if (payload.type === "reply" && payload.id && payload.id !== reply.id) {
-                                    handleReorderReplies(payload.id, reply.id, categoryName);
-                                  }
-                                } catch (err) {
-                                  console.error("[SidebarPanel] Erro no drop de resposta rápida:", err);
-                                }
-                              }}
-                              className={cn(
-                                "group flex items-center justify-between gap-1.5 py-1 px-2 select-none cursor-grab active:cursor-grabbing transition-all",
-                                draggedReply?.id === reply.id && "opacity-40 scale-[0.98]",
-                                dragOverReplyId === reply.id
-                                  ? "bg-primary/20 border-y-2 border-primary shadow-xs"
-                                  : "hover:bg-muted/30"
-                              )}
-                              title="Arraste para reordenar ou mover para outra pasta"
-                            >
-                              <div className="flex items-center text-muted-foreground/30 group-hover:text-muted-foreground/70 shrink-0 pr-0.5">
-                                <GripVertical className="h-3 w-3" />
-                              </div>
-                              {/* Main Click Button (Inserts into composer or previews) */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  if (e.shiftKey) {
-                                    setMessageInput(getQuickReplyPreviewText(reply, variableContext));
-                                  } else {
-                                    chooseReply(reply);
+                                }}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  e.dataTransfer.dropEffect = "move";
+                                  if (dragOverReplyId !== reply.id) {
+                                    setDragOverReplyId(reply.id);
                                   }
                                 }}
-                                onDoubleClick={() => setMessageInput(getQuickReplyPreviewText(reply, variableContext))}
-                                disabled={sending}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:ring-2 focus-visible:ring-ring rounded-md py-0.5 px-1"
+                                onDragLeave={(e) => {
+                                  e.stopPropagation();
+                                  if (dragOverReplyId === reply.id) {
+                                    setDragOverReplyId(null);
+                                  }
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setDragOverReplyId(null);
+                                  try {
+                                    const raw = e.dataTransfer.getData("application/json");
+                                    if (!raw) return;
+                                    const payload = JSON.parse(raw);
+                                    if (payload.type === "reply" && payload.id && payload.id !== reply.id) {
+                                      handleReorderReplies(payload.id, reply.id, categoryName);
+                                    }
+                                  } catch (err) {
+                                    console.error("[SidebarPanel] Erro no drop de resposta rápida:", err);
+                                  }
+                                }}
+                                className={cn(
+                                  "group flex items-center justify-between py-1 select-none transition-all",
+                                  isCompactWidth ? "gap-1 px-1.5" : "gap-1.5 px-2",
+                                  draggedReply?.id === reply.id && "opacity-40 scale-[0.98]",
+                                  dragOverReplyId === reply.id
+                                    ? "bg-primary/20 border-y-2 border-primary shadow-xs"
+                                    : "hover:bg-muted/30"
+                                )}
                               >
-                                {renderReplyTypeIcon(reply)}
-                                <div className="min-w-0 flex-1 flex items-baseline gap-1.5 overflow-hidden">
-                                  <span
+                                <span
+                                  draggable={true}
+                                  data-drag-handle="reply"
+                                  onDragStart={(e) => {
+                                    e.stopPropagation();
+                                    e.dataTransfer.setData("application/json", JSON.stringify({ type: "reply", id: reply.id, category: categoryName }));
+                                    e.dataTransfer.effectAllowed = "move";
+                                    setDraggedReply({ id: reply.id, category: categoryName });
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggedReply(null);
+                                    setDragOverReplyId(null);
+                                  }}
+                                  title="Arraste para reordenar ou mover para outra pasta"
+                                  aria-label={`Reordenar ${replyDisplayTitle}`}
+                                  className="flex items-center text-muted-foreground/30 group-hover:text-muted-foreground/70 shrink-0 pr-0.5 cursor-grab active:cursor-grabbing py-1"
+                                >
+                                  <GripVertical className="h-3 w-3" />
+                                </span>
+                                {/* Horizontally Draggable Content Strip + Main Click Button */}
+                                <HorizontalDragStrip
+                                  data-testid={`qr-item-drag-strip-${reply.id}`}
+                                  className="min-w-0 flex-1"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      if (e.shiftKey) {
+                                        setMessageInput(getQuickReplyPreviewText(reply, variableContext));
+                                      } else {
+                                        chooseReply(reply);
+                                      }
+                                    }}
+                                    onDoubleClick={() => setMessageInput(getQuickReplyPreviewText(reply, variableContext))}
+                                    disabled={sending}
                                     className={cn(
-                                      "rounded px-1 py-0.2 text-[9px] font-bold uppercase shrink-0",
-                                      reply.source === "whatsapp"
-                                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35"
-                                        : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35",
+                                      "flex w-max min-w-full items-center text-left focus-visible:ring-2 focus-visible:ring-ring rounded-md py-0.5 whitespace-nowrap",
+                                      isCompactWidth ? "gap-1.5 px-0.5" : "gap-2 px-1"
                                     )}
                                   >
-                                    {reply.source === "whatsapp" ? "WA" : "ZAI"}
-                                  </span>
-                                  <span className="truncate text-xs font-semibold text-foreground/95 shrink-0 max-w-[50%]">
-                                    {reply.title && !looksLikeRawJson(reply.title) ? reply.title : cleanQuickReplyPreviewText(reply)}
-                                  </span>
-                                  {(reply as any).sessionId && (
-                                    <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono shrink-0">
-                                      {(reply as any).sessionId}
-                                    </span>
-                                  )}
-                                  <span className="truncate text-[11px] text-muted-foreground font-normal">
-                                    {reply.isFlow ? "Fluxo sequencial" : getQuickReplyPreviewText(reply, variableContext)}
-                                  </span>
-                                </div>
-                              </button>
-
-                              {/* Action Buttons on Right */}
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                {/* Context Menu (...) */}
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button
-                                      size="icon"
-                                      variant="ghost"
-                                      className="h-6 w-6 text-muted-foreground hover:text-foreground"
-                                      aria-label={`Opções de ${reply.title}`}
-                                    >
-                                      <MoreHorizontal className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="w-52">
-                                    <DropdownMenuItem onClick={() => duplicateQuickReply(reply)}>
-                                      <Copy className="mr-2 h-3.5 w-3.5" />
-                                      Duplicar Resposta rápida
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => openEditQuickReplyDialog(reply)}>
-                                      <Pencil className="mr-2 h-3.5 w-3.5" />
-                                      Editar
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => setPreviewReply(reply)}>
-                                      <Eye className="mr-2 h-3.5 w-3.5" />
-                                      Editar e enviar
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={(e) => void handleTogglePinToContact(reply.id, e)}>
-                                      <Pin className="mr-2 h-3.5 w-3.5 text-emerald-400" />
-                                      {contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
-                                    </DropdownMenuItem>
-
-                                    <DropdownMenuSeparator />
-
-                                    <DropdownMenuSub>
-                                      <DropdownMenuSubTrigger>
-                                        <FolderInput className="mr-2 h-3.5 w-3.5 text-primary" />
-                                        Mover para pasta
-                                      </DropdownMenuSubTrigger>
-                                      <DropdownMenuSubContent className="max-h-60 overflow-y-auto">
-                                        <DropdownMenuItem
-                                          disabled={!reply.category}
-                                          onClick={() => handleMoveReplyToFolder(reply.id, "")}
+                                    {renderReplyTypeIcon(reply)}
+                                    <div className="flex items-baseline gap-1.5 whitespace-nowrap">
+                                      {isCompactWidth ? (
+                                        <span
+                                          data-testid={`qr-origin-dot-${reply.id}`}
+                                          title={isWa ? "WhatsApp" : "ZAI"}
+                                          aria-label={isWa ? "Origem: WhatsApp" : "Origem: ZAI"}
+                                          className={cn(
+                                            "inline-block h-2 w-1.5 rounded-full shrink-0 self-center",
+                                            isWa ? "bg-emerald-500" : "bg-indigo-500"
+                                          )}
+                                        />
+                                      ) : (
+                                        <span
+                                          className={cn(
+                                            "rounded px-1 py-0.2 text-[9px] font-bold uppercase shrink-0",
+                                            isWa
+                                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/35"
+                                              : "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/35",
+                                          )}
                                         >
-                                          <Folder className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
-                                          Sem pasta (Geral)
-                                        </DropdownMenuItem>
-                                        {categories.map((cat) => (
-                                          <DropdownMenuItem
-                                            key={cat}
-                                            disabled={cat.toUpperCase() === categoryName.toUpperCase()}
-                                            onClick={() => handleMoveReplyToFolder(reply.id, cat)}
-                                          >
-                                            <Folder className="mr-2 h-3.5 w-3.5 text-primary" />
-                                            {cat}
-                                          </DropdownMenuItem>
-                                        ))}
-                                      </DropdownMenuSubContent>
-                                    </DropdownMenuSub>
+                                          {isWa ? "WA" : "ZAI"}
+                                        </span>
+                                      )}
+                                      <span className="text-xs font-semibold text-foreground/95 shrink-0 whitespace-nowrap">
+                                        {replyDisplayTitle}
+                                      </span>
+                                      {showSessionBadge && replySessionId && (
+                                        <span className="rounded bg-primary/10 text-primary px-1 text-[9px] font-mono shrink-0">
+                                          {replySessionId}
+                                        </span>
+                                      )}
+                                      {showSnippetPreview && (
+                                        <span className="text-[11px] text-muted-foreground font-normal whitespace-nowrap">
+                                          {reply.isFlow ? "Fluxo sequencial" : getQuickReplyPreviewText(reply, variableContext)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </button>
+                                </HorizontalDragStrip>
 
-                                    <DropdownMenuItem
-                                      disabled={replyIndex === 0}
-                                      onClick={() => handleMoveReplyOrder(reply.id, "up")}
-                                    >
-                                      <ArrowUp className="mr-2 h-3.5 w-3.5" />
-                                      Mover para cima
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      disabled={replyIndex === items.length - 1}
-                                      onClick={() => handleMoveReplyOrder(reply.id, "down")}
-                                    >
-                                      <ArrowDown className="mr-2 h-3.5 w-3.5" />
-                                      Mover para baixo
-                                    </DropdownMenuItem>
-
-                                    <DropdownMenuSeparator />
-
-                                    <DropdownMenuItem
-                                      className="text-destructive"
-                                      onClick={() => deleteQuickReply(reply.id)}
-                                    >
-                                      <Trash2 className="mr-2 h-3.5 w-3.5" />
-                                      Deletar
-                                    </DropdownMenuItem>
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-
-                                {/* Eye Button (Preview / Edit & Send) */}
-                                <TooltipProvider delayDuration={150}>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
+                                {/* Action Buttons on Right */}
+                                <div className={cn("flex items-center shrink-0", isCompactWidth ? "gap-0" : "gap-0.5")}>
+                                  {/* Context Menu (...) */}
+                                  <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
                                       <Button
                                         size="icon"
                                         variant="ghost"
                                         className="h-6 w-6 text-muted-foreground hover:text-foreground"
-                                        aria-label={`Editar e enviar ${reply.title}`}
-                                        onClick={() => setPreviewReply(reply)}
+                                        aria-label={`Opções de ${reply.title}`}
                                       >
-                                        <Eye className="h-3.5 w-3.5" />
+                                        <MoreHorizontal className="h-3.5 w-3.5" />
                                       </Button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">Prévia / Rascunho</TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-52">
+                                      <DropdownMenuItem onClick={() => duplicateQuickReply(reply)}>
+                                        <Copy className="mr-2 h-3.5 w-3.5" />
+                                        Duplicar Resposta rápida
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem onClick={() => openEditQuickReplyDialog(reply)}>
+                                        <Pencil className="mr-2 h-3.5 w-3.5" />
+                                        Editar
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem onClick={() => setPreviewReply(reply)}>
+                                        <Eye className="mr-2 h-3.5 w-3.5" />
+                                        Editar e enviar
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem onClick={(e) => void handleTogglePinToContact(reply.id, e)}>
+                                        <Pin className="mr-2 h-3.5 w-3.5 text-emerald-400" />
+                                        {contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
+                                      </DropdownMenuItem>
 
-                                {/* Pin to Contact Button */}
-                                <TooltipProvider delayDuration={150}>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        className={cn(
-                                          "h-6 w-6 transition-colors",
-                                          contactPinnedIds.includes(reply.id)
-                                            ? "text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
-                                            : "text-muted-foreground/60 hover:text-emerald-400 hover:bg-emerald-500/10"
-                                        )}
-                                        aria-label={contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
-                                        onClick={(e) => void handleTogglePinToContact(reply.id, e)}
-                                      >
-                                        {contactPinnedIds.includes(reply.id) ? (
-                                          <Pin className="h-3 w-3 fill-emerald-400 -rotate-45" />
-                                        ) : (
-                                          <Pin className="h-3 w-3 -rotate-45" />
-                                        )}
-                                      </Button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
+                                      <DropdownMenuSeparator />
 
-                                {/* Send Button (Paper Plane - Direct Send) */}
-                                <TooltipProvider delayDuration={150}>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        className="h-6 w-6 text-primary hover:bg-primary/10 hover:text-primary"
-                                        disabled={sending || !isWhatsappConnected}
-                                        aria-label={`Enviar ${reply.title} agora`}
-                                        onClick={() => void sendQuickReply(reply, 0)}
+                                      <DropdownMenuSub>
+                                        <DropdownMenuSubTrigger>
+                                          <FolderInput className="mr-2 h-3.5 w-3.5 text-primary" />
+                                          Mover para pasta
+                                        </DropdownMenuSubTrigger>
+                                        <DropdownMenuSubContent className="max-h-60 overflow-y-auto">
+                                          <DropdownMenuItem
+                                            disabled={!reply.category}
+                                            onClick={() => handleMoveReplyToFolder(reply.id, "")}
+                                          >
+                                            <Folder className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                                            Sem pasta (Geral)
+                                          </DropdownMenuItem>
+                                          {categories.map((cat) => (
+                                            <DropdownMenuItem
+                                              key={cat}
+                                              disabled={cat.toUpperCase() === categoryName.toUpperCase()}
+                                              onClick={() => handleMoveReplyToFolder(reply.id, cat)}
+                                            >
+                                              <Folder className="mr-2 h-3.5 w-3.5 text-primary" />
+                                              {cat}
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuSubContent>
+                                      </DropdownMenuSub>
+
+                                      <DropdownMenuItem
+                                        disabled={replyIndex === 0}
+                                        onClick={() => handleMoveReplyOrder(reply.id, "up")}
                                       >
-                                        <Send className="h-3 w-3" />
-                                      </Button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">Enviar diretamente</TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
+                                        <ArrowUp className="mr-2 h-3.5 w-3.5" />
+                                        Mover para cima
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        disabled={replyIndex === items.length - 1}
+                                        onClick={() => handleMoveReplyOrder(reply.id, "down")}
+                                      >
+                                        <ArrowDown className="mr-2 h-3.5 w-3.5" />
+                                        Mover para baixo
+                                      </DropdownMenuItem>
+
+                                      <DropdownMenuSeparator />
+
+                                      <DropdownMenuItem
+                                        className="text-destructive"
+                                        onClick={() => deleteQuickReply(reply.id)}
+                                      >
+                                        <Trash2 className="mr-2 h-3.5 w-3.5" />
+                                        Deletar
+                                      </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                  </DropdownMenu>
+
+                                  {/* Eye Button (Preview / Edit & Send) - wide mode only; still available in (...) */}
+                                  {showInlineSecondaryActions && (
+                                    <TooltipProvider delayDuration={150}>
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <Button
+                                            size="icon"
+                                            variant="ghost"
+                                            className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                                            aria-label={`Editar e enviar ${reply.title}`}
+                                            onClick={() => setPreviewReply(reply)}
+                                          >
+                                            <Eye className="h-3.5 w-3.5" />
+                                          </Button>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="top">Prévia / Rascunho</TooltipContent>
+                                      </Tooltip>
+                                    </TooltipProvider>
+                                  )}
+
+                                  {/* Pin to Contact Button - wide mode only; still available in (...) */}
+                                  {showInlineSecondaryActions && (
+                                    <TooltipProvider delayDuration={150}>
+                                      <Tooltip>
+                                        <TooltipTrigger asChild>
+                                          <Button
+                                            size="icon"
+                                            variant="ghost"
+                                            className={cn(
+                                              "h-6 w-6 transition-colors",
+                                              contactPinnedIds.includes(reply.id)
+                                                ? "text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
+                                                : "text-muted-foreground/60 hover:text-emerald-400 hover:bg-emerald-500/10"
+                                            )}
+                                            aria-label={contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
+                                            onClick={(e) => void handleTogglePinToContact(reply.id, e)}
+                                          >
+                                            {contactPinnedIds.includes(reply.id) ? (
+                                              <Pin className="h-3 w-3 fill-emerald-400 -rotate-45" />
+                                            ) : (
+                                              <Pin className="h-3 w-3 -rotate-45" />
+                                            )}
+                                          </Button>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="top">
+                                          {contactPinnedIds.includes(reply.id) ? "Desvincular deste contato" : "Vincular a este contato"}
+                                        </TooltipContent>
+                                      </Tooltip>
+                                    </TooltipProvider>
+                                  )}
+
+                                  {/* Send Button (Paper Plane - Direct Send) */}
+                                  <TooltipProvider delayDuration={150}>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          size="icon"
+                                          variant="ghost"
+                                          className="h-6 w-6 text-primary hover:bg-primary/10 hover:text-primary"
+                                          disabled={sending || !isWhatsappConnected}
+                                          aria-label={`Enviar ${reply.title} agora`}
+                                          onClick={() => void sendQuickReply(reply, 0)}
+                                        >
+                                          <Send className="h-3 w-3" />
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top">Enviar diretamente</TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -3191,10 +3547,22 @@ export const SidebarPanel = memo(function SidebarPanel({
     <div className="p-5 text-sm text-muted-foreground">Selecione uma conversa para ver os detalhes.</div>
   );
 
-  if (isDrawer) return <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">{panelContent}</div>;
+  if (isDrawer) {
+    return (
+      <div
+        ref={panelContainerRef as React.RefObject<HTMLDivElement>}
+        data-panel-width-mode={panelWidthMode}
+        className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background"
+      >
+        {panelContent}
+      </div>
+    );
+  }
 
   return (
     <aside
+      ref={panelContainerRef as React.RefObject<HTMLElement>}
+      data-panel-width-mode={panelWidthMode}
       className={cn(
         "h-full min-h-0 w-full border-l border-border/60 bg-background",
         isTabletLayout ? "hidden" : "hidden md:flex md:flex-col"

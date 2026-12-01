@@ -100,7 +100,7 @@ describe("Inbox evolution: 3-tab quick replies + auto audio transcription", () =
     expect(cleaned.text).not.toContain("{");
   });
 
-  it("renders Todos / WhatsApp / ZAI tabs, 2-row carousel without 12-item cap, drag click guard, and auto-syncs WA", async () => {
+  it("renders Todos / WhatsApp / ZAI tabs, 1-row carousel without 12-item cap, drag click guard, and auto-syncs WA", async () => {
     const syncSpy = vi.spyOn(apiService, "syncWhatsappQuickReplies").mockResolvedValue({
       success: true,
       extracted: 1,
@@ -135,7 +135,8 @@ describe("Inbox evolution: 3-tab quick replies + auto audio transcription", () =
     expect(bar.textContent).not.toContain("ver todas");
 
     const carousel = bar.querySelector('[data-testid="quick-replies-carousel"]') as HTMLDivElement;
-    expect(carousel.className).toContain("grid-rows-2");
+    expect(carousel.className).toContain("grid-rows-1");
+    expect(carousel.className).not.toContain("grid-rows-2");
     expect(carousel.className).toContain("grid-flow-col");
 
     const allTab = Array.from(bar.querySelectorAll('[role="tab"]')).find((b) => b.textContent?.includes("Todos")) as HTMLButtonElement;

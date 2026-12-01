@@ -214,3 +214,300 @@ describe("Inbox hybrid split-screen lateral data menu at ~900px", () => {
     expect(setShowLeadPanel).not.toHaveBeenCalled();
   });
 });
+
+describe("SidebarPanel width-adaptive priority & per-strip drag-to-scroll", () => {
+  function createQrSidebarProps(overrides: Partial<ComponentProps<typeof SidebarPanel>> = {}): ComponentProps<typeof SidebarPanel> {
+    return {
+      selectedConversation: { id: "conv-1", phone: "5531999990000", contactName: "Sandra", lastMessage: "Oi", updatedAt: "2026-11-30T18:00:00.000Z", sessionId: "main" } as any,
+      rightPanelTab: "qr",
+      setRightPanelTab: vi.fn(),
+      rightPanelCollapsed: false,
+      setRightPanelCollapsed: vi.fn(),
+      isTabletLayout: false,
+      aiEnabledForConversation: false,
+      aiRuntime: { globalEnabled: false, aiOn: false, providerReady: true, provider: "OpenAI", model: "gpt-4o-mini", memoryEnabled: true, loading: false, lastResponseAt: null, lastResponseTimeMs: null, promptTokens: 0, completionTokens: 0 },
+      conversationAiOverrideEnabled: true,
+      suggestingResponse: false,
+      handleSuggestResponse: vi.fn().mockResolvedValue(undefined),
+      messages: [],
+      aiMemory: null,
+      leadNotes: "",
+      setLeadNotes: vi.fn(),
+      handleSaveLeadNotes: vi.fn().mockResolvedValue(undefined),
+      newTagInput: "",
+      setNewTagInput: vi.fn(),
+      handleAddTagToSelectedConversation: vi.fn(),
+      handleRemoveTagFromSelectedConversation: vi.fn(),
+      updatingAiToggle: false,
+      handleSetConversationAiEnabled: vi.fn().mockResolvedValue(undefined),
+      responseSearchQuery: "",
+      setResponseSearchQuery: vi.fn(),
+      quickReplies: [
+        {
+          id: "qr-wa-long",
+          title: "Resposta rápida com nome muito longo para testar prioridade",
+          category: "Atendimento",
+          text: "Texto prévia detalhada da resposta",
+          source: "whatsapp",
+          sessionId: "main",
+        } as any,
+        {
+          id: "qr-zai-flow",
+          title: "Catálogo VIP",
+          category: "Vendas",
+          text: "",
+          isFlow: true,
+          source: "system",
+          steps: [{ id: "s1", type: "text", value: "Veja catálogo", delayMs: 0 }],
+        },
+      ],
+      sending: false,
+      openCreateQuickReplyDialog: vi.fn(),
+      quickReplyCategory: "all",
+      setQuickReplyCategory: vi.fn(),
+      sendQuickReply: vi.fn().mockResolvedValue(undefined),
+      toggleFavoriteQuickReply: vi.fn(),
+      openEditQuickReplyDialog: vi.fn(),
+      duplicateQuickReply: vi.fn(),
+      deleteQuickReply: vi.fn(),
+      setMessageInput: vi.fn(),
+      handleOpenMediaPreview: vi.fn(),
+      handleDownloadMedia: vi.fn(),
+      isWhatsappConnected: true,
+      ...overrides,
+    };
+  }
+
+  function stubResizeWidth(initialWidth: number) {
+    let triggerResize: ((width: number) => void) | null = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        private cb: ResizeObserverCallback;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          triggerResize = (width: number) => {
+            this.cb([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+          };
+        }
+        observe(target: Element) {
+          this.cb([{ contentRect: { width: initialWidth }, target } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    return (width: number) => triggerResize?.(width);
+  }
+
+  it("prioritizes reply title in compact mode (260px), abbreviates WA tab, hides secondary badges/buttons, and isolates draggable to GripVertical", async () => {
+    const emitResize = stubResizeWidth(260);
+    const props = createQrSidebarProps();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<SidebarPanel {...props} />);
+    });
+
+    const aside = container.querySelector('aside[aria-label="Painel da conversa"]') as HTMLElement;
+    expect(aside).toBeTruthy();
+    expect(aside.getAttribute("data-panel-width-mode")).toBe("compact");
+
+    // Compact WhatsApp tab label WA (1) with full title & aria-label
+    const waTabBtn = container.querySelector('button[aria-label="WhatsApp (1)"]') as HTMLButtonElement;
+    expect(waTabBtn).toBeTruthy();
+    expect(waTabBtn.textContent?.trim()).toBe("WA (1)");
+    expect(waTabBtn.title).toBe("WhatsApp (1)");
+
+    // Filter pills are on a single horizontally-scrollable strip
+    const filterStrip = container.querySelector('[data-testid="qr-filter-pills-strip"]') as HTMLDivElement;
+    expect(filterStrip).toBeTruthy();
+    expect(filterStrip.className).toContain("flex-nowrap");
+
+    // Reply title is rendered without max-w-[50%] cap
+    const titleSpan = Array.from(container.querySelectorAll("span")).find((s) =>
+      s.textContent?.includes("Resposta rápida com nome muito longo para testar prioridade"),
+    );
+    expect(titleSpan).toBeTruthy();
+    expect(titleSpan!.className).not.toContain("max-w-[50%]");
+
+    // Compact origin dot replaces WA/ZAI pill, sessionId ('main'), and snippet preview
+    expect(container.querySelector('[data-testid="qr-origin-dot-qr-wa-long"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Texto prévia detalhada da resposta");
+    expect(container.textContent).not.toContain("Fluxo sequencial");
+    expect(Array.from(container.querySelectorAll("span")).some((s) => s.textContent?.trim() === "main")).toBe(false);
+
+    // Inline Eye and Pin buttons are hidden in compact mode (only ••• and Send remain inline)
+    expect(container.querySelector('button[aria-label="Editar e enviar Resposta rápida com nome muito longo para testar prioridade"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Vincular a este contato"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Opções de Resposta rápida com nome muito longo para testar prioridade"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="Enviar Resposta rápida com nome muito longo para testar prioridade agora"]')).toBeTruthy();
+
+    // draggable is ONLY on the grip handles, NOT on outer row or outer category header
+    const replyHandle = container.querySelector('[data-drag-handle="reply"]') as HTMLElement;
+    const categoryHandle = container.querySelector('[data-drag-handle="category"]') as HTMLElement;
+    expect(replyHandle).toBeTruthy();
+    expect(replyHandle.getAttribute("draggable")).toBe("true");
+    expect(replyHandle.parentElement?.getAttribute("draggable")).toBeNull();
+    expect(categoryHandle).toBeTruthy();
+    expect(categoryHandle.getAttribute("draggable")).toBe("true");
+    expect(categoryHandle.parentElement?.getAttribute("draggable")).toBeNull();
+
+    // Resizing to medium (350px) switches mode and reveals WhatsApp (1), WA/ZAI pills, and sessionId (>= 345) while keeping snippet/Eye/Pin hidden
+    await act(async () => {
+      emitResize(350);
+    });
+    expect(aside.getAttribute("data-panel-width-mode")).toBe("medium");
+    expect(waTabBtn.textContent?.trim()).toBe("WhatsApp (1)");
+    expect(Array.from(container.querySelectorAll("span")).some((s) => s.textContent?.trim() === "main")).toBe(true);
+    expect(container.querySelector('button[aria-label="Editar e enviar Resposta rápida com nome muito longo para testar prioridade"]')).toBeNull();
+  });
+
+  it("renders full badges, sessionId, snippet preview, and inline Eye/Pin buttons in wide mode (420px)", async () => {
+    stubResizeWidth(420);
+    const props = createQrSidebarProps();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<SidebarPanel {...props} />);
+    });
+
+    const aside = container.querySelector('aside[aria-label="Painel da conversa"]') as HTMLElement;
+    expect(aside.getAttribute("data-panel-width-mode")).toBe("wide");
+
+    const waTabBtn = container.querySelector('button[aria-label="WhatsApp (1)"]') as HTMLButtonElement;
+    expect(waTabBtn.textContent?.trim()).toBe("WhatsApp (1)");
+    expect(container.querySelector('[data-testid="qr-filter-pills-strip"]')).toBeNull();
+
+    expect(Array.from(container.querySelectorAll("span")).some((s) => s.textContent?.trim() === "WA")).toBe(true);
+    expect(Array.from(container.querySelectorAll("span")).some((s) => s.textContent?.trim() === "ZAI")).toBe(true);
+    expect(Array.from(container.querySelectorAll("span")).some((s) => s.textContent?.trim() === "main")).toBe(true);
+    expect(container.textContent).toContain("Texto prévia detalhada da resposta");
+    expect(container.textContent).toContain("Fluxo sequencial");
+
+    expect(container.querySelector('button[aria-label="Editar e enviar Resposta rápida com nome muito longo para testar prioridade"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="Vincular a este contato"]')).toBeTruthy();
+  });
+
+  it("scrolls horizontally on item drag strip and suppresses accidental click when dragged > 4px, while allowing short clicks", async () => {
+    stubResizeWidth(260);
+    const props = createQrSidebarProps();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<SidebarPanel {...props} />);
+    });
+
+    const strip = container.querySelector('[data-testid="qr-item-drag-strip-qr-wa-long"]') as HTMLDivElement;
+    expect(strip).toBeTruthy();
+    const itemBtn = strip.querySelector("button") as HTMLButtonElement;
+    expect(itemBtn).toBeTruthy();
+
+    await act(async () => {
+      strip.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 120 }));
+      strip.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 70 }));
+      strip.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 70 }));
+      itemBtn.click();
+    });
+
+    expect(strip.scrollLeft).toBe(50);
+    expect(props.setMessageInput).not.toHaveBeenCalled();
+
+    // Flush the micro-timer reset and verify normal short click inserts quick reply into composer
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      itemBtn.click();
+    });
+
+    expect(props.setMessageInput).toHaveBeenCalledWith("Texto prévia detalhada da resposta");
+  });
+
+  it("keeps horizontal drag active across window mousemove/mouseup even after mouseleave on narrow rows", async () => {
+    stubResizeWidth(260);
+    const props = createQrSidebarProps();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<SidebarPanel {...props} />);
+    });
+
+    const strip = container.querySelector('[data-testid="qr-item-drag-strip-qr-wa-long"]') as HTMLDivElement;
+    expect(strip).toBeTruthy();
+
+    await act(async () => {
+      strip.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 150 }));
+      strip.dispatchEvent(new MouseEvent("mouseleave", { bubbles: false }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 90 }));
+    });
+
+    expect(strip.scrollLeft).toBe(60);
+
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 90 }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 20 }));
+    });
+
+    // After mouseup on window, further mousemoves do not change scrollLeft
+    expect(strip.scrollLeft).toBe(60);
+  });
+
+  it("does not open Radix DropdownMenu when dragging horizontally on Por Tipo in qr-filter-pills-strip, but opens on short click", async () => {
+    stubResizeWidth(260);
+    const props = createQrSidebarProps();
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<SidebarPanel {...props} />);
+    });
+
+    const filterStrip = container.querySelector('[data-testid="qr-filter-pills-strip"]') as HTMLDivElement;
+    expect(filterStrip).toBeTruthy();
+    const porTipoBtn = Array.from(filterStrip.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Por Tipo"),
+    ) as HTMLButtonElement;
+    expect(porTipoBtn).toBeTruthy();
+
+    const makePointerDown = () =>
+      typeof PointerEvent !== "undefined"
+        ? new PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false, clientX: 120 })
+        : new MouseEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false, clientX: 120 });
+
+    // Drag > 4px starting on "Por Tipo"
+    await act(async () => {
+      porTipoBtn.dispatchEvent(makePointerDown());
+      porTipoBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 120 }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 60 }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 60 }));
+      porTipoBtn.click();
+    });
+
+    expect(filterStrip.scrollLeft).toBe(60);
+    expect(document.body.textContent).not.toContain("Fluxo Sequencial");
+
+    // Flush reset and perform a short click without drag -> dropdown opens
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      porTipoBtn.dispatchEvent(makePointerDown());
+      porTipoBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100 }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 100 }));
+      porTipoBtn.click();
+    });
+
+    expect(document.body.textContent).toContain("Fluxo Sequencial");
+  });
+});
