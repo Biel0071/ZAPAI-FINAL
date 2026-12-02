@@ -2474,6 +2474,7 @@ export function useInboxState() {
               fileName: attachment.file.name,
               mimeType: attachment.file.type || "application/octet-stream",
               mediaType: attachment.mediaType,
+              ptt: attachment.mediaType === "audio" ? true : undefined,
               dataBase64: base64Payload ?? "",
               conversationId: currentConversation.id,
               contactId: currentConversation.contactId,
@@ -2980,7 +2981,11 @@ export function useInboxState() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       recordingStreamRef.current = stream;
-      const recorder = new MediaRecorder(stream);
+      const preferredMimeTypes = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/webm"];
+      const supportedMimeType = typeof MediaRecorder.isTypeSupported === "function"
+        ? preferredMimeTypes.find((candidate) => MediaRecorder.isTypeSupported(candidate))
+        : undefined;
+      const recorder = supportedMimeType ? new MediaRecorder(stream, { mimeType: supportedMimeType }) : new MediaRecorder(stream);
       recordedChunksRef.current = [];
 
       recorder.ondataavailable = (event) => {
@@ -2988,8 +2993,10 @@ export function useInboxState() {
       };
 
       recorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: "audio/webm" });
-        const file = new File([blob], `audio-${Date.now()}.webm`, { type: "audio/webm" });
+        const effectiveMime = recorder.mimeType || supportedMimeType || "audio/webm";
+        const ext = effectiveMime.includes("ogg") ? "ogg" : "webm";
+        const blob = new Blob(recordedChunksRef.current, { type: effectiveMime });
+        const file = new File([blob], `audio-${Date.now()}.${ext}`, { type: effectiveMime });
         addFilesToComposer([file]);
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
         recordingStreamRef.current = null;

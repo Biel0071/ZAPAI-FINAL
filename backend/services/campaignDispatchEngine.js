@@ -579,7 +579,7 @@ async function dispatchSingleMessage(state, contact, io) {
         caption: textToSend || campaignMessage.caption || campaignMessage.text || '',
         fileName: campaignMessage.fileName || campaignMessage.filename,
         mimetype: campaignMessage.mimetype,
-        ptt: campaignMessage.ptt === true,
+        ptt: campaignMessage.ptt !== false,
         beforeSend,
       });
     } else {

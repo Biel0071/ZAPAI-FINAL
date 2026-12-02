@@ -1846,6 +1846,7 @@ export const apiService = {
     fileName: string;
     mimeType: string;
     mediaType: "image" | "video" | "audio" | "file" | "sticker" | "product" | "catalog";
+    ptt?: boolean;
     dataBase64?: string;
     mediaPath?: string;
     title?: string;
@@ -1889,6 +1890,8 @@ export const apiService = {
       caption: normalizedCaption,
       fileName: payload.fileName,
       mimeType: payload.mimeType,
+      mimetype: payload.mimeType,
+      ptt: payload.ptt !== undefined ? payload.ptt : mappedType === "audio",
       title: payload.title,
       price: payload.price,
       productId: payload.productId,

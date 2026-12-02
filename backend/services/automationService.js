@@ -27,7 +27,7 @@ function normalizeCampaign(payload = {}) {
       mediaPath: item.mediaPath || item.mediaUrl || item.url || null,
       fileName: item.fileName || item.filename || null,
       mimetype: item.mimetype || null,
-      ptt: item.ptt === true,
+      ptt: item.ptt !== false,
       delaySeconds: Number(item.delaySeconds || 0),
     })),
     settings: {

@@ -2,8 +2,9 @@ const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const axios = require('axios');
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const { query } = require('../src/infrastructure/config/database');
+const { resolveFfmpegBinary } = require('./whatsapp/outbound/audioPttHelper');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const MEDIA_ROOT = path.resolve(PROJECT_ROOT, 'storage', 'media');
@@ -181,11 +182,14 @@ async function generateVoice({ text, companyId, customVoiceSettings }) {
   }
 
   // 4. Convert using ffmpeg
-  console.log(`[AUDIO_GEN] Converting MP3 to OGG/Opus with ffmpeg`);
+  const ffmpegBin = resolveFfmpegBinary();
+  console.log(`[AUDIO_GEN] Converting MP3 to OGG/Opus with ffmpeg (${ffmpegBin})`);
   await new Promise((resolve, reject) => {
-    exec(
-      `ffmpeg -y -i "${tempMp3Path}" -c:a libopus -application voip "${cacheOggPath}"`,
-      (err, stdout, stderr) => {
+    execFile(
+      ffmpegBin,
+      ['-y', '-i', tempMp3Path, '-c:a', 'libopus', '-application', 'voip', cacheOggPath],
+      { timeout: 30000 },
+      (err, _stdout, stderr) => {
         if (err) {
           console.error('[AUDIO_GEN] ffmpeg conversion failed:', err.message, stderr);
           reject(err);

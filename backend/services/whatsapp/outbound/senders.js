@@ -16,6 +16,7 @@ const {
   getDocumentFileName,
   toMediaPayload,
 } = require('../media/payload');
+const { preparePttAudio } = require('./audioPttHelper');
 const lidMapper = require('../shared/lidMapper');
 const messageAckPipeline = require('../../messageAckPipeline');
 
@@ -353,20 +354,34 @@ async function sendVideo(sock, phone, videoPath, caption = '', options = {}) {
   }
 }
 
-async function sendAudio(sock, phone, audioPath, ptt = false, mimetype, options = {}) {
+async function sendAudio(sock, phone, audioPath, ptt = true, mimetype, options = {}) {
   ensureSocket(sock);
   let jid = ensureWhatsAppJid(phone);
   jid = await resolveRegisteredJid(sock, jid, { requireRegistered: true });
   await checkBeforeSend(options.beforeSend);
 
+  const isPtt = ptt !== false;
+  let messagePayload;
+  if (isPtt) {
+    const prepared = await preparePttAudio(audioPath);
+    messagePayload = {
+      audio: prepared.payload,
+      mimetype: prepared.mimetype || 'audio/ogg; codecs=opus',
+      ptt: true,
+      ...(prepared.seconds ? { seconds: prepared.seconds } : {}),
+      ...(prepared.waveform ? { waveform: prepared.waveform } : {}),
+    };
+  } else {
+    messagePayload = {
+      audio: toMediaPayload(audioPath),
+      mimetype: mimetype || 'audio/mp4',
+      ptt: false,
+    };
+  }
+
   try {
     const result = await sendWithRetry(
-      () =>
-        sock.sendMessage(jid, {
-          audio: toMediaPayload(audioPath),
-          mimetype: mimetype || (ptt ? 'audio/ogg; codecs=opus' : 'audio/mp4'),
-          ptt,
-        }),
+      () => sock.sendMessage(jid, messagePayload),
       1
     );
     registerSystemOutbound(result, jid, phone);
@@ -455,7 +470,7 @@ async function sendMediaMessage(
   mediaPath,
   options = {}
 ) {
-  const { caption = '', fileName, mimetype, ptt = false, beforeSend } = options;
+  const { caption = '', fileName, mimetype, ptt = mediaType === 'audio', beforeSend } = options;
   switch (mediaType) {
     case 'image':
       return sendImage(sock, phone, mediaPath, caption, { beforeSend });

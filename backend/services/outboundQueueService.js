@@ -492,7 +492,7 @@ async function executeOutbound(item) {
         caption: item.text,
         fileName: item.fileName,
         mimetype: item.metadata?.mimetype,
-        ptt: item.metadata?.ptt,
+        ptt: item.metadata?.ptt !== undefined ? Boolean(item.metadata.ptt) : item.mediaType === 'audio',
         beforeSend,
         title: item.metadata?.title,
         price: item.metadata?.price,

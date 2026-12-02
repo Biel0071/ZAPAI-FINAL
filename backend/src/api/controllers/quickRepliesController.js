@@ -187,6 +187,7 @@ async function executeQuickReplyFlow(req, res) {
           isQuickReply: true,
           conversationId: context.conversationId,
           contactId: context.contactId,
+          ptt: type === 'audio' ? step.ptt !== false : undefined,
           viewOnce: Boolean(step.viewOnce),
         },
         actions: step.actions,
