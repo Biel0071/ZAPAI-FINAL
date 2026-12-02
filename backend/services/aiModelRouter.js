@@ -699,7 +699,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
           think: false,
           keep_alive: '30m',
           options: {
-            num_thread: 1,
+            num_thread: Math.max(1, Math.min(3, Number(process.env.OLLAMA_NUM_THREADS || 3) || 3)),
             num_ctx: 2048,
             num_predict: safeMaxTokens,
             ...(modelMeta.supportsTemperature ? { temperature: safeTemp } : {}),
@@ -785,6 +785,7 @@ async function executeChatCompletion({
   temperature = 0.7,
   maxTokens = 600,
   timeoutMs = 45000,
+  totalBudgetMs = 0,
   dryRun = false,
 } = {}) {
   const mode = normalizeRoutingMode(routingMode);
@@ -807,12 +808,33 @@ async function executeChatCompletion({
 
   const attempts = [];
   const deadLocalOrigins = new Set();
+  const failedProviderAuthOrQuota = new Set();
+  const routerStartedAt = Date.now();
+  const effectiveBudgetMs = Number(totalBudgetMs) > 0 ? Number(totalBudgetMs) : 0;
+
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i];
+    const remainingBudgetMs = effectiveBudgetMs > 0
+      ? effectiveBudgetMs - (Date.now() - routerStartedAt)
+      : timeoutMs;
+    if (effectiveBudgetMs > 0 && remainingBudgetMs <= 500) {
+      attempts.push({
+        providerId: candidate.providerId,
+        modelId: candidate.modelId,
+        ok: false,
+        error: 'Orçamento de tempo total excedido (fallback imediato ativado).',
+      });
+      break;
+    }
+
     const isLocalCandidate = candidate.providerId === 'zai' || candidate.providerId === 'ollama';
     const candidateOriginKey = String(candidate.baseUrl || getOllamaRootUrl()).replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
     if (isLocalCandidate && deadLocalOrigins.has(candidateOriginKey)) {
       attempts.push({ providerId: candidate.providerId, modelId: candidate.modelId, ok: false, error: 'Provedor/endpoint local indisponível/timeout anterior' });
+      continue;
+    }
+    if (!isLocalCandidate && failedProviderAuthOrQuota.has(candidate.providerId)) {
+      attempts.push({ providerId: candidate.providerId, modelId: candidate.modelId, ok: false, error: 'Provedor externo em cota/autenticação esgotada' });
       continue;
     }
     if (!isLocalCandidate && !candidate.apiKey) {
@@ -828,22 +850,29 @@ async function executeChatCompletion({
       }
     }
 
+    const perCandidateTimeout = effectiveBudgetMs > 0
+      ? Math.max(2500, Math.min(timeoutMs, remainingBudgetMs))
+      : timeoutMs;
+
     try {
       let res = await callSingleCandidate(candidate, {
         systemPrompt,
         messages,
         temperature,
         maxTokens,
-        timeoutMs,
+        timeoutMs: perCandidateTimeout,
       });
-      if (!res.reply) {
+      const retryRemainingMs = effectiveBudgetMs > 0
+        ? effectiveBudgetMs - (Date.now() - routerStartedAt)
+        : timeoutMs;
+      if (!res.reply && retryRemainingMs > 5000) {
         // Retry once with gentle sampling floor before marking candidate as empty
         res = await callSingleCandidate(candidate, {
           systemPrompt,
           messages,
           temperature: Math.max(0.4, Number(temperature) || 0.4),
           maxTokens: Math.max(64, Number(maxTokens) || 64),
-          timeoutMs,
+          timeoutMs: effectiveBudgetMs > 0 ? Math.max(2500, Math.min(timeoutMs, retryRemainingMs)) : timeoutMs,
         });
       }
       if (!res.reply) {
@@ -902,6 +931,9 @@ async function executeChatCompletion({
           statusCode === 499);
       if (isLocalCandidate && isTransportFailure) {
         deadLocalOrigins.add(candidateOriginKey);
+      }
+      if (!isLocalCandidate && (statusCode === 401 || statusCode === 402 || statusCode === 403 || statusCode === 429)) {
+        failedProviderAuthOrQuota.add(candidate.providerId);
       }
       recordProviderHealth(companyId, candidate.providerId, candidate.modelId, {
         ok: false,

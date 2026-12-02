@@ -847,26 +847,56 @@ async function listAgentVersions(companyId, agentKey, limit = 30, sessionId = nu
   const normalizedTenantId = normalizeTenantId(companyId);
   const normalizedKey = String(agentKey || '').trim().toLowerCase();
   const { query } = require('../../../infrastructure/config/database');
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 30));
+  const normalizedSessionId = sessionId ? String(sessionId).trim() : null;
+  if (normalizedSessionId) {
+    const res = await query(
+      `SELECT id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
+              jsonb_build_object(
+                'name', snapshot->>'name',
+                'personalityPreset', snapshot->>'personalityPreset',
+                'objective', snapshot->>'objective',
+                'tone', snapshot->>'tone',
+                'responseStyle', snapshot->>'responseStyle',
+                'temperature', snapshot->>'temperature',
+                'maxTokens', snapshot->>'maxTokens',
+                'providerId', COALESCE(snapshot->>'providerId', snapshot->>'provider'),
+                'modelId', COALESCE(snapshot->>'modelId', snapshot->>'model'),
+                'routingMode', snapshot->>'routingMode'
+              ) AS summary
+       FROM ai_agent_versions
+       WHERE company_id = $1 AND agent_key = $2 AND session_id = $3
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [normalizedTenantId, normalizedKey, normalizedSessionId, safeLimit]
+    );
+    return res.rows || [];
+  }
+
+  // Deduplicate versions persisted across multiple assigned WhatsApp sessions in the same save
   const res = await query(
-    `SELECT id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
-            jsonb_build_object(
-              'name', snapshot->>'name',
-              'personalityPreset', snapshot->>'personalityPreset',
-              'objective', snapshot->>'objective',
-              'tone', snapshot->>'tone',
-              'responseStyle', snapshot->>'responseStyle',
-              'temperature', snapshot->>'temperature',
-              'maxTokens', snapshot->>'maxTokens',
-              'providerId', COALESCE(snapshot->>'providerId', snapshot->>'provider'),
-              'modelId', COALESCE(snapshot->>'modelId', snapshot->>'model'),
-              'routingMode', snapshot->>'routingMode'
-            ) AS summary
-     FROM ai_agent_versions
-     WHERE company_id = $1 AND agent_key = $2
-       AND ($4::text IS NULL OR session_id = $4)
+    `SELECT * FROM (
+       SELECT DISTINCT ON (COALESCE(version_number::text, id::text), COALESCE(reason, ''))
+              id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
+              jsonb_build_object(
+                'name', snapshot->>'name',
+                'personalityPreset', snapshot->>'personalityPreset',
+                'objective', snapshot->>'objective',
+                'tone', snapshot->>'tone',
+                'responseStyle', snapshot->>'responseStyle',
+                'temperature', snapshot->>'temperature',
+                'maxTokens', snapshot->>'maxTokens',
+                'providerId', COALESCE(snapshot->>'providerId', snapshot->>'provider'),
+                'modelId', COALESCE(snapshot->>'modelId', snapshot->>'model'),
+                'routingMode', snapshot->>'routingMode'
+              ) AS summary
+       FROM ai_agent_versions
+       WHERE company_id = $1 AND agent_key = $2
+       ORDER BY COALESCE(version_number::text, id::text), COALESCE(reason, ''), id DESC
+     ) deduped
      ORDER BY created_at DESC, id DESC
      LIMIT $3`,
-    [normalizedTenantId, normalizedKey, Math.min(100, Math.max(1, Number(limit) || 30)), sessionId ? String(sessionId).trim() : null]
+    [normalizedTenantId, normalizedKey, safeLimit]
   );
   return res.rows || [];
 }

@@ -90,6 +90,15 @@ const apiMocks = vi.hoisted(() => ({
   assignAttendantToConnection: vi.fn().mockResolvedValue({ success: true }),
   getAgentCapabilitiesMatrix: vi.fn().mockResolvedValue({ success: true, capabilities: [] }),
   getAgentFactoryTemplates: vi.fn().mockResolvedValue({ success: true, templates: [] }),
+  getAgentVersions: vi.fn().mockResolvedValue({
+    success: true,
+    versions: [
+      { id: 10, version_number: 8, change_scope: "configuration", created_by: "zapadmin", created_at: "2026-12-01T12:00:00Z" },
+      { id: 9, version_number: 8, change_scope: "configuration", created_by: "zapadmin", created_at: "2026-12-01T12:00:00Z" },
+      { id: 8, version_number: 7, change_scope: "configuration", created_by: "zapadmin", created_at: "2026-12-01T11:00:00Z" },
+      { id: 7, version_number: 7, change_scope: "configuration", created_by: "zapadmin", created_at: "2026-12-01T11:00:00Z" },
+    ],
+  }),
   getConversations: vi.fn().mockResolvedValue([]),
   getQuickReplies: vi.fn().mockResolvedValue([]),
   getProducts: vi.fn().mockResolvedValue([]),
@@ -645,5 +654,70 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     await flush();
     expect(document.body.textContent).toContain("Atendentes Digitais");
     expect(document.body.textContent).toContain("Agente: sofia");
+  });
+
+  it("removes Comparar 4x and redundant WhatsApp box, shows timer/tokens in live chat, and renders deduplicated Histórico do Agente inside Section 4", async () => {
+    roleState.role = "admin";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const sofiaCard = document.querySelector('[data-attendant-card="sofia"]')!;
+    const editBtn = Array.from(sofiaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => {
+      editBtn.click();
+    });
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Comparar 4x");
+    expect(document.body.textContent).not.toContain("WhatsApp do atendimento");
+
+    // Section 2 no longer holds version history
+    const objectiveHeader = document.querySelector<HTMLElement>('[aria-controls="objective-tone-content"]')!;
+    await act(async () => {
+      objectiveHeader.click();
+    });
+    const objectiveContent = document.querySelector("#objective-tone-content")!;
+    expect(objectiveContent.textContent).not.toContain("Histórico");
+
+    // Section 4 holds deduplicated Histórico do Agente below the prompt
+    const knowledgeHeader = document.querySelector<HTMLElement>('[aria-controls="knowledge-content"]')!;
+    await act(async () => {
+      knowledgeHeader.click();
+    });
+    const knowledgeContent = document.querySelector("#knowledge-content")!;
+    expect(knowledgeContent.textContent).toContain("Histórico do Agente");
+    expect(knowledgeContent.textContent).toContain("2 versão(ões)");
+    expect(knowledgeContent.querySelectorAll('[data-agent-version-row]').length).toBe(2);
+
+    // Section 5 shows live chat + timer and tokens summary without Comparar 4x
+    const sandboxHeader = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]')!;
+    await act(async () => {
+      sandboxHeader.click();
+    });
+    expect(document.querySelector('[data-sandbox-mode="compare"]')).toBeNull();
+    expect(document.querySelector('[data-testid="sandbox-timer-summary"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="sandbox-tokens-summary"]')).not.toBeNull();
+
+    const input = document.querySelector<HTMLInputElement>('input[placeholder^="Pergunte algo"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Vocês têm cimento?");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sendBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enviar")!;
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flush();
+
+    expect(document.querySelector('[data-testid="sandbox-timer-summary"]')?.textContent).toContain("320ms");
+    expect(document.querySelector('[data-testid="sandbox-tokens-summary"]')?.textContent).toContain("120 tokens");
   });
 });

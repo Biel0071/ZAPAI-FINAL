@@ -95,7 +95,6 @@ import {
   Volume2,
   History,
   RotateCcw,
-  GitCompare,
   Camera,
   Lock,
   Trash2,
@@ -1395,10 +1394,6 @@ export default function AttendantsPage() {
   const [behaviorPersonalities, setBehaviorPersonalities] = useState<any[]>([...DEFAULT_PERSONALITY_CATALOG]);
   const [agentVersions, setAgentVersions] = useState<any[]>([]);
   const [isRollingBackVersion, setIsRollingBackVersion] = useState<string | number | null>(null);
-  const [sandboxMode, setSandboxMode] = useState<"chat" | "compare">("chat");
-  const [comparePrompt, setComparePrompt] = useState<string>("Quanto custa o produto e como posso pagar?");
-  const [compareResults, setCompareResults] = useState<any[]>([]);
-  const [isComparingVariants, setIsComparingVariants] = useState<boolean>(false);
 
   const loadEnterpriseAgentMetadata = useCallback(async (agentKey?: string) => {
     try {
@@ -1429,7 +1424,16 @@ export default function AttendantsPage() {
       if (agentKey && typeof apiService.getAgentVersions === "function") {
         jobs.push(
           apiService.getAgentVersions(agentKey, 12).then((res) => {
-            if (Array.isArray(res?.versions)) setAgentVersions(res.versions);
+            if (Array.isArray(res?.versions)) {
+              const seen = new Set<string>();
+              const uniqueVersions = res.versions.filter((v: any) => {
+                const dedupKey = v?.version_number != null ? `v:${v.version_number}` : `id:${v?.id}`;
+                if (seen.has(dedupKey)) return false;
+                seen.add(dedupKey);
+                return true;
+              });
+              setAgentVersions(uniqueVersions);
+            }
           }).catch(() => setAgentVersions([]))
         );
       }
@@ -1466,7 +1470,6 @@ export default function AttendantsPage() {
       setSelectedProvider(normalizedProv === "zai" ? "vps_engine" : normalizedProv);
       const rawModel = previewAgent.modelId || previewAgent.model;
       setSelectedModel(rawModel && rawModel !== "qwen2.5:0.5b" && rawModel !== "laya-system1" ? rawModel : "qwen2.5:3b");
-      setCompareResults([]);
       if (!previewAgent.isExample) {
         void loadEnterpriseAgentMetadata(previewAgent.key);
       } else {
@@ -1702,60 +1705,6 @@ export default function AttendantsPage() {
       notify.error(err?.message || "Não foi possível testar a conexão com o provedor.");
     } finally {
       setIsTestingConnection(false);
-    }
-  };
-
-  const handleRunMultiPersonalityCompare = async () => {
-    if (!previewAgent || isComparingVariants || typeof apiService.compareAgentBehaviors !== "function") return;
-    const msg = comparePrompt.trim() || "Quanto custa o produto e como posso pagar?";
-    setIsComparingVariants(true);
-    setCompareResults([]);
-    try {
-      const routerProv = normalizeRouterProviderId(selectedProvider);
-      const variants = behaviorPersonalities.slice(0, 4).map((p: any) => ({
-        label: p.label,
-        personalityPreset: p.id,
-        objective: selectedObjective,
-        tone: p.recommendedTone,
-        responseStyle: p.recommendedResponseStyle || responseStyle,
-        temperature: typeof p.recommendedTemperature === "number" ? p.recommendedTemperature : temperature,
-        maxTokens,
-        routingMode,
-        providerId: routerProv,
-        modelId: routingMode === "SPECIFIC" ? selectedModel : "auto",
-      }));
-      for (const singleVariant of variants) {
-        try {
-          const res = await apiService.compareAgentBehaviors({
-            message: msg,
-            agentKey: previewAgent.key,
-            sessionId: previewAgent.sessionIds?.[0],
-            variants: [singleVariant],
-          });
-          if (res?.success === false) {
-            throw new Error("Falha ao comparar personalidades.");
-          }
-          const item = Array.isArray(res?.variants) ? res.variants[0] : null;
-          if (item) {
-            setCompareResults((prev) => [...prev, item]);
-          }
-        } catch (variantErr: any) {
-          setCompareResults((prev) => [
-            ...prev,
-            {
-              label: singleVariant.label,
-              personalityPreset: singleVariant.personalityPreset,
-              ok: false,
-              error: variantErr?.message || "Tempo esgotado ao gerar variante.",
-            },
-          ]);
-        }
-      }
-      await fetchZaiUsage();
-    } catch (err: any) {
-      notify.error(err?.message || "Não foi possível executar o comparador.");
-    } finally {
-      setIsComparingVariants(false);
     }
   };
 
@@ -2129,10 +2078,10 @@ export default function AttendantsPage() {
 
   const STEPS = [
     { step: 1, title: "Identidade & Avatar", desc: "Personagem 3D modular", icon: TShirt },
-    { step: 2, title: "Objetivo & Comportamento", desc: "Personalidade e versão", icon: Target },
+    { step: 2, title: "Objetivo & Comportamento", desc: "Personalidade e tom", icon: Target },
     { step: 3, title: "Provedor & Modelo", desc: "Roteador e cofre API", icon: Cpu },
-    { step: 4, title: "Conhecimento", desc: "Diretrizes e absorção", icon: Brain },
-    { step: 5, title: "Testes", desc: "Chat e comparador 4x", icon: ChatCircleText },
+    { step: 4, title: "Conhecimento", desc: "Diretrizes e histórico", icon: Brain },
+    { step: 5, title: "Testes", desc: "Chat ao vivo", icon: ChatCircleText },
   ];
 
   /* -------------------------------------------------------------
@@ -3350,57 +3299,6 @@ export default function AttendantsPage() {
             </div>
           </div>
         </div>
-
-        {/* Version History & 1-Click Rollback */}
-        <div className="p-4 rounded-2xl border border-border/70 bg-card/60 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <History className="h-4 w-4 text-emerald-400" />
-              <h4 className="text-xs font-bold uppercase tracking-wider text-foreground">
-                Histórico de Versões & Rollback ({previewAgent?.name})
-              </h4>
-            </div>
-            <span className="text-[11px] font-mono text-muted-foreground">
-              {agentVersions.length > 0 ? `${agentVersions.length} versão(ões)` : "Sem versões registradas"}
-            </span>
-          </div>
-
-          {agentVersions.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-40 overflow-y-auto scrollbar-zai">
-              {agentVersions.slice(0, 6).map((v: any) => (
-                <div
-                  key={v.id}
-                  className="p-2.5 rounded-xl border border-border/60 bg-background/60 flex items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/30 text-emerald-300 px-1.5 py-0">
-                        v{v.version_number ?? v.id}
-                      </Badge>
-                      <span className="text-[11px] font-semibold text-foreground truncate">
-                        {v.change_scope || "manual_save"}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-muted-foreground truncate mt-0.5">
-                      {v.created_by || "sistema"} • {v.created_at ? new Date(v.created_at).toLocaleString("pt-BR") : "—"}
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={isRollingBackVersion === v.id}
-                    onClick={() => void handleRollbackVersion(v.id)}
-                    className="h-7 px-2 text-[10px] rounded-lg border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 shrink-0 cursor-pointer"
-                  >
-                    <RotateCcw className={cn("h-3 w-3 mr-1", isRollingBackVersion === v.id && "animate-spin")} />
-                    Restaurar
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
       </div>
     );
   };
@@ -3571,6 +3469,65 @@ export default function AttendantsPage() {
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Histórico do Agente (Versões & Rollback) diretamente abaixo das instruções */}
+        <div
+          data-testid="agent-version-history-panel"
+          className="p-3.5 rounded-xl border border-border/70 bg-background/50 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-emerald-400" />
+              <h4 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Histórico do Agente ({previewAgent?.name})
+              </h4>
+            </div>
+            <span className="text-[11px] font-mono text-muted-foreground">
+              {agentVersions.length > 0 ? `${agentVersions.length} versão(ões)` : "Sem versões registradas"}
+            </span>
+          </div>
+
+          {agentVersions.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-40 overflow-y-auto scrollbar-zai">
+              {agentVersions.slice(0, 6).map((v: any) => (
+                <div
+                  key={v.id}
+                  data-agent-version-row={v.version_number ?? v.id}
+                  className="p-2.5 rounded-xl border border-border/60 bg-card/60 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/30 text-emerald-300 px-1.5 py-0">
+                        v{v.version_number ?? v.id}
+                      </Badge>
+                      <span className="text-[11px] font-semibold text-foreground truncate">
+                        {v.change_scope || "manual_save"}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-muted-foreground truncate mt-0.5">
+                      {v.created_by || "sistema"} • {v.created_at ? new Date(v.created_at).toLocaleString("pt-BR") : "—"}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isRollingBackVersion === v.id}
+                    onClick={() => void handleRollbackVersion(v.id)}
+                    className="h-7 px-2 text-[10px] rounded-lg border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className={cn("h-3 w-3 mr-1", isRollingBackVersion === v.id && "animate-spin")} />
+                    Restaurar
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">
+              Ao salvar alterações no texto ou configurações acima, cada revisão fica salva aqui para restauração rápida.
+            </p>
+          )}
         </div>
       </div>
     );
@@ -3946,151 +3903,51 @@ export default function AttendantsPage() {
 
   const renderSandboxSection = () => {
     if (!previewAgent) return null;
+    const totalSandboxTokens = sandboxMessages.reduce(
+      (sum, msg) => sum + (msg.sender === "agent" ? (msg.metrics?.telemetry?.totalTokens ?? msg.metrics?.tokens ?? 0) : 0),
+      0
+    );
+    const lastAgentReply = [...sandboxMessages].reverse().find((m) => m.sender === "agent");
+    const lastLatencyMs = lastAgentReply?.metrics?.telemetry?.totalLatencyMs ?? lastAgentReply?.metrics?.responseTimeMs ?? null;
+
     return (
       <div id="chat-sandbox-content" className="p-4 rounded-2xl border border-border/70 bg-card/70 space-y-3.5 flex flex-col h-full min-w-0 max-w-full">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
             <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
               <ChatCircleText weight="bold" className="h-4 w-4 text-emerald-400" />
-              <span>Testes ao Vivo & Comparador ({previewAgent.name})</span>
+              <span>Chat ao Vivo ({previewAgent.name})</span>
             </h4>
             <p className="text-xs text-muted-foreground">
               Inteligência real compilada ({personalityPreset}). Não envia mensagens a clientes reais.
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-background/70 border border-border/60">
-              <button
-                type="button"
-                data-sandbox-mode="chat"
-                onClick={() => setSandboxMode("chat")}
-                className={cn(
-                  "px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors",
-                  sandboxMode === "chat" ? "bg-emerald-600 text-white" : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                Chat ao Vivo
-              </button>
-              <button
-                type="button"
-                data-sandbox-mode="compare"
-                onClick={() => setSandboxMode("compare")}
-                className={cn(
-                  "px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors flex items-center gap-1",
-                  sandboxMode === "compare" ? "bg-emerald-600 text-white" : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <GitCompare className="h-3 w-3" />
-                Comparar 4x
-              </button>
-            </div>
+            <Badge
+              variant="outline"
+              data-testid="sandbox-timer-summary"
+              className="text-[10px] font-mono border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+            >
+              ⏱️ {isTestingAgent
+                ? `${(testingElapsedMs / 1000).toFixed(1)}s`
+                : lastLatencyMs != null
+                  ? (lastLatencyMs < 1000 ? `${lastLatencyMs}ms` : `${(lastLatencyMs / 1000).toFixed(2)}s`)
+                  : "0.0s"}
+            </Badge>
+            <Badge
+              variant="outline"
+              data-testid="sandbox-tokens-summary"
+              className="text-[10px] font-mono border-amber-500/30 bg-amber-500/10 text-amber-300"
+            >
+              🪙 {totalSandboxTokens} tokens
+            </Badge>
             <Badge variant="outline" className="text-[10px] font-bold text-emerald-400 border-emerald-500/30 bg-emerald-500/10 uppercase">
-              AO VIVO
+              Chat ao Vivo · AO VIVO
             </Badge>
           </div>
         </div>
 
-        {sandboxMode === "compare" ? (
-          <div className="space-y-3 flex-1 flex flex-col">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <Input
-                data-compare-input="1"
-                value={comparePrompt}
-                onChange={(e) => setComparePrompt(e.target.value)}
-                placeholder="Ex: Quanto custa o produto e como posso pagar?"
-                className="h-9 rounded-xl text-xs flex-1"
-                disabled={isComparingVariants}
-              />
-              <Button
-                type="button"
-                size="sm"
-                data-run-compare="1"
-                onClick={() => void handleRunMultiPersonalityCompare()}
-                disabled={isComparingVariants}
-                className="h-9 px-3.5 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer shrink-0 gap-1.5"
-              >
-                <GitCompare className={cn("h-3.5 w-3.5", isComparingVariants && "animate-spin")} />
-                <span>{isComparingVariants ? "Comparando..." : "Comparar 4 Personalidades"}</span>
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[380px] overflow-y-auto scrollbar-zai pr-0.5">
-              {compareResults.length === 0 ? (
-                <div className="md:col-span-2 p-6 rounded-xl border border-dashed border-border/70 bg-background/40 text-center space-y-1.5">
-                  <GitCompare className="h-6 w-6 text-emerald-400 mx-auto" />
-                  <p className="text-xs font-semibold text-foreground">Comparador Lado a Lado (4 Personalidades)</p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Executa a mesma pergunta simultaneamente em Executivo, Analítico, Consultivo e Operacional para comprovar diferenças reais de postura, tokens e latência.
-                  </p>
-                </div>
-              ) : (
-                compareResults.map((variant: any, idx: number) => (
-                  <div
-                    key={`${variant.personalityPreset || idx}-${idx}`}
-                    data-compare-variant={variant.personalityPreset}
-                    className="p-3 rounded-xl border border-border/70 bg-background/70 space-y-2 flex flex-col justify-between"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <Badge className="bg-emerald-500/15 text-emerald-300 border-emerald-500/40 text-[10px]">
-                          {variant.label || variant.personalityPreset}
-                        </Badge>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {variant.ok ? `${variant.responseTimeMs || 0}ms` : "Falha"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap">
-                        {variant.ok ? variant.response : `Erro: ${variant.error || "indisponível"}`}
-                      </p>
-                    </div>
-                    <div className="space-y-1.5 pt-2 border-t border-border/40 text-[9px] font-mono text-muted-foreground">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="px-1.5 py-0.5 rounded bg-muted/40">
-                          {variant.provider || normalizeRouterProviderId(selectedProvider)} · {variant.model || selectedModel}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-muted/40">
-                          {variant.routingMode || routingMode}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-muted/40">
-                          {variant.totalTokens ?? 0} tokens
-                        </span>
-                        {typeof variant.estimatedCostUsd === "number" && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300">
-                            ${variant.estimatedCostUsd.toFixed(5)}
-                          </span>
-                        )}
-                      </div>
-                      {variant.effectiveConfig && (
-                        <div className="flex flex-wrap items-center gap-1 text-[8px] text-cyan-300/90">
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/10">
-                            obj: {variant.effectiveConfig.objectiveId || selectedObjective}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/10">
-                            tom: {variant.effectiveConfig.toneId || "—"}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/10">
-                            estilo: {variant.effectiveConfig.responseStyleId || "—"}
-                          </span>
-                          {variant.effectiveConfig.temperature != null && (
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/10">
-                              temp: {variant.effectiveConfig.temperature}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {Array.isArray(variant.parameterWarnings) && variant.parameterWarnings.length > 0 && (
-                        <div className="text-[9px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5">
-                          ⚠ {variant.parameterWarnings[0]}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        ) : (
-          <>
+        <>
             {/* Quick test pills */}
             <div className="flex flex-wrap items-center gap-1.5 pb-1 min-w-0 w-full max-w-full">
               <span className="text-[10px] text-muted-foreground shrink-0 font-medium">Perguntas rápidas:</span>
@@ -4280,7 +4137,6 @@ export default function AttendantsPage() {
               </Button>
             </form>
           </>
-        )}
       </div>
     );
   };
@@ -5515,7 +5371,7 @@ export default function AttendantsPage() {
                       )}
                     </Card>
 
-                    {/* Card 5: Testes (Chat ao Vivo & Comparador Multi-Personalidade) */}
+                    {/* Card 5: Chat de Testes ao Vivo */}
                     <Card className="rounded-2xl border-border/70 bg-card/85 backdrop-blur shadow-sm overflow-hidden">
                       <CardHeader
                         onClick={() => toggleCard("trainingSandbox")}
@@ -5532,13 +5388,13 @@ export default function AttendantsPage() {
                           </div>
                           <div className="min-w-0">
                             <CardTitle className="text-sm font-bold text-foreground flex items-center gap-2 truncate">
-                              <span>5. Testes ao Vivo & Comparador 4x</span>
+                              <span>5. Testes ao Vivo</span>
                               <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-400 bg-emerald-500/10 uppercase">
                                 Simulação Real
                               </Badge>
                             </CardTitle>
                             <CardDescription className="text-[11px] text-muted-foreground truncate">
-                              Valide o atendimento ao vivo ou compare as 4 personalidades lado a lado.
+                              Converse ao vivo para validar respostas, timer de latência e tokens gastos.
                             </CardDescription>
                           </div>
                         </div>
@@ -5666,28 +5522,6 @@ export default function AttendantsPage() {
                 {selectedWhatsApp && selectedStoreForWhatsApp && <StorePromptTemplatePanel key={selectedStoreForWhatsApp.id} storeId={selectedStoreForWhatsApp.id} />}
                 {!selectedWhatsApp && searchParams.get("section") === "business" && <p className="text-sm text-muted-foreground">Selecione o WhatsApp acima para configurar a loja e os dados comerciais.</p>}
               </>
-            ) : isConfigPanelOpen && previewAgent ? (
-              <details className="rounded-2xl border border-border/70 bg-card/60 p-4">
-                <summary className="cursor-pointer text-sm font-semibold flex items-center gap-2 text-foreground">
-                  <WhatsappLogo weight="fill" className="h-4 w-4 text-emerald-400" />
-                  <span>WhatsApp do atendimento & Vínculo de Loja</span>
-                </summary>
-                <div className="pt-4 space-y-3.5">
-                  <select
-                    id="attendant-whatsapp"
-                    className="w-full rounded-xl border border-border/80 bg-background/80 p-3 text-sm font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none transition-all cursor-pointer"
-                    value={selectedWhatsApp}
-                    onChange={event => selectWhatsApp(event.target.value)}
-                  >
-                    <option value="">Todos os atendentes</option>
-                    {sessions.map(session => (
-                      <option key={session.sessionId || session.id} value={session.sessionId || session.id}>
-                        {session.sessionName || session.sessionId || session.id}{session.phone ? ` · ${session.phone}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </details>
             ) : null}
           </>
         )}

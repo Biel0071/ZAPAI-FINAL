@@ -1020,7 +1020,7 @@ async function executeRequest<T>({ endpoint, method, body, headers: extraHeaders
       assertRequestAuthScope(authScope);
       slog.info("api", `${method} ${endpoint}`, { route: endpoint });
 
-      const apiHeaders = { ...await buildApiHeaders(), ...(extraHeaders || {}) };
+      const apiHeaders = { ...await buildApiHeaders(normalizedEndpoint), ...(extraHeaders || {}) };
       assertRequestAuthScope(authScope);
       const correlationId = `web_${generateUuid()}`;
 

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { requestApiEndpoint } from "@/core/services/apiService";
 import { notify } from "@/core/services/notifyService";
+import { getCurrentTenantId } from "@/core/lib/apiGuard";
 import { useUserRole } from "@/state/hooks/useUserRole";
 
 type PromptTemplate = {
@@ -25,7 +26,8 @@ function hasAdminCompanyContext() {
 
 export function StorePromptTemplatePanel({ storeId }: { storeId: string }) {
   const { role } = useUserRole();
-  const canManage = role === "admin" || (role === "master" && hasAdminCompanyContext());
+  const activeTenantId = getCurrentTenantId();
+  const canManage = role === "admin" || (role === "master" && (hasAdminCompanyContext() || activeTenantId !== "master-global"));
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [linkedTemplateId, setLinkedTemplateId] = useState("");
   const [selectedPlatformId, setSelectedPlatformId] = useState("");

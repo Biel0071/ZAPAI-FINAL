@@ -729,6 +729,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     }
   }
 
+  const resolvedTestTimeout = Math.min(Number(timeoutMs) || 8000, 12000);
   const routerExec = await aiModelRouter.executeChatCompletion({
     companyId: resolvedCompanyId,
     agentKey: finalAgent?.key || agentKey || '',
@@ -747,7 +748,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     ],
     temperature: compiledBehavior.temperature ?? 0.6,
     maxTokens: compiledBehavior.maxTokens,
-    timeoutMs: Math.min(Number(timeoutMs) || 30000, 90000),
+    timeoutMs: resolvedTestTimeout,
+    totalBudgetMs: Math.min(Number(timeoutMs) || 12000, 14000),
     dryRun: Boolean(dryRun),
   });
 
@@ -1595,7 +1597,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
       messages,
       temperature,
       maxTokens,
-      timeoutMs: 45000,
+      timeoutMs: 12000,
+      totalBudgetMs: 18000,
     });
 
     let successfulInf = Boolean(routerExec.ok && routerExec.reply);
