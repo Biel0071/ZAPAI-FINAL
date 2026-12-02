@@ -140,7 +140,7 @@ async function loadZaiAssistantConfigFromApi(): Promise<ZaiAssistantConfig> {
   try {
     const response = await fetch(`${API_BASE_URL}/ai/evolution/zai-assistant-config`, {
       method: "GET",
-      headers: await buildApiHeaders(),
+      headers: await buildApiHeaders("/api/ai/evolution/zai-assistant-config"),
     });
     if (response.ok) {
       const json = (await response.json()) as { success?: boolean; data?: Partial<ZaiAssistantConfig> };
@@ -160,7 +160,7 @@ export async function saveZaiAssistantConfigToApi(
   const previous = getZaiAssistantConfig();
   const merged = setLocalZaiAssistantConfig(next);
   try {
-    const authHeaders = await buildApiHeaders();
+    const authHeaders = await buildApiHeaders("/api/ai/evolution/zai-assistant-config");
     const response = await fetch(`${API_BASE_URL}/ai/evolution/zai-assistant-config`, {
       method: "PUT",
       headers: {
