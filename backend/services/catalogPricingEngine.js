@@ -565,13 +565,41 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
 
   const isInfoOnly = isInformationalOrChannelQuery(normMessage);
   const clauses = splitOrderClauses(message);
+  const recentHistoryText = Array.isArray(history)
+    ? history
+        .slice(-6)
+        .map((h) => normalizeText(h?.content || h?.text || ''))
+        .join(' ')
+    : '';
+  const inferContextNounForNumQuery = (numQuery) => {
+    const qToks = extractTokens(numQuery).map(singularizePt);
+    if (!qToks.length || !qToks.every((t) => /^\d+l?$/i.test(t))) return '';
+    const candidates = catalog.filter((item) => {
+      const iToks = extractTokens(item.normName).map(singularizePt);
+      const hasNum = qToks.every((qn) => iToks.includes(qn));
+      const familyNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
+      return hasNum && familyNoun && recentHistoryText.includes(familyNoun);
+    });
+    if (candidates.length > 0) {
+      const iToks = extractTokens(candidates[0].normName).map(singularizePt);
+      return iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t)) || '';
+    }
+    return '';
+  };
+
   const matchedItems = [];
   const ambiguousMatches = [];
   const missingItems = [];
 
   for (const clause of clauses) {
     // Skip purely informational sub-clauses like "quais tijolos tem" if another clause matched or treat as list query
-    const { quantity, hasExplicitQuantity, explicitMultiplier, queryNorm } = parseClauseQuantityAndQuery(clause);
+    const parsedClause = parseClauseQuantityAndQuery(clause);
+    const { quantity, hasExplicitQuantity, explicitMultiplier } = parsedClause;
+    let queryNorm = parsedClause.queryNorm;
+    if (hasExplicitQuantity && queryNorm && /^\d+l?$/i.test(queryNorm)) {
+      const contextNoun = inferContextNounForNumQuery(queryNorm);
+      if (contextNoun) queryNorm = `${contextNoun} ${queryNorm}`;
+    }
     if (!queryNorm || isInformationalOrChannelQuery(queryNorm)) continue;
 
     // Score against every catalog item

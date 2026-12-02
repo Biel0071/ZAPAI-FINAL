@@ -232,4 +232,15 @@ test('catalogPricingEngine: handles freight city query, mixed catalog+missing or
   const brick = merged.find((i) => i.normName === 'tijolo 8 furos');
   assert.equal(brick.price, 0.78);
   assert.equal(brick.multiplierBase, 1, 'DB unit price must not inherit milheiro 1000 divisor');
+
+  const followUpVariants = catalogPricingEngine.analyzeMessagePricing({
+    message: 'quero 100 de 8 e 100 de 9',
+    history: [
+      { role: 'user', content: 'quero 50 tijolos' },
+      { role: 'assistant', content: 'Temos Tijolo 12 furos, Tijolo 9 furos e Tijolo 8 furos. Qual prefere?' },
+    ],
+    agent: { products: GENERIC_CONSTRUCTION_MARKDOWN },
+  });
+  assert.equal(followUpVariants.matchedItems.length, 2);
+  assert.equal(followUpVariants.productsSubtotal, 163.00);
 });
