@@ -393,7 +393,8 @@ function scoreCatalogMatch(queryNorm, catalogItem) {
   const itemTokens = extractTokens(itemNorm).map(singularizePt);
   if (queryTokens.length === 0 || itemTokens.length === 0) return 0;
 
-  let matchedTokens = 0;
+  let matchedWeight = 0;
+  let exactTokenHits = 0;
   let numericMismatch = false;
 
   const queryNums = queryTokens.filter((t) => /^\d+l?$/.test(t));
@@ -409,15 +410,23 @@ function scoreCatalogMatch(queryNorm, catalogItem) {
   if (numericMismatch) return 0;
 
   for (const qt of queryTokens) {
-    if (itemTokens.some((it) => it === qt || (qt.length >= 4 && it.includes(qt)) || (it.length >= 4 && qt.includes(it)))) {
-      matchedTokens += 1;
+    if (itemTokens.includes(qt)) {
+      matchedWeight += 1;
+      exactTokenHits += 1;
+    } else if (itemTokens.some((it) => (qt.length >= 4 && it.includes(qt)) || (it.length >= 4 && qt.includes(it)))) {
+      matchedWeight += 0.55;
     }
   }
 
-  if (matchedTokens === 0) return 0;
+  if (matchedWeight === 0) return 0;
 
-  let score = (matchedTokens / queryTokens.length) * 60 + (matchedTokens / itemTokens.length) * 30;
-  if (itemNorm.includes(queryNorm) || queryNorm.includes(itemNorm)) score += 25;
+  let score = (matchedWeight / queryTokens.length) * 60 + (matchedWeight / itemTokens.length) * 30;
+  const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasWholeWordPhraseMatch =
+    (queryNorm.length >= 2 && new RegExp(`(?:^|\\s)${escapeRegex(queryNorm)}(?:$|\\s)`).test(itemNorm)) ||
+    (itemNorm.length >= 2 && new RegExp(`(?:^|\\s)${escapeRegex(itemNorm)}(?:$|\\s)`).test(queryNorm)) ||
+    exactTokenHits === queryTokens.length;
+  if (hasWholeWordPhraseMatch) score += 25;
   if (queryNums.length > 0 && queryNums.every((qn) => itemNums.includes(qn))) score += 25;
 
   // Require strong overlap of core non-numeric noun tokens so "betoneira" never fuzzy-matches anything
@@ -571,18 +580,26 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
         .map((h) => normalizeText(h?.content || h?.text || ''))
         .join(' ')
     : '';
-  const inferContextNounForNumQuery = (numQuery) => {
-    const qToks = extractTokens(numQuery).map(singularizePt);
-    if (!qToks.length || !qToks.every((t) => /^\d+l?$/i.test(t))) return '';
+  const inferContextNounForNumQuery = (numQuery, extraContextText = '') => {
+    const cleanedTokens = extractTokens(numQuery)
+      .map(singularizePt)
+      .filter((t) => !['modelo', 'tipo', 'furo', 'furos', 'pode', 'ser', 'desse', 'dessa', 'deste', 'desta'].includes(t));
+    if (!cleanedTokens.length || !cleanedTokens.every((t) => /^\d+l?$/i.test(t))) return '';
+    const combinedContext = `${normalizeText(extraContextText)} ${recentHistoryText}`.trim();
+    if (!combinedContext) return '';
     const candidates = catalog.filter((item) => {
       const iToks = extractTokens(item.normName).map(singularizePt);
-      const hasNum = qToks.every((qn) => iToks.includes(qn));
+      const hasNum = cleanedTokens.every((qn) => iToks.includes(qn));
       const familyNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
-      return hasNum && familyNoun && recentHistoryText.includes(familyNoun);
+      return hasNum && familyNoun && combinedContext.includes(familyNoun);
     });
     if (candidates.length > 0) {
       const iToks = extractTokens(candidates[0].normName).map(singularizePt);
-      return iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t)) || '';
+      const familyNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t)) || '';
+      if (familyNoun) {
+        const suffix = /\bfuros?\b/i.test(numQuery) ? ' furos' : '';
+        return `${familyNoun} ${cleanedTokens.join(' ')}${suffix}`.trim();
+      }
     }
     return '';
   };
@@ -591,14 +608,16 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
   const ambiguousMatches = [];
   const missingItems = [];
 
-  for (const clause of clauses) {
+  for (let clauseIdx = 0; clauseIdx < clauses.length; clauseIdx++) {
+    const clause = clauses[clauseIdx];
     // Skip purely informational sub-clauses like "quais tijolos tem" if another clause matched or treat as list query
     const parsedClause = parseClauseQuantityAndQuery(clause);
     const { quantity, hasExplicitQuantity, explicitMultiplier } = parsedClause;
     let queryNorm = parsedClause.queryNorm;
-    if (hasExplicitQuantity && queryNorm && /^\d+l?$/i.test(queryNorm)) {
-      const contextNoun = inferContextNounForNumQuery(queryNorm);
-      if (contextNoun) queryNorm = `${contextNoun} ${queryNorm}`;
+    if (queryNorm) {
+      const priorClausesText = clauses.slice(0, clauseIdx).join(' ');
+      const contextExpanded = inferContextNounForNumQuery(queryNorm, priorClausesText);
+      if (contextExpanded) queryNorm = contextExpanded;
     }
     if (!queryNorm || isInformationalOrChannelQuery(queryNorm)) continue;
 
@@ -700,6 +719,68 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
       }
     }
   }
+
+  // Reconciliation pass: if a variant clause disambiguated an earlier ambiguous quantity (same message or recent user turn),
+  // transfer the requested quantity onto the specific matched variant and drop the resolved ambiguity.
+  for (let i = ambiguousMatches.length - 1; i >= 0; i--) {
+    const amb = ambiguousMatches[i];
+    const variantNames = new Set((amb.variants || []).map((v) => normalizeText(v.name)));
+    const disambiguated = matchedItems.filter((m) => variantNames.has(normalizeText(m.name)));
+    if (disambiguated.length > 0) {
+      for (const item of disambiguated) {
+        if (!item.hasExplicitQuantity && amb.hasExplicitQuantity) {
+          item.quantity = amb.requestedQuantity;
+          item.hasExplicitQuantity = true;
+          item.lineTotal = Number(((item.quantity / item.multiplierBase) * item.unitPrice).toFixed(2));
+        }
+      }
+      ambiguousMatches.splice(i, 1);
+    }
+  }
+
+  // Cross-turn follow-up disambiguation: e.g. user previously wrote "200 tijolos" and now writes "de 8 furos"
+  if (matchedItems.some((m) => !m.hasExplicitQuantity) && Array.isArray(history) && history.length > 0) {
+    const recentUserMsgs = history
+      .filter((h) => h && h.role !== 'assistant' && h.from !== 'agent' && h.from !== 'bot' && !h.fromMe && !h.from_me)
+      .slice(-2)
+      .reverse();
+    for (const item of matchedItems) {
+      if (item.hasExplicitQuantity) continue;
+      const itemFamilyTokens = extractTokens(normalizeText(item.name)).map(singularizePt).filter((t) => !/^\d+l?$/.test(t));
+      for (const prevMsg of recentUserMsgs) {
+        const prevClauses = splitOrderClauses(String(prevMsg.content || prevMsg.text || ''));
+        for (let cIdx = prevClauses.length - 1; cIdx >= 0; cIdx--) {
+          const parsedPrev = parseClauseQuantityAndQuery(prevClauses[cIdx]);
+          if (!parsedPrev.hasExplicitQuantity || !parsedPrev.queryNorm) continue;
+          const prevTokens = extractTokens(parsedPrev.queryNorm).map(singularizePt);
+          const sharesFamily = prevTokens.some((pt) => itemFamilyTokens.includes(pt));
+          if (sharesFamily) {
+            item.quantity = parsedPrev.quantity * parsedPrev.explicitMultiplier;
+            item.hasExplicitQuantity = true;
+            item.lineTotal = Number(((item.quantity / item.multiplierBase) * item.unitPrice).toFixed(2));
+            break;
+          }
+        }
+        if (item.hasExplicitQuantity) break;
+      }
+    }
+  }
+
+  // Deduplicate identical matched items cleanly
+  const dedupedMatched = [];
+  const matchedByName = new Map();
+  for (const item of matchedItems) {
+    const key = normalizeText(item.name);
+    const existing = matchedByName.get(key);
+    if (!existing) {
+      matchedByName.set(key, item);
+      dedupedMatched.push(item);
+    } else if (!existing.hasExplicitQuantity && item.hasExplicitQuantity) {
+      Object.assign(existing, item);
+    }
+  }
+  matchedItems.length = 0;
+  matchedItems.push(...dedupedMatched);
 
   const productsSubtotal = Number(matchedItems.reduce((acc, it) => acc + it.lineTotal, 0).toFixed(2));
   const freight = productsSubtotal > 0 && matchedItems.some((m) => m.hasExplicitQuantity)

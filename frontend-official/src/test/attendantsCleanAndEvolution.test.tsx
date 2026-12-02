@@ -902,4 +902,107 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     expect(document.body.textContent).not.toContain("Usar atendente como molde");
     expect(document.querySelector('select[aria-label^="Dono do WhatsApp"]')).toBeNull();
   });
+
+  it("keeps live chat input enabled while waiting and recompiles consecutive user messages into a single reply", async () => {
+    roleState.role = "admin";
+
+    let resolveFirst!: (val: any) => void;
+    let resolveSecond!: (val: any) => void;
+    const firstPromise = new Promise((r) => {
+      resolveFirst = r;
+    });
+    const secondPromise = new Promise((r) => {
+      resolveSecond = r;
+    });
+
+    apiMocks.testAIMessage
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const sofiaCard = document.querySelector('[data-attendant-card="sofia"]')!;
+    const editBtn = Array.from(sofiaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => {
+      editBtn.click();
+    });
+    await flush();
+
+    const sandboxHeader = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]')!;
+    await act(async () => {
+      sandboxHeader.click();
+    });
+
+    const input = document.querySelector<HTMLInputElement>('input[placeholder^="Pergunte algo"]')!;
+    const sendBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enviar")!;
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "queria 50 cimentos");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    expect(apiMocks.testAIMessage).toHaveBeenCalledTimes(1);
+    expect(input.disabled).toBe(false);
+    expect(document.body.textContent).toContain("queria 50 cimentos");
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "e 200 tijolos de 8 furos");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(sendBtn.disabled).toBe(false);
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    expect(apiMocks.testAIMessage).toHaveBeenCalledTimes(2);
+    expect(apiMocks.testAIMessage.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        message: "queria 50 cimentos\ne 200 tijolos de 8 furos",
+      }),
+    );
+    expect(document.body.textContent).toContain("e 200 tijolos de 8 furos");
+    expect(document.body.textContent).toContain("recompilando 2 mensagens");
+
+    // Stale first response settles after 2nd request and must be ignored
+    await act(async () => {
+      resolveFirst({
+        success: true,
+        result: {
+          ok: true,
+          response: "RESPOSTA ANTIGA INCOMPLETA",
+          responseTimeMs: 210,
+          totalTokens: 80,
+        },
+      });
+    });
+    await flush();
+    expect(document.body.textContent).not.toContain("RESPOSTA ANTIGA INCOMPLETA");
+
+    // Authoritative compiled second response renders cleanly
+    await act(async () => {
+      resolveSecond({
+        success: true,
+        result: {
+          ok: true,
+          response: "50 Cimento + 200 Tijolo 8 furos = R$ 1.251,00.",
+          responseTimeMs: 410,
+          totalTokens: 150,
+        },
+      });
+    });
+    await flush();
+    expect(document.body.textContent).toContain("50 Cimento + 200 Tijolo 8 furos = R$ 1.251,00.");
+  });
 });

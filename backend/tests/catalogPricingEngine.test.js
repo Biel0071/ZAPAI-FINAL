@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const catalogPricingEngine = require('../services/catalogPricingEngine');
+const aiLocalBrainService = require('../services/aiLocalBrainService');
 const agentBehaviorCompiler = require('../src/ai/agents/engine/agentBehaviorCompiler');
 
 const GENERIC_CONSTRUCTION_MARKDOWN = `
@@ -243,4 +244,108 @@ test('catalogPricingEngine: handles freight city query, mixed catalog+missing or
   });
   assert.equal(followUpVariants.matchedItems.length, 2);
   assert.equal(followUpVariants.productsSubtotal, 163.00);
+});
+
+test('catalogPricingEngine & aiLocalBrainService: mixed resolved + ambiguous items quote resolved and list brick options without stock leak', async () => {
+  const agent = {
+    name: 'Camila',
+    role: 'Assistente de Vendas — Depósito Vista Alegre',
+    products: GENERIC_CONSTRUCTION_MARKDOWN,
+  };
+  const store = { id: 'store_vista_alegre', name: 'Depósito Vista Alegre' };
+
+  const pricing = catalogPricingEngine.analyzeMessagePricing({
+    message: 'queria 50 cimentos e 200 tijolos',
+    agent,
+  });
+  assert.equal(pricing.matchedItems.length, 1);
+  assert.equal(pricing.matchedItems[0].quantity, 50);
+  assert.equal(pricing.matchedItems[0].lineTotal, 1095.00);
+  assert.equal(pricing.ambiguousMatches.length, 1);
+  assert.equal(pricing.ambiguousMatches[0].requestedQuantity, 200);
+  assert.equal(pricing.ambiguousMatches[0].variants.length, 3);
+
+  const reply = await aiLocalBrainService.synthesizeIntelligentPersonaResponse({
+    agent,
+    store,
+    message: 'queria 50 cimentos e 200 tijolos',
+    history: [],
+    companyId: null,
+  });
+  assert.match(reply, /1\.095,00/);
+  assert.match(reply, /180,00/);
+  assert.match(reply, /170,00/);
+  assert.match(reply, /156,00/);
+  assert.match(reply, /prefere/i);
+  assert.doesNotMatch(reply, /Quantas unidades/i);
+  assert.doesNotMatch(reply, /unidades dispon[ií]veis/i);
+});
+
+test('catalogPricingEngine: reconciles multi-message and cross-turn brick disambiguation while keeping quantity', () => {
+  const agent = { products: GENERIC_CONSTRUCTION_MARKDOWN };
+
+  const combined = catalogPricingEngine.analyzeMessagePricing({
+    message: 'queria 50 cimentos e 200 tijolos\nde 8 furos',
+    agent,
+  });
+  assert.equal(combined.ambiguousMatches.length, 0);
+  assert.equal(combined.matchedItems.length, 2);
+  assert.equal(combined.productsSubtotal, 1251.00);
+
+  const crossTurn = catalogPricingEngine.analyzeMessagePricing({
+    message: 'de 8 furos',
+    history: [
+      { role: 'user', content: 'queria 50 cimentos e 200 tijolos' },
+      { role: 'assistant', content: 'Para 200 tijolos, temos 12 furos, 9 furos e 8 furos. Qual modelo você prefere?' },
+    ],
+    agent,
+  });
+  assert.equal(crossTurn.matchedItems.length, 1);
+  assert.match(crossTurn.matchedItems[0].name, /Tijolo 8 furos/i);
+  assert.equal(crossTurn.matchedItems[0].quantity, 200);
+  assert.equal(crossTurn.matchedItems[0].lineTotal, 156.00);
+});
+
+test('aiLocalBrainService: greeting avoids repeating store name when already present in role', async () => {
+  const reply = await aiLocalBrainService.synthesizeIntelligentPersonaResponse({
+    agent: {
+      name: 'Camila',
+      role: 'Assistente de Vendas — Depósito Vista Alegre',
+      products: GENERIC_CONSTRUCTION_MARKDOWN,
+    },
+    store: { id: 'store_vista_alegre', name: 'Depósito Vista Alegre' },
+    message: 'boa tarde',
+    history: [],
+    companyId: null,
+  });
+  assert.match(reply, /Camila/i);
+  assert.doesNotMatch(reply, /Dep[oó]sito Vista Alegre\s+da\s+Dep[oó]sito Vista Alegre/i);
+});
+
+test('catalogPricingEngine: whole-token cimento does not tie with compound substring fibrocimento', () => {
+  const dbProducts = [
+    { id: 'p1', name: 'CIMENTO LIZ - CP4', price: 21.9, unit: 'saco' },
+    { id: 'p2', name: 'TELHA FIBROCIMENTO 2,44 x 1,10m', price: 58.0, unit: 'un' },
+    { id: 'p3', name: 'TIJOLO 12 FUROS', price: 900, unit: 'milheiro' },
+    { id: 'p4', name: 'TIJOLO 9 FUROS', price: 850, unit: 'milheiro' },
+    { id: 'p5', name: 'TIJOLO 8 FUROS', price: 780, unit: 'milheiro' },
+  ];
+
+  const mixed = catalogPricingEngine.analyzeMessagePricing({
+    message: 'queria 50 cimentos e 200 tijolos',
+    dbProducts,
+  });
+  assert.equal(mixed.matchedItems.length, 1);
+  assert.equal(mixed.matchedItems[0].name, 'CIMENTO LIZ - CP4');
+  assert.equal(mixed.matchedItems[0].lineTotal, 1095.0);
+  assert.equal(mixed.ambiguousMatches.length, 1);
+  assert.equal(mixed.ambiguousMatches[0].variants.length, 3);
+
+  const combined = catalogPricingEngine.analyzeMessagePricing({
+    message: 'queria 50 cimentos e 200 tijolos\nde 8 furos',
+    dbProducts,
+  });
+  assert.equal(combined.ambiguousMatches.length, 0);
+  assert.equal(combined.matchedItems.length, 2);
+  assert.equal(combined.productsSubtotal, 1251.0);
 });

@@ -652,6 +652,10 @@ export default function AttendantsPage() {
   const [sandboxMessages, setSandboxMessages] = useState<SandboxChatMessage[]>([]);
   const [isTestingAgent, setIsTestingAgent] = useState(false);
   const [testingElapsedMs, setTestingElapsedMs] = useState(0);
+  const [pendingSandboxCount, setPendingSandboxCount] = useState(0);
+  const sandboxInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingSandboxTextsRef = useRef<string[]>([]);
+  const sandboxHistoryBaseRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   useEffect(() => {
     return () => {
@@ -907,6 +911,9 @@ export default function AttendantsPage() {
     let cancelled = false;
     setSandboxMessages([]);
     setSandboxInput("");
+    pendingSandboxTextsRef.current = [];
+    sandboxHistoryBaseRef.current = [];
+    setPendingSandboxCount(0);
     testVersion.current += 1;
     setIsTestingAgent(false);
     return () => { cancelled = true; };
@@ -1890,13 +1897,24 @@ export default function AttendantsPage() {
 
   const handleSendTestMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sandboxInput.trim() || isTestingAgent) return;
+    if (!sandboxInput.trim()) return;
 
     const userText = sandboxInput.trim();
     const testedAgentKey = previewAgent?.key;
     const version = ++testVersion.current;
     const startTime = Date.now();
     setSandboxInput("");
+    sandboxInputRef.current?.focus();
+
+    if (pendingSandboxTextsRef.current.length === 0) {
+      sandboxHistoryBaseRef.current = sandboxMessages.map((m) => ({
+        role: m.sender === "user" ? "user" : "assistant",
+        content: m.text,
+      }));
+    }
+    pendingSandboxTextsRef.current = [...pendingSandboxTextsRef.current, userText];
+    const combinedUserText = pendingSandboxTextsRef.current.join("\n");
+    setPendingSandboxCount(pendingSandboxTextsRef.current.length);
 
     const userMsg: SandboxChatMessage = {
       id: generateUuid(),
@@ -1919,15 +1937,12 @@ export default function AttendantsPage() {
     }, 100);
 
     try {
-      // Passar histórico acumulado para contexto comercial contínuo
-      const historyPayload = sandboxMessages.map((m) => ({
-        role: m.sender === "user" ? "user" : "assistant",
-        content: m.text,
-      }));
+      // Passar histórico acumulado + mensagens pendentes compiladas
+      const historyPayload = sandboxHistoryBaseRef.current;
 
       const response = await apiService.testAIMessage({
         prompt: agentPrompt || previewAgent?.personality || undefined,
-        message: userText,
+        message: combinedUserText,
         agentKey: previewAgent?.key,
         agentName: previewAgent?.name,
         agent: previewAgent ? {
@@ -1959,6 +1974,8 @@ export default function AttendantsPage() {
         history: historyPayload,
       });
 
+      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+
       if (testingTimerRef.current) {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
@@ -1975,8 +1992,6 @@ export default function AttendantsPage() {
         const errorMsg = response.error || response.result?.error || "O teste não retornou uma resposta.";
         throw new Error(errorMsg);
       }
-
-      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
       const { cleanText, media, quickReplyTitle } = parseMediaFromResponse(reply, response.result);
       const isFast = response.result?.provider === "vps_fast_path";
@@ -2008,17 +2023,20 @@ export default function AttendantsPage() {
         },
       };
 
+      pendingSandboxTextsRef.current = [];
+      setPendingSandboxCount(0);
       setSandboxMessages((prev) => [...prev, agentMsg]);
       if ((response.result as any)?.learningEventCreated) {
         setEvolutionRefreshTick((t) => t + 1);
       }
       await fetchZaiUsage();
     } catch (err: any) {
+      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+
       if (testingTimerRef.current) {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
       }
-      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
       const isQuotaExceeded = err?.response?.status === 402 || String(err?.message || "").includes("Limite diário gratuito");
       const errorText = isQuotaExceeded
@@ -2029,6 +2047,8 @@ export default function AttendantsPage() {
         fetchZaiUsage();
       }
 
+      pendingSandboxTextsRef.current = [];
+      setPendingSandboxCount(0);
       setSandboxMessages((prev) => [
         ...prev,
         {
@@ -2040,11 +2060,13 @@ export default function AttendantsPage() {
         },
       ]);
     } finally {
-      if (testingTimerRef.current) {
-        clearInterval(testingTimerRef.current);
-        testingTimerRef.current = null;
+      if (version === testVersion.current) {
+        if (testingTimerRef.current) {
+          clearInterval(testingTimerRef.current);
+          testingTimerRef.current = null;
+        }
+        setIsTestingAgent(false);
       }
-      if (version === testVersion.current) setIsTestingAgent(false);
     }
   };
 
@@ -3930,8 +3952,10 @@ export default function AttendantsPage() {
                 <button
                   key={idx}
                   type="button"
-                  onClick={() => setSandboxInput(q)}
-                  disabled={isTestingAgent}
+                  onClick={() => {
+                    setSandboxInput(q);
+                    sandboxInputRef.current?.focus();
+                  }}
                   className="px-2.5 py-0.5 rounded-full text-[10px] bg-muted/40 hover:bg-emerald-500/15 text-muted-foreground hover:text-emerald-300 border border-border/60 shrink-0 transition-colors cursor-pointer"
                 >
                   {q}
@@ -4082,7 +4106,9 @@ export default function AttendantsPage() {
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" style={{ animationDelay: "150ms" }} />
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" style={{ animationDelay: "300ms" }} />
                   </div>
-                  <span className="font-medium text-emerald-300">{previewAgent.name} está digitando...</span>
+                  <span className="font-medium text-emerald-300">
+                    {previewAgent.name} está digitando{pendingSandboxCount > 1 ? ` (recompilando ${pendingSandboxCount} mensagens)` : ""}...
+                  </span>
                   <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/40 text-emerald-400 bg-emerald-500/10 px-1.5 py-0">
                     ⏱️ {(testingElapsedMs / 1000).toFixed(1)}s
                   </Badge>
@@ -4093,16 +4119,16 @@ export default function AttendantsPage() {
             {/* Input Composer */}
             <form onSubmit={handleSendTestMessage} className="flex items-center gap-2 pt-1">
               <Input
+                ref={sandboxInputRef}
                 placeholder={`Pergunte algo para ${previewAgent.name}...`}
                 value={sandboxInput}
                 onChange={(e) => setSandboxInput(e.target.value)}
                 className="rounded-xl text-xs h-10 flex-1"
-                disabled={isTestingAgent}
               />
               <Button
                 type="submit"
                 size="sm"
-                disabled={!sandboxInput.trim() || isTestingAgent}
+                disabled={!sandboxInput.trim()}
                 className="h-10 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white px-5 font-semibold shadow-xs cursor-pointer"
               >
                 Enviar

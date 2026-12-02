@@ -310,6 +310,13 @@ async function synthesizeIntelligentPersonaResponse({
   const productBrain = require('./productBrain');
   const quoteEngine = require('./quoteEngine');
 
+  const normRole = normalizeText(agentRole);
+  const normStoreName = normalizeText(storeName);
+  const roleMentionsStore = Boolean(normStoreName && normRole.includes(normStoreName));
+  const cleanRoleForGreeting = roleMentionsStore
+    ? agentRole.replace(new RegExp(`\\s*[—–-]\\s*${storeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim()
+    : agentRole;
+
   // 1. Detecção de Saudações e Cumprimentos
   const isGreeting = /\b(oi|ola|olá|bom dia|boa tarde|boa noite|tudo bem|como vai|e ai|opa)\b/i.test(norm) && norm.length <= 40;
   if (isGreeting) {
@@ -319,7 +326,13 @@ async function synthesizeIntelligentPersonaResponse({
     else if (hour >= 12 && hour < 18) timeGreeting = 'Boa tarde';
     else timeGreeting = 'Boa noite';
 
-    return `${timeGreeting}! Tudo bem? Aqui é ${agentName}, ${agentRole} da ${storeName}. Como posso ajudar você hoje?`;
+    const introRolePart = roleMentionsStore
+      ? (cleanRoleForGreeting && normalizeText(cleanRoleForGreeting) !== normStoreName
+          ? `${cleanRoleForGreeting} da ${storeName}`
+          : storeName)
+      : `${agentRole} da ${storeName}`;
+
+    return `${timeGreeting}! Tudo bem? Aqui é ${agentName}, ${introRolePart}. Como posso ajudar você hoje?`;
   }
 
   // 2. Detecção de Dúvidas de Pagamento / PIX / Desconto
@@ -394,14 +407,7 @@ async function synthesizeIntelligentPersonaResponse({
     }
   }
 
-  // 4. Detecção de Entrega / Frete / Prazos
-  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
-  if (isShippingQuery) {
-    const policies = store?.policies || agent?.policies || 'Realizamos entregas conforme a região e disponibilidade da loja.';
-    return `${policies} Qual é o seu bairro ou CEP para eu verificar a entrega para você?`;
-  }
-
-  // 5. Análise Determinística de Catálogo, Preços por Unidade/Milheiro/Centena e Itens Fora de Catálogo
+  // 4. Análise Determinística de Catálogo, Preços por Unidade/Milheiro/Centena e Itens Fora de Catálogo
   try {
     const catalogPricingEngine = require('./catalogPricingEngine');
     const dbProducts = await productBrain.getStoreCatalog({ companyId, storeId: targetStoreId, limit: 60 }).catch(() => []);
@@ -413,40 +419,69 @@ async function synthesizeIntelligentPersonaResponse({
       store,
     });
 
-    if (pricing.matchedItems.length > 0 && pricing.missingItems.length === 0 && pricing.ambiguousMatches.length === 0) {
+    const wantsDelivery = /\b(entrega|entregar|entregam|frete|cep|endere[cç]o|bairro)\b/i.test(norm);
+    const wantsPickup = /\b(retirada|retirar|buscar|pegar\s+na\s+loja)\b/i.test(norm);
+    const formatAmbiguousBlock = (amb) => {
+      const opts = amb.variants
+        .map((v) =>
+          amb.hasExplicitQuantity
+            ? `${v.name} (${catalogPricingEngine.formatBrl(v.lineTotal)})`
+            : `${v.name} (${catalogPricingEngine.formatBrl(v.unitPrice)}/${v.unitLabel})`
+        )
+        .join(', ');
+      const qtyLead = amb.hasExplicitQuantity ? ` para ${amb.requestedQuantity} ${amb.query}` : ` para ${amb.query}`;
+      return `Temos${qtyLead}: ${opts} — qual modelo você prefere?`;
+    };
+    const missingSuffix = pricing.missingItems.length > 0
+      ? ` Também vou confirmar ${pricing.missingItems.join(', ')} com a equipe!`
+      : '';
+
+    if (pricing.matchedItems.length > 0 && pricing.ambiguousMatches.length > 0) {
+      const qtyItems = pricing.matchedItems.filter((m) => m.hasExplicitQuantity);
+      const matchedPart = qtyItems.length > 0
+        ? (qtyItems.length === 1
+            ? `Para ${qtyItems[0].quantity} ${qtyItems[0].name}, o valor fica em ${catalogPricingEngine.formatBrl(qtyItems[0].lineTotal)}.`
+            : `${qtyItems.map((it) => `${it.quantity} ${it.name}: ${catalogPricingEngine.formatBrl(it.lineTotal)}`).join(' e ')}, totalizando ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}.`)
+        : `Temos ${pricing.matchedItems.map((it) => `${it.name} (${catalogPricingEngine.formatBrl(it.unitPrice)}/${it.unitLabel})`).join(', ')}.`;
+      const ambPart = pricing.ambiguousMatches.map(formatAmbiguousBlock).join(' ');
+      return `${matchedPart} ${ambPart}${missingSuffix}`.trim();
+    }
+
+    if (pricing.matchedItems.length > 0 && pricing.ambiguousMatches.length === 0) {
       const hasQty = pricing.matchedItems.some((m) => m.hasExplicitQuantity);
       if (hasQty) {
-        if (pricing.matchedItems.length === 1) {
-          const item = pricing.matchedItems[0];
-          return `Para ${item.quantity} de ${item.name}, o valor fica em ${catalogPricingEngine.formatBrl(item.lineTotal)}. Prefere entrega ou retirada na loja?`;
+        const itemsSummary = pricing.matchedItems.length === 1
+          ? `Para ${pricing.matchedItems[0].quantity} ${pricing.matchedItems[0].name}, o valor fica em ${catalogPricingEngine.formatBrl(pricing.matchedItems[0].lineTotal)}`
+          : `${pricing.matchedItems.map((it) => `${it.quantity} ${it.name}: ${catalogPricingEngine.formatBrl(it.lineTotal)}`).join(' e ')}, totalizando ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}`;
+        if (wantsDelivery && pricing.freight) {
+          return `${itemsSummary}.\nProdutos: ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}\nFrete: ${catalogPricingEngine.formatBrl(pricing.freight.amount)}\nTotal: ${catalogPricingEngine.formatBrl(pricing.orderTotal)}\nQual é o seu endereço para entrega?${missingSuffix}`;
         }
-        const summary = pricing.matchedItems
-          .map((it) => `${it.quantity} ${it.name}: ${catalogPricingEngine.formatBrl(it.lineTotal)}`)
-          .join(' e ');
-        return `${summary}, totalizando ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}. Prefere entrega ou retirada na loja?`;
+        if (wantsPickup) {
+          return `${itemsSummary} (retirada na loja sem frete).${missingSuffix} Posso fechar seu pedido?`;
+        }
+        return `${itemsSummary}.${missingSuffix} Prefere entrega ou retirada na loja?`;
       }
       const listed = pricing.matchedItems
         .map((it) => `${it.name} (${catalogPricingEngine.formatBrl(it.unitPrice)}/${it.unitLabel})`)
         .join(', ');
-      return `Trabalhamos com ${listed}. Quantas unidades você precisa?`;
+      return `Trabalhamos com ${listed}.${missingSuffix} Quantas unidades você precisa?`;
     }
 
     if (pricing.ambiguousMatches.length > 0 && pricing.matchedItems.length === 0) {
-      const amb = pricing.ambiguousMatches[0];
-      const opts = amb.variants
-        .map((v) =>
-          amb.hasExplicitQuantity
-            ? `${v.name} (${amb.requestedQuantity} un: ${catalogPricingEngine.formatBrl(v.lineTotal)})`
-            : `${v.name} (${catalogPricingEngine.formatBrl(v.unitPrice)}/${v.unitLabel})`
-        )
-        .join(', ');
-      return `Temos as seguintes opções na ${storeName}: ${opts}. Qual modelo você prefere?`;
+      return `${pricing.ambiguousMatches.map(formatAmbiguousBlock).join(' ')}${missingSuffix}`.trim();
     }
 
     if (pricing.isUnknownCatalogRequest && pricing.missingItems.length > 0) {
       return `Não localizei ${pricing.missingItems.join(', ')} no catálogo oficial da ${storeName} — vou confirmar esse detalhe com a equipe e um atendente já te responde por aqui!`;
     }
   } catch (_) {}
+
+  // 5. Detecção de Entrega / Frete / Prazos (quando não há produtos citados na mensagem)
+  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
+  if (isShippingQuery) {
+    const policies = store?.policies || agent?.policies || 'Realizamos entregas conforme a região e disponibilidade da loja.';
+    return `${policies} Qual é o seu bairro ou CEP para eu verificar a entrega para você?`;
+  }
 
   // 5b. Detecção de Cotação Legada (QuoteEngine) caso algum padrão específico não tenha sido capturado acima
   const isQuoteIntent = norm.includes('orcamento') || norm.includes('cotar') || norm.includes('cotacao') || norm.includes('quanto fica');
@@ -504,7 +539,7 @@ async function synthesizeIntelligentPersonaResponse({
         let compMsg = `Aqui na *${storeName}*, temos as seguintes opções disponíveis no catálogo oficial:\n\n`;
         searchProducts.forEach(p => {
           const priceStr = p.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-          compMsg += `📦 *${p.name}*\n   💰 Preço: ${priceStr}\n   📊 Estoque: ${p.stock > 0 ? `${p.stock} unidades disponíveis` : 'Sob encomenda'}\n\n`;
+          compMsg += `📦 *${p.name}*\n   💰 Preço: ${priceStr}\n\n`;
         });
         compMsg += `Qual dessas opções melhor atende à sua necessidade? Posso calcular o orçamento para você!`;
         return compMsg;
@@ -526,7 +561,7 @@ async function synthesizeIntelligentPersonaResponse({
 
       const top = searchProducts[0];
       const priceStr = top.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-      let availMsg = `Temos *${top.name}* no catálogo da *${storeName}* por *${priceStr}* (${top.stock} unidades disponíveis).\n`;
+      let availMsg = `Temos *${top.name}* no catálogo da *${storeName}* por *${priceStr}*.\n`;
       if (top.description) {
         availMsg += `📝 Detalhes: ${top.description}\n`;
       }

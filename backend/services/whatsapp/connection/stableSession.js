@@ -3205,11 +3205,16 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
   const currentText = String(incomingFormattedMessage?.text || '').trim();
   if (!currentText) return;
 
-  // [SMART-CANCEL] If AI generation is currently in-flight for this chat, abort the previous generation!
+  // [SMART-CANCEL] If AI generation is currently in-flight for this chat, abort it and preserve its pending messages for recompilation!
   const currentInFlight = inFlightAIChats.get(key);
   if (currentInFlight) {
     console.log(`[WHATSAPP_AI] [SMART-CANCEL] Aborting in-flight response for ${chatId} because client sent a newer message.`);
+    const shouldPrependPrevious = !currentInFlight.abort && Array.isArray(currentInFlight.messages) && currentInFlight.messages.length > 0;
     currentInFlight.abort = true;
+    if (shouldPrependPrevious) {
+      const existingQueue = aiDebounceMessages.get(key) || [];
+      aiDebounceMessages.set(key, [...currentInFlight.messages, ...existingQueue]);
+    }
   }
 
   if (!aiDebounceMessages.has(key)) {
@@ -3236,7 +3241,7 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
       text: concatenatedText,
     };
 
-    const inFlightRecord = { abort: false, startedAt: Date.now() };
+    const inFlightRecord = { abort: false, startedAt: Date.now(), messages };
     inFlightAIChats.set(key, inFlightRecord);
 
     try {
