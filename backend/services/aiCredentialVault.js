@@ -12,6 +12,7 @@ const PROVIDER_ALIASES = Object.freeze({
   vps_engine: 'zai',
   vps_api: 'zai',
   api_platform: 'zai',
+  'api-platform': 'zai',
   cloudflare_ai: 'cloudflare',
   workers_ai: 'cloudflare',
   laya_studio: 'laya',
@@ -298,9 +299,9 @@ async function revokeCredential({ id, companyId = 'default', allowMaster = false
 
 function getEnvCredentialForProvider(providerId) {
   const p = normalizeProviderId(providerId);
+  // API Platform ('zai' / 'api_platform') MUST use a key configured in the vault; never bypass via env.
   if (p === 'zai') {
-    const key = String(process.env.VPS_AI_API_KEY || process.env.API_PLATFORM_KEY || process.env.GRG_AIPLATFORM_KEY || '').trim();
-    return key ? { apiKey: key, source: 'env_master', keyHint: maskSecret(key) } : null;
+    return null;
   }
   const envMap = {
     openai: process.env.OPENAI_API_KEY,
@@ -323,12 +324,13 @@ async function resolveEffectiveCredential({ companyId = 'default', agentKey = ''
   const normProvider = normalizeProviderId(providerId);
   const normCompany = String(companyId || 'default').trim() || 'default';
   const normAgent = String(agentKey || '').trim().toLowerCase();
+  const providerMatches = normProvider === 'zai' ? ['zai', 'api_platform', 'api-platform'] : [normProvider];
 
-  // Precedence: 1. Agent -> 2. Company -> 3. Legacy company provider_keys -> 4. Master -> 5. Master env
+  // Precedence: 1. Agent -> 2. Company -> 3. Legacy company provider_keys -> 4. Master
   const rowsRes = await query(
     `SELECT *
      FROM ai_provider_credentials
-     WHERE provider_id = $1
+     WHERE provider_id = ANY($1::text[])
        AND enabled = TRUE
        AND revoked_at IS NULL
        AND (
@@ -336,7 +338,7 @@ async function resolveEffectiveCredential({ companyId = 'default', agentKey = ''
          OR (scope = 'company' AND company_id = $2 AND agent_key = '')
          OR (scope = 'master' AND company_id = '__master__')
        )`,
-    [normProvider, normCompany, normAgent]
+    [providerMatches, normCompany, normAgent]
   ).catch(() => ({ rows: [] }));
 
   const priorityOrder = { agent: 1, company: 2, master: 4 };
@@ -350,7 +352,8 @@ async function resolveEffectiveCredential({ companyId = 'default', agentKey = ''
         agentKey: row.agent_key,
         providerId: row.provider_id,
       });
-      if (apiKey || normProvider === 'ollama' || normProvider === 'zai') {
+      const hasSecret = Boolean(String(apiKey || '').trim());
+      if (hasSecret || normProvider === 'ollama') {
         return {
           credentialId: row.id,
           scope: row.scope,
@@ -376,7 +379,7 @@ async function resolveEffectiveCredential({ companyId = 'default', agentKey = ''
       : normProvider === 'gemini'
         ? ['gemini', 'google']
         : normProvider === 'zai'
-          ? ['zai', 'vps_engine', 'vps', 'api_platform']
+          ? ['zai', 'vps_engine', 'vps', 'api_platform', 'api-platform']
           : [normProvider];
     const legacyRes = await query(
       `SELECT id, provider, api_key, model, enabled
@@ -392,18 +395,20 @@ async function resolveEffectiveCredential({ companyId = 'default', agentKey = ''
       const row = legacyRes.rows[0];
       try {
         const apiKey = decryptSecret(row.api_key);
-        return {
-          credentialId: `legacy:${row.id}`,
-          scope: 'company',
-          companyId: normCompany,
-          agentKey: null,
-          providerId: normProvider,
-          defaultModel: row.model || null,
-          apiKey,
-          keyHint: maskSecret(apiKey),
-          healthStatus: 'unknown',
-          source: 'legacy_provider_keys',
-        };
+        if (String(apiKey || '').trim() || normProvider === 'ollama') {
+          return {
+            credentialId: `legacy:${row.id}`,
+            scope: 'company',
+            companyId: normCompany,
+            agentKey: null,
+            providerId: normProvider,
+            defaultModel: row.model || null,
+            apiKey,
+            keyHint: maskSecret(apiKey),
+            healthStatus: 'unknown',
+            source: 'legacy_provider_keys',
+          };
+        }
       } catch (err) {
         console.warn(`[aiCredentialVault] Legacy provider_keys decrypt failed for row ${row.id}:`, err.message);
       }

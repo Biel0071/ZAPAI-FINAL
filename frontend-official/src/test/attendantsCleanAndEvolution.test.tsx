@@ -96,6 +96,14 @@ const apiMocks = vi.hoisted(() => ({
   getAdminUsers: vi.fn().mockResolvedValue([{ id: 10, username: "operador", role: "user" }]),
   getCompanyEntitlements: vi.fn().mockResolvedValue({ company: { id: "default", name: "Loja" }, numberLimit: null, modules: [], legacyAccess: true, license: null }),
   getAgentCapabilitiesMatrix: vi.fn().mockResolvedValue({ success: true, capabilities: [] }),
+  getAvailableAIProviders: vi.fn().mockResolvedValue({
+    providers: [
+      { id: "zai", hasCredential: true, defaultModel: "auto", models: [{ id: "auto", available: true }, { id: "jev-cloud", available: true }] },
+    ],
+  }),
+  getAICredentials: vi.fn().mockResolvedValue({ credentials: [{ id: 1, provider_id: "zai", scope: "company", enabled: true, key_hint: "ap_te...9999" }] }),
+  saveAICredential: vi.fn().mockResolvedValue({ success: true, credential: { id: 2, provider_id: "zai" } }),
+  revokeAICredential: vi.fn().mockResolvedValue({ success: true }),
   getAgentFactoryTemplates: vi.fn().mockResolvedValue({ success: true, templates: [] }),
   getAgentVersions: vi.fn().mockResolvedValue({
     success: true,
@@ -1004,5 +1012,188 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     });
     await flush();
     expect(document.body.textContent).toContain("50 Cimento + 200 Tijolo 8 furos = R$ 1.251,00.");
+  });
+
+  it("requires and saves API Platform key in Section 3 and renders Inserir API Key recovery when missing", async () => {
+    roleState.role = "admin";
+    apiMocks.getAvailableAIProviders.mockResolvedValueOnce({
+      providers: [{ id: "zai", hasCredential: false, defaultModel: "auto", models: [{ id: "auto", available: false }] }],
+    });
+    apiMocks.getAICredentials.mockResolvedValueOnce({ credentials: [] });
+    apiMocks.testAIMessage.mockResolvedValueOnce({
+      success: false,
+      errorCode: "API_PLATFORM_KEY_REQUIRED",
+      requiresApiKey: true,
+      result: {
+        ok: false,
+        requiresApiKey: true,
+        errorCode: "API_PLATFORM_KEY_REQUIRED",
+        error: "Chave da API Platform não configurada.",
+      },
+    } as any);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const sofiaCard = document.querySelector('[data-attendant-card="sofia"]')!;
+    const editBtn = Array.from(sofiaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => {
+      editBtn.click();
+    });
+    await flush();
+
+    // Open Chat ao Vivo and test without API Key
+    const sandboxHeader = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]')!;
+    await act(async () => {
+      sandboxHeader.click();
+    });
+    expect(document.querySelector('[data-testid="sandbox-missing-key-warning"]')).not.toBeNull();
+
+    const input = document.querySelector<HTMLInputElement>('input[placeholder^="Pergunte algo"]')!;
+    const sendBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enviar")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "oi");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+    await flush();
+
+    const insertKeyBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.includes("Inserir API Key"))!;
+    expect(insertKeyBtn).toBeDefined();
+    await act(async () => {
+      insertKeyBtn.click();
+    });
+    await flush();
+
+    // Section 3 expands with API Platform Key input and saves key via saveAICredential
+    const keyInput = document.querySelector<HTMLInputElement>('input[aria-label="Chave da API Platform"]')!;
+    expect(keyInput).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(keyInput, "ap_live_123456");
+      keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveKeyBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Salvar")!;
+    await act(async () => {
+      saveKeyBtn.click();
+    });
+    await flush();
+
+    expect(apiMocks.saveAICredential).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "zai", apiKey: "ap_live_123456" }),
+    );
+  });
+
+  it("holds fast reply to match configured 30s-40s operator cadence with countdown and recompiles if another message arrives mid-hold", async () => {
+    roleState.role = "admin";
+    let resolveFirst!: (val: any) => void;
+    let resolveSecond!: (val: any) => void;
+    apiMocks.testAIMessage
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const sofiaCard = document.querySelector('[data-attendant-card="sofia"]')!;
+    const editBtn = Array.from(sofiaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => {
+      editBtn.click();
+    });
+    await flush();
+
+    const sandboxHeader = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]')!;
+    await act(async () => {
+      sandboxHeader.click();
+    });
+
+    const minInput = document.querySelector<HTMLInputElement>('input[aria-label="Tempo mínimo de resposta (s)"]')!;
+    const maxInput = document.querySelector<HTMLInputElement>('input[aria-label="Tempo máximo de resposta (s)"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(minInput, "30");
+      minInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(maxInput, "40");
+      maxInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.querySelector('[data-testid="sandbox-cadence-badge"]')?.textContent).toContain("30s–40s");
+
+    const input = document.querySelector<HTMLInputElement>('input[placeholder^="Pergunte algo"]')!;
+    const sendBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Enviar")!;
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "oi");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    // API responds in 5s, UI holds with cadence countdown instead of immediate dispatch
+    await act(async () => {
+      resolveFirst({
+        success: true,
+        result: { ok: true, response: "Oi! Posso ajudar?", responseTimeMs: 5000, totalTokens: 40 },
+      });
+    });
+    await flush();
+
+    const countdownEl = document.querySelector('[data-testid="sandbox-cadence-countdown"]');
+    expect(countdownEl).not.toBeNull();
+    expect(countdownEl?.textContent).toContain("API respondeu em 5.0s");
+    expect(countdownEl?.textContent).toContain("Janela configurada: 30s–40s");
+    expect(document.body.textContent).not.toContain("Oi! Posso ajudar?");
+
+    // Customer sends a 2nd message during cadence countdown -> cancels dispatch and recompiles both
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "quero 10 cimentos");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      sendBtn.click();
+    });
+
+    expect(apiMocks.testAIMessage).toHaveBeenCalledTimes(2);
+    expect(apiMocks.testAIMessage.mock.calls[1][0]).toEqual(
+      expect.objectContaining({ message: "oi\nquero 10 cimentos" }),
+    );
+    expect(document.querySelector('[data-testid="sandbox-cadence-countdown"]')).toBeNull();
+
+    await act(async () => {
+      resolveSecond({
+        success: true,
+        result: { ok: true, response: "10 Cimento ficam em R$ 219,00.", responseTimeMs: 3000, totalTokens: 65 },
+      });
+    });
+    await flush();
+
+    // Now click "Disparar agora" to flush immediately without waiting 30s
+    const flushBtn = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Disparar agora")!;
+    expect(flushBtn).toBeDefined();
+    await act(async () => {
+      flushBtn.click();
+    });
+    await flush();
+
+    expect(document.body.textContent).toContain("10 Cimento ficam em R$ 219,00.");
+    expect(document.body.textContent).not.toContain("Oi! Posso ajudar?");
   });
 });

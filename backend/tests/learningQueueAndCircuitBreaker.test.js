@@ -614,7 +614,7 @@ test('testAIConnection preserves FAQ/rules/memory, injects catalog math, and log
   }
 });
 
-test('testAIConnection still trips circuit breaker and records learning gap when router fails and local brain fallback runs', async () => {
+test('testAIConnection does NOT fall back to local brain when API Platform fails or lacks API key', async () => {
   const modules = {
     router: require.resolve('../services/aiModelRouter'),
     localBrain: require.resolve('../services/aiLocalBrainService'),
@@ -628,18 +628,28 @@ test('testAIConnection still trips circuit breaker and records learning gap when
   const saved = {};
   for (const [k, p] of Object.entries(modules)) saved[k] = require.cache[p];
 
-  const createdGaps = [];
+  let localBrainCalled = false;
   require.cache[modules.router] = {
     exports: {
       normalizeRoutingMode: (m) => String(m || 'AUTO').toUpperCase(),
       getModelMeta: () => ({ maxOutputTokens: 2048, supportsTemperature: true }),
-      resolveBaseUrl: () => 'http://127.0.0.1:11434/v1',
-      executeChatCompletion: async () => ({ ok: false, error: 'ZAI gateway offline' }),
+      resolveBaseUrl: () => 'http://209.50.241.22:3001/v1',
+      getApiPlatformRootUrl: () => 'http://209.50.241.22:3001',
+      executeChatCompletion: async () => ({
+        ok: false,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+        providerId: 'api_platform',
+        error: 'Chave da API Platform não configurada.',
+      }),
     },
   };
   require.cache[modules.localBrain] = {
     exports: {
-      synthesizeIntelligentPersonaResponse: async () => 'Vou confirmar com a equipe.',
+      synthesizeIntelligentPersonaResponse: async () => {
+        localBrainCalled = true;
+        return 'Fallback proibido';
+      },
     },
   };
   require.cache[modules.aiAgentSvc] = {
@@ -652,10 +662,7 @@ test('testAIConnection still trips circuit breaker and records learning gap when
   };
   require.cache[modules.learnRepo] = {
     exports: {
-      createLearningEventIdempotent: async (payload) => {
-        createdGaps.push(payload);
-        return { event: { id: 105, ...payload }, created: true };
-      },
+      createLearningEventIdempotent: async () => ({ created: false }),
     },
   };
   require.cache[modules.productBrain] = { exports: { getStoreCatalog: async () => [] } };
@@ -671,15 +678,11 @@ test('testAIConnection still trips circuit breaker and records learning gap when
       agentKey: 'loja_a',
       message: 'Quanto custa uma betoneira?',
     });
-    assert.equal(res.ok, true);
-    assert.equal(res.provider, 'vps_hybrid_brain');
-    assert.equal(res.circuitBreakerTriggered, true);
-    assert.equal(res.needsHuman, true);
-    assert.equal(res.missingCatalogItem, 'betoneira');
-    assert.equal(res.learningEventCreated, true);
-    assert.equal(res.learningEventId, 105);
-    assert.equal(createdGaps.length, 1);
-    assert.equal(createdGaps[0].companyId, 'tenant-fb');
+    assert.equal(res.ok, false);
+    assert.equal(res.requiresApiKey, true);
+    assert.equal(res.errorCode, 'API_PLATFORM_KEY_REQUIRED');
+    assert.equal(res.provider, 'api_platform');
+    assert.equal(localBrainCalled, false);
   } finally {
     for (const [k, p] of Object.entries(modules)) {
       if (saved[k]) require.cache[p] = saved[k];

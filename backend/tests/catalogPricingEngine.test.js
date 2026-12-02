@@ -349,3 +349,36 @@ test('catalogPricingEngine: whole-token cimento does not tie with compound subst
   assert.equal(combined.matchedItems.length, 2);
   assert.equal(combined.productsSubtotal, 1251.0);
 });
+
+test('catalogPricingEngine: splits multi-message order with question marks & tambem cleanly without bleeding brick qty to churrasqueira', () => {
+  const dbProducts = [
+    { id: 'p1', name: 'CIMENTO LIZ - CP4', price: 21.9, unit: 'saco' },
+    { id: 'p2', name: 'TIJOLO 12 FUROS', price: 900, unit: 'milheiro' },
+    { id: 'p3', name: 'TIJOLO 9 FUROS', price: 850, unit: 'milheiro' },
+    { id: 'p4', name: 'TIJOLO 8 FUROS', price: 780, unit: 'milheiro' },
+    { id: 'p5', name: 'CHURRASQUEIRA - PRÉ-MOLDADA', price: 990, unit: 'unidade' },
+  ];
+
+  const multiMsg = [
+    'oi, tudo bem ?',
+    'queria comprar 10 cimentos e 100 tijolos',
+    'queria também uma churrasqueira trio tem ? quanto fica ?',
+  ].join('\n');
+
+  const pricing = catalogPricingEngine.analyzeMessagePricing({
+    message: multiMsg,
+    dbProducts,
+  });
+
+  const cimento = pricing.matchedItems.find((m) => /CIMENTO/i.test(m.name));
+  const churrasqueira = pricing.matchedItems.find((m) => /CHURRASQUEIRA/i.test(m.name));
+  assert.ok(cimento, 'Cimento must match');
+  assert.equal(cimento.quantity, 10);
+  assert.equal(cimento.lineTotal, 219.0);
+  assert.ok(churrasqueira, 'Churrasqueira must match');
+  assert.equal(churrasqueira.quantity, 1);
+  assert.equal(churrasqueira.lineTotal, 990.0);
+  assert.equal(pricing.ambiguousMatches.length, 1);
+  assert.equal(pricing.ambiguousMatches[0].requestedQuantity, 100);
+  assert.equal(pricing.ambiguousMatches[0].variants.length, 3);
+});

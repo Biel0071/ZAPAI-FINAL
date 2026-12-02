@@ -42,12 +42,12 @@ const MODEL_PRICING_AND_LIMITS = Object.freeze({
 const PROVIDER_DEFINITIONS = Object.freeze([
   {
     id: 'zai',
-    name: 'PROVEDOR ZAI (Automático Gerenciado)',
-    kind: 'managed',
-    requiresClientKey: false,
-    supportsLocal: true,
-    defaultModel: 'qwen2.5:3b',
-    models: ['granite3.1-moe:3b', 'qwen2.5:3b', 'qwen3.5:0.8b', 'deepseek-r1:1.5b'],
+    name: 'API Platform (Chat, Transcrição e Áudio)',
+    kind: 'platform',
+    requiresClientKey: true,
+    supportsLocal: false,
+    defaultModel: 'auto',
+    models: ['auto', 'jev-cloud', 'qwen2.5:3b', 'granite3.1-moe:3b'],
   },
   {
     id: 'ollama',
@@ -133,19 +133,62 @@ const PROVIDER_DEFINITIONS = Object.freeze([
   },
 ]);
 
+const API_PLATFORM_MODELS_CACHE = { timestamp: 0, models: [], online: false, error: null, latencyMs: null };
+const API_PLATFORM_MODELS_TTL_MS = 30 * 1000;
+
+function getApiPlatformRootUrl() {
+  const candidates = [
+    process.env.API_PLATFORM_URL,
+    process.env.API_PLATFORM_AUDIO_URL,
+    process.env.VPS_AI_BASE_URL,
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    // Never redirect API Platform calls to direct Ollama local loopback
+    if (/^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost):11434/i.test(clean)) continue;
+    return clean.replace(/\/v1\/audio\/?$/i, '').replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
+  }
+  return 'http://209.50.241.22:3001';
+}
+
 function getZaiBaseUrl() {
-  const explicitVps = String(process.env.VPS_AI_BASE_URL || '').trim();
-  if (explicitVps) {
-    const clean = explicitVps.replace(/\/+$/, '');
-    return /\/v1$/i.test(clean) ? clean : `${clean}/v1`;
+  return `${getApiPlatformRootUrl()}/v1`;
+}
+
+async function discoverApiPlatformModels(apiKey, { force = false } = {}) {
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) {
+    return { models: [], online: false, error: 'Chave da API Platform não configurada.', latencyMs: null };
   }
-  const explicitPlatform = String(process.env.API_PLATFORM_URL || '').trim();
-  if (explicitPlatform) {
-    const clean = explicitPlatform.replace(/\/+$/, '');
-    return /\/v1$/i.test(clean) ? clean : `${clean}/v1`;
+  const now = Date.now();
+  if (!force && now - API_PLATFORM_MODELS_CACHE.timestamp < API_PLATFORM_MODELS_TTL_MS && API_PLATFORM_MODELS_CACHE.models.length > 0) {
+    return { ...API_PLATFORM_MODELS_CACHE };
   }
-  const ollama = String(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1').trim().replace(/\/+$/, '');
-  return /\/v1$/i.test(ollama) ? ollama : `${ollama}/v1`;
+  const rootUrl = getApiPlatformRootUrl();
+  const startedAt = Date.now();
+  try {
+    const res = await axios.get(`${rootUrl}/v1/models`, {
+      headers: { 'x-api-key': cleanKey, Authorization: `Bearer ${cleanKey}` },
+      timeout: 5000,
+    });
+    const rawList = Array.isArray(res.data?.data) ? res.data.data : [];
+    const models = rawList
+      .map((m) => String(m?.id || '').trim())
+      .filter((id) => id && !id.includes('minilm') && !id.includes('embed') && id !== 'laya-system1');
+    API_PLATFORM_MODELS_CACHE.timestamp = now;
+    API_PLATFORM_MODELS_CACHE.models = models;
+    API_PLATFORM_MODELS_CACHE.online = true;
+    API_PLATFORM_MODELS_CACHE.error = null;
+    API_PLATFORM_MODELS_CACHE.latencyMs = Date.now() - startedAt;
+  } catch (err) {
+    API_PLATFORM_MODELS_CACHE.timestamp = now;
+    API_PLATFORM_MODELS_CACHE.models = [];
+    API_PLATFORM_MODELS_CACHE.online = false;
+    API_PLATFORM_MODELS_CACHE.error = err?.response?.data?.error?.message || err.message;
+    API_PLATFORM_MODELS_CACHE.latencyMs = Date.now() - startedAt;
+  }
+  return { ...API_PLATFORM_MODELS_CACHE };
 }
 
 function getOllamaRootUrl() {
@@ -366,48 +409,48 @@ async function upsertRouterPolicy(companyId = 'default', patch = {}, actor = {})
 }
 
 async function getProviderCatalog({ companyId = 'default', agentKey = '', includeMaster = false, forceDiscovery = false } = {}) {
-  const [ollamaInfo, policy, credentials] = await Promise.all([
-    discoverOllamaModels({ force: forceDiscovery }),
+  const [policy, credentials] = await Promise.all([
     getRouterPolicy(companyId),
     credentialVault.listMaskedCredentials({ companyId, includeMaster }),
   ]);
 
-  const installedSet = new Set(ollamaInfo.models);
+  const zaiCred = await credentialVault.resolveEffectiveCredential({
+    companyId,
+    agentKey,
+    providerId: 'zai',
+  });
+  const platformDiscovery = await discoverApiPlatformModels(zaiCred?.apiKey || '', { force: forceDiscovery });
+
   const providers = [];
 
   for (const def of PROVIDER_DEFINITIONS) {
-    const providerCred = await credentialVault.resolveEffectiveCredential({
-      companyId,
-      agentKey,
-      providerId: def.id,
-    });
+    if (def.kind === 'decision') continue;
+    const providerCred = def.id === 'zai'
+      ? zaiCred
+      : await credentialVault.resolveEffectiveCredential({
+          companyId,
+          agentKey,
+          providerId: def.id,
+        });
 
-    const isLocalGroup = def.id === 'ollama' || def.id === 'zai';
-    const hasRemoteZaiPlatform = def.id === 'zai' && Boolean(
-      providerCred?.apiKey || process.env.VPS_AI_BASE_URL || process.env.API_PLATFORM_URL
-    );
-    const rawModels = def.id === 'ollama'
-      ? ollamaInfo.models
-      : (def.id === 'zai'
-        ? (ollamaInfo.models.length > 0 ? [...new Set(['qwen2.5:3b', 'granite3.1-moe:3b', ...ollamaInfo.models])] : def.models)
-        : def.models);
+    const isApiPlatform = def.id === 'zai';
+    const rawModels = isApiPlatform
+      ? [...new Set(['auto', ...def.models, ...(platformDiscovery.models || [])])]
+      : def.models;
 
-    const hasConfiguredCredential = def.id === 'zai'
-      ? (policy.zaiEnabled && (ollamaInfo.online || hasRemoteZaiPlatform))
-      : (def.id === 'ollama' ? ollamaInfo.online : Boolean(providerCred?.apiKey));
+    const hasConfiguredCredential = isApiPlatform
+      ? Boolean(policy.zaiEnabled && providerCred?.apiKey)
+      : false;
 
     const models = rawModels.map((modelId) => {
       const meta = getModelMeta(modelId, def.id);
-      const localInstalled = !isLocalGroup || installedSet.size === 0 ? true : installedSet.has(modelId);
       const health = getRecordedHealth(companyId, def.id, modelId);
       const masterHealth = getRecordedHealth('__master__', def.id, modelId);
       const resolvedHealth = health.status !== 'unknown' ? health : masterHealth;
 
-      const available = def.id === 'zai'
-        ? (policy.zaiEnabled && !resolvedHealth.blocked && (hasRemoteZaiPlatform || (ollamaInfo.online && localInstalled)))
-        : (def.id === 'ollama'
-          ? (ollamaInfo.online && localInstalled && !resolvedHealth.blocked)
-          : (hasConfiguredCredential && !resolvedHealth.blocked));
+      const available = isApiPlatform
+        ? Boolean(hasConfiguredCredential && !resolvedHealth.blocked)
+        : false;
 
       return {
         id: modelId,
@@ -416,8 +459,8 @@ async function getProviderCatalog({ companyId = 'default', agentKey = '', includ
         available,
         active: available && (providerCred?.defaultModel === modelId || def.defaultModel === modelId),
         isDefault: def.defaultModel === modelId,
-        requiresKey: def.requiresClientKey,
-        localInstalled: isLocalGroup ? installedSet.has(modelId) : false,
+        requiresKey: true,
+        localInstalled: false,
         contextWindow: meta.contextWindow,
         maxOutputTokens: meta.maxOutputTokens,
         supportsTemperature: meta.supportsTemperature,
@@ -426,26 +469,26 @@ async function getProviderCatalog({ companyId = 'default', agentKey = '', includ
         qualityScore: meta.qualityScore,
         speedScore: meta.speedScore,
         healthStatus: available ? (resolvedHealth.status === 'unknown' ? 'available' : resolvedHealth.status) : (resolvedHealth.blocked ? resolvedHealth.status : 'unavailable'),
-        latencyMs: resolvedHealth.latencyMs || (isLocalGroup ? ollamaInfo.latencyMs : null),
+        latencyMs: resolvedHealth.latencyMs || (isApiPlatform ? platformDiscovery.latencyMs : null),
         lastTestedAt: resolvedHealth.lastTestedAt,
         lastError: resolvedHealth.error,
       };
     });
 
     const activeAvailable = models.some((m) => m.available);
-    const maskedMatch = credentials.find((c) => c.provider_id === def.id && c.enabled);
+    const maskedMatch = credentials.find((c) => (c.provider_id === def.id || (def.id === 'zai' && c.provider_id === 'api_platform')) && c.enabled);
 
     providers.push({
       id: def.id,
       name: def.name,
       kind: def.kind,
-      requiresClientKey: def.requiresClientKey,
+      requiresClientKey: true,
       hasCredential: hasConfiguredCredential,
-      credentialScope: providerCred?.scope || (def.id === 'zai' ? 'master' : null),
+      credentialScope: providerCred?.scope || null,
       credentialHint: maskedMatch?.key_hint || providerCred?.keyHint || null,
       defaultModel: providerCred?.defaultModel || def.defaultModel,
       healthStatus: activeAvailable ? 'healthy' : (hasConfiguredCredential ? 'degraded' : 'unconfigured'),
-      latencyMs: isLocalGroup ? ollamaInfo.latencyMs : (maskedMatch?.last_latency_ms || null),
+      latencyMs: isApiPlatform ? (platformDiscovery.latencyMs || maskedMatch?.last_latency_ms || null) : (maskedMatch?.last_latency_ms || null),
       lastTestedAt: maskedMatch?.last_tested_at || null,
       models,
     });
@@ -456,12 +499,12 @@ async function getProviderCatalog({ companyId = 'default', agentKey = '', includ
     routingModes: ROUTING_MODES,
     policy,
     ollama: {
-      online: ollamaInfo.online,
-      installedCount: ollamaInfo.models.length,
-      installedModels: ollamaInfo.models,
-      warmModels: ollamaInfo.warmModels || [],
-      latencyMs: ollamaInfo.latencyMs,
-      error: ollamaInfo.error,
+      online: platformDiscovery.online,
+      installedCount: platformDiscovery.models.length,
+      installedModels: platformDiscovery.models,
+      warmModels: [],
+      latencyMs: platformDiscovery.latencyMs,
+      error: platformDiscovery.error,
     },
     providers,
     credentials,
@@ -475,149 +518,43 @@ async function selectExecutionCandidates({
   providerId = '',
   modelId = '',
 } = {}) {
-  const mode = normalizeRoutingMode(routingMode);
-  const catalog = await getProviderCatalog({ companyId, agentKey, includeMaster: true });
-  const requestedProvider = credentialVault.normalizeProviderId(providerId);
-  const requestedModel = String(modelId || '').trim();
-
-  const poolCandidates = [];
-  for (const prov of catalog.providers) {
-    if (prov.kind === 'decision') continue; // Laya decide/classifica; não gera resposta de chat.
-    if (mode === 'LOCAL' && prov.id !== 'ollama' && prov.id !== 'zai') continue;
-    if (!prov.hasCredential && prov.id !== 'zai') continue;
-
-    const cred = await credentialVault.resolveEffectiveCredential({
-      companyId,
-      agentKey,
-      providerId: prov.id,
-    });
-    if (!cred && prov.id !== 'zai') continue;
-
-    const availableModels = prov.models.filter((m) => m.available);
-    const selectedModels = availableModels.length > 0
-      ? availableModels
-      : (prov.id === 'zai' && catalog.ollama.installedModels[0] ? [{ ...getModelMeta(catalog.ollama.installedModels[0], 'zai'), id: catalog.ollama.installedModels[0], available: true }] : []);
-
-    for (const m of selectedModels) {
-      poolCandidates.push({
-        providerId: prov.id,
-        modelId: m.id,
-        apiKey: cred?.apiKey || '',
-        credentialId: cred?.credentialId || null,
-        credentialScope: cred?.scope || (prov.id === 'zai' ? 'master' : 'company'),
-        baseUrl: resolveBaseUrl(prov.id),
-        category: m.category,
-        qualityScore: m.qualityScore || 75,
-        speedScore: m.speedScore || 80,
-        latencyMs: m.latencyMs || 9999,
-      });
-    }
+  // Sole motor: API Platform ('zai' / 'api_platform'). Strict API key required; zero local fallback.
+  const policy = await getRouterPolicy(companyId);
+  if (policy && policy.zaiEnabled === false) {
+    return [];
   }
 
-  // SPECIFIC honors requested provider+model first, even if cooldown wasn't cleared yet
-  if (mode === 'SPECIFIC' && requestedProvider) {
-    const specificCred = await credentialVault.resolveEffectiveCredential({
-      companyId,
-      agentKey,
-      providerId: requestedProvider,
-    });
-    const resolvedModel = (!requestedModel || requestedModel === 'auto')
-      ? (specificCred?.defaultModel || PROVIDER_DEFINITIONS.find((p) => p.id === requestedProvider)?.defaultModel || 'qwen2.5:3b')
-      : requestedModel;
-
-    const primarySpecific = {
-      providerId: requestedProvider,
-      modelId: resolvedModel,
-      apiKey: specificCred?.apiKey || '',
-      credentialId: specificCred?.credentialId || null,
-      credentialScope: specificCred?.scope || (requestedProvider === 'zai' ? 'master' : 'company'),
-      baseUrl: resolveBaseUrl(requestedProvider),
-      isPrimaryRequest: true,
-    };
-
-    const rest = poolCandidates.filter(
-      (c) => !(c.providerId === primarySpecific.providerId && c.modelId === primarySpecific.modelId)
-    );
-    if (catalog.policy.fallbackEnabled && catalog.policy.zaiEnabled && !rest.some((c) => c.providerId === 'zai') && primarySpecific.providerId !== 'zai') {
-      const zaiFallbackCred = await credentialVault.resolveEffectiveCredential({ companyId, agentKey, providerId: 'zai' });
-      rest.push({
-        providerId: 'zai',
-        modelId: zaiFallbackCred?.defaultModel || 'qwen2.5:3b',
-        apiKey: zaiFallbackCred?.apiKey || '',
-        credentialId: zaiFallbackCred?.credentialId || null,
-        credentialScope: zaiFallbackCred?.scope || 'master',
-        baseUrl: resolveBaseUrl('zai'),
-        category: 'fast',
-        qualityScore: 78,
-        speedScore: 88,
-        latencyMs: 120,
-      });
-    }
-    return catalog.policy.fallbackEnabled ? [primarySpecific, ...rest] : [primarySpecific];
-  }
-
-  const warmSet = new Set(catalog.ollama?.warmModels || []);
-  poolCandidates.sort((a, b) => {
-    const aIsLocal = a.providerId === 'zai' || a.providerId === 'ollama';
-    const bIsLocal = b.providerId === 'zai' || b.providerId === 'ollama';
-    const aWarm = aIsLocal && warmSet.has(a.modelId) ? 1 : 0;
-    const bWarm = bIsLocal && warmSet.has(b.modelId) ? 1 : 0;
-
-    if (mode === 'FAST') {
-      if (aWarm !== bWarm) return bWarm - aWarm;
-      return (b.speedScore - a.speedScore) || (a.latencyMs - b.latencyMs);
-    }
-    if (mode === 'QUALITY') {
-      return (b.qualityScore - a.qualityScore) || (a.latencyMs - b.latencyMs);
-    }
-    if (mode === 'LOCAL') {
-      if (aWarm !== bWarm) return bWarm - aWarm;
-      const aLocal = a.providerId === 'ollama' ? 0 : 1;
-      const bLocal = b.providerId === 'ollama' ? 0 : 1;
-      return (aLocal - bLocal) || (b.qualityScore - a.qualityScore);
-    }
-    // AUTO: prioritize managed ZAI / API Platform > local Ollama > free tier > paid fallback
-    const tierScore = (item) => {
-      const isLocalItem = item.providerId === 'zai' || item.providerId === 'ollama';
-      let score = 30;
-      if (item.providerId === 'zai' && item.modelId === 'qwen2.5:3b') score = 5;
-      else if (item.providerId === 'zai') score = 8;
-      else if (item.providerId === 'ollama') score = 15;
-      else if (item.category === 'free_tier') score = 20;
-
-      if (isLocalItem && warmSet.has(item.modelId)) {
-        score -= (item.providerId === 'zai' ? 4 : 5);
-      } else if (isLocalItem && warmSet.size === 0 && (item.modelId === 'qwen2.5:0.5b' || item.modelId === 'granite3.1-moe:3b')) {
-        score -= 2;
-      }
-      if (isLocalItem && /deepseek-r1|qwen3\.5/i.test(item.modelId) && item.modelId !== requestedModel) {
-        score += 6;
-      }
-
-      if (requestedProvider && item.providerId === requestedProvider) {
-        score -= (requestedModel && requestedModel !== 'auto' && item.modelId === requestedModel) ? 8 : 5;
-      }
-      return score;
-    };
-    const diffTier = tierScore(a) - tierScore(b);
-    if (diffTier !== 0) return diffTier;
-    return b.qualityScore - a.qualityScore;
+  const cred = await credentialVault.resolveEffectiveCredential({
+    companyId,
+    agentKey,
+    providerId: 'zai',
   });
 
-  // Ensure ZAI local default is always included as final safe fallback unless mode === 'LOCAL' with Ollama offline
-  if (poolCandidates.length === 0 && mode !== 'LOCAL' && catalog.policy.zaiEnabled) {
-    const zaiCred = await credentialVault.resolveEffectiveCredential({ companyId, agentKey, providerId: 'zai' });
-    poolCandidates.push({
-      providerId: 'zai',
-      modelId: catalog.ollama.installedModels[0] || 'qwen2.5:3b',
-      apiKey: zaiCred?.apiKey || '',
-      credentialId: zaiCred?.credentialId || null,
-      credentialScope: 'master',
-      baseUrl: resolveBaseUrl('zai'),
-    });
+  if (!cred?.apiKey) {
+    return [];
   }
 
-  return poolCandidates;
+  const requestedModel = String(modelId || '').trim();
+  const resolvedModel = (!requestedModel || requestedModel === 'auto')
+    ? (cred.defaultModel || 'auto')
+    : requestedModel;
+
+  const meta = getModelMeta(resolvedModel, 'zai');
+  return [
+    {
+      providerId: 'zai',
+      modelId: resolvedModel,
+      apiKey: cred.apiKey,
+      credentialId: cred.credentialId || null,
+      credentialScope: cred.scope || 'company',
+      baseUrl: getZaiBaseUrl(),
+      category: meta.category || 'platform',
+      qualityScore: meta.qualityScore || 85,
+      speedScore: meta.speedScore || 90,
+      latencyMs: 120,
+      isPrimaryRequest: true,
+    },
+  ];
 }
 
 async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000 }) {
@@ -682,12 +619,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     ? messages
     : [{ role: 'system', content: systemPrompt }, ...(messages || [])];
 
-  const isRemoteGatewayZai = candidate.providerId === 'zai' && (
-    Boolean(candidate.apiKey) ||
-    !/127\.0\.0\.1:11434|localhost:11434/i.test(String(candidate.baseUrl || ''))
-  );
-
-  if ((candidate.providerId === 'zai' && !isRemoteGatewayZai) || candidate.providerId === 'ollama') {
+  if (candidate.providerId === 'ollama') {
     const rootUrl = getOllamaRootUrl();
     try {
       const nativeRes = await axios.post(
@@ -798,9 +730,28 @@ async function executeChatCompletion({
   });
 
   if (candidates.length === 0) {
+    const credCheck = await credentialVault.resolveEffectiveCredential({
+      companyId,
+      agentKey,
+      providerId: 'zai',
+    });
+    if (!credCheck?.apiKey) {
+      return {
+        ok: false,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+        providerId: 'api_platform',
+        error: 'Chave da API Platform não configurada. Insira sua API Key para ativar o motor de IA (mensagens, transcrição e envio de áudio).',
+        routingMode: mode,
+        attempts: [],
+      };
+    }
     return {
       ok: false,
-      error: 'Nenhum provedor ou modelo disponível para o modo selecionado.',
+      errorCode: 'API_PLATFORM_UNAVAILABLE',
+      requiresApiKey: false,
+      providerId: 'api_platform',
+      error: 'Motor API Platform desabilitado ou sem modelo disponível.',
       routingMode: mode,
       attempts: [],
     };
@@ -822,24 +773,21 @@ async function executeChatCompletion({
         providerId: candidate.providerId,
         modelId: candidate.modelId,
         ok: false,
-        error: 'Orçamento de tempo total excedido (fallback imediato ativado).',
+        error: 'Orçamento de tempo excedido na API Platform.',
       });
       break;
     }
 
-    const isLocalCandidate = candidate.providerId === 'zai' || candidate.providerId === 'ollama';
-    const candidateOriginKey = String(candidate.baseUrl || getOllamaRootUrl()).replace(/\/v1\/?$/i, '').replace(/\/+$/, '');
-    if (isLocalCandidate && deadLocalOrigins.has(candidateOriginKey)) {
-      attempts.push({ providerId: candidate.providerId, modelId: candidate.modelId, ok: false, error: 'Provedor/endpoint local indisponível/timeout anterior' });
-      continue;
-    }
-    if (!isLocalCandidate && failedProviderAuthOrQuota.has(candidate.providerId)) {
-      attempts.push({ providerId: candidate.providerId, modelId: candidate.modelId, ok: false, error: 'Provedor externo em cota/autenticação esgotada' });
-      continue;
-    }
-    if (!isLocalCandidate && !candidate.apiKey) {
-      attempts.push({ providerId: candidate.providerId, modelId: candidate.modelId, ok: false, error: 'API key ausente' });
-      continue;
+    if (!candidate.apiKey) {
+      return {
+        ok: false,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+        providerId: 'api_platform',
+        error: 'Chave da API Platform ausente. Insira sua API Key para ativar o motor de IA.',
+        routingMode: mode,
+        attempts,
+      };
     }
 
     if (candidate.providerId === 'zai' && !dryRun) {
@@ -866,7 +814,6 @@ async function executeChatCompletion({
         ? effectiveBudgetMs - (Date.now() - routerStartedAt)
         : timeoutMs;
       if (!res.reply && retryRemainingMs > 5000) {
-        // Retry once with gentle sampling floor before marking candidate as empty
         res = await callSingleCandidate(candidate, {
           systemPrompt,
           messages,
@@ -904,7 +851,7 @@ async function executeChatCompletion({
       return {
         ok: true,
         reply: res.reply,
-        providerId: candidate.providerId,
+        providerId: 'api_platform',
         modelId: candidate.modelId,
         routingMode: mode,
         credentialScope: candidate.credentialScope,
@@ -914,25 +861,17 @@ async function executeChatCompletion({
         totalTokens,
         isEstimatedTokens,
         estimatedCostUsd,
-        fallbackActivated: i > 0,
+        fallbackActivated: false,
         parameterWarnings: res.warnings,
         effectiveTemperature: res.effectiveTemperature,
         effectiveMaxTokens: res.effectiveMaxTokens,
-        attempts: [...attempts, { providerId: candidate.providerId, modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }],
+        attempts: [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }],
       };
     } catch (err) {
       const statusCode = err?.response?.status || null;
       const errCode = String(err?.code || '').toUpperCase();
-      const errMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Erro de provedor';
-      const isTransportFailure =
-        !err?.isEmptyReply &&
-        (['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'ENOTFOUND'].includes(errCode) ||
-          statusCode >= 502 ||
-          statusCode === 499);
-      if (isLocalCandidate && isTransportFailure) {
-        deadLocalOrigins.add(candidateOriginKey);
-      }
-      if (!isLocalCandidate && (statusCode === 401 || statusCode === 402 || statusCode === 403 || statusCode === 429)) {
+      const errMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Erro na API Platform';
+      if (statusCode === 401 || statusCode === 402 || statusCode === 403 || statusCode === 429) {
         failedProviderAuthOrQuota.add(candidate.providerId);
       }
       recordProviderHealth(companyId, candidate.providerId, candidate.modelId, {
@@ -942,12 +881,14 @@ async function executeChatCompletion({
       });
       if (candidate.credentialId) {
         await credentialVault.updateCredentialHealth(candidate.credentialId, {
-          healthStatus: statusCode === 429 || statusCode === 402 ? 'quota_exceeded' : 'degraded',
+          healthStatus: statusCode === 401 || statusCode === 403
+            ? 'unauthorized'
+            : (statusCode === 429 || statusCode === 402 ? 'quota_exceeded' : 'degraded'),
           error: errMsg,
         });
       }
       attempts.push({
-        providerId: candidate.providerId,
+        providerId: 'api_platform',
         modelId: candidate.modelId,
         ok: false,
         statusCode,
@@ -956,9 +897,16 @@ async function executeChatCompletion({
     }
   }
 
+  const lastAttempt = attempts[attempts.length - 1] || {};
+  const isAuthFailure = lastAttempt.statusCode === 401 || lastAttempt.statusCode === 403;
   return {
     ok: false,
-    error: attempts[attempts.length - 1]?.error || 'Todos os candidatos do Model Router falharam.',
+    errorCode: isAuthFailure ? 'API_PLATFORM_KEY_REQUIRED' : 'API_PLATFORM_ERROR',
+    requiresApiKey: isAuthFailure,
+    providerId: 'api_platform',
+    error: isAuthFailure
+      ? 'Chave da API Platform inválida ou não autorizada. Verifique sua API Key.'
+      : (lastAttempt.error || 'Motor API Platform indisponível no momento.'),
     routingMode: mode,
     attempts,
   };
@@ -975,19 +923,23 @@ async function probeProvider({ providerId, modelId = '', apiKey = '', scope = 'c
     targetCredId = targetCredId || resolved?.credentialId || null;
   }
 
-  if (normProvider === 'zai' || normProvider === 'ollama') {
+  if (normProvider === 'zai') {
+    await discoverApiPlatformModels(resolvedKey, { force: true });
+  } else if (normProvider === 'ollama') {
     await discoverOllamaModels({ force: true });
   }
 
   const def = PROVIDER_DEFINITIONS.find((p) => p.id === normProvider);
-  const chosenModel = String(modelId || '').trim() || (def?.id === 'ollama' ? (OLLAMA_DISCOVERY_CACHE.models[0] || 'qwen2.5:3b') : def?.defaultModel) || 'qwen2.5:3b';
+  const chosenModel = String(modelId || '').trim() || (def?.id === 'ollama' ? (OLLAMA_DISCOVERY_CACHE.models[0] || 'qwen2.5:3b') : def?.defaultModel) || 'auto';
 
-  if (normProvider !== 'zai' && normProvider !== 'ollama' && !resolvedKey) {
+  if (normProvider !== 'ollama' && !resolvedKey) {
     return {
       ok: false,
       providerId: normProvider,
       modelId: chosenModel,
       healthStatus: 'unconfigured',
+      requiresApiKey: true,
+      errorCode: 'API_PLATFORM_KEY_REQUIRED',
       error: 'API key ausente para teste de conexão.',
     };
   }
@@ -1089,6 +1041,7 @@ module.exports = {
   PROVIDER_DEFINITIONS,
   MODEL_PRICING_AND_LIMITS,
   normalizeRoutingMode,
+  getApiPlatformRootUrl,
   resolveBaseUrl,
   getModelMeta,
   estimateCostUsd,

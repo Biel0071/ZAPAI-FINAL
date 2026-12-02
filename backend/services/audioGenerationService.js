@@ -3,7 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 const axios = require('axios');
 const { execFile } = require('child_process');
-const { query } = require('../src/infrastructure/config/database');
+const aiCredentialVault = require('./aiCredentialVault');
+const aiModelRouter = require('./aiModelRouter');
 const { resolveFfmpegBinary } = require('./whatsapp/outbound/audioPttHelper');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -56,38 +57,59 @@ async function ensureDirectories() {
 
 async function getVoiceSettingsFromDb(companyId) {
   const resolvedCompanyId = companyId || 'default';
-  const { rows } = await query(
-    `SELECT * FROM provider_keys WHERE tenant_id = $1 AND provider = 'elevenlabs' AND enabled = TRUE LIMIT 1`,
-    [resolvedCompanyId]
-  );
-  if (rows.length === 0) {
+  try {
+    const cred = await aiCredentialVault.resolveEffectiveCredential({
+      companyId: resolvedCompanyId,
+      providerId: 'api_platform',
+    });
+    if (!cred?.apiKey) return null;
+    return {
+      voiceProvider: 'api_platform',
+      hasApiKey: true,
+      voiceGender: 'female',
+      voiceRule: 'always',
+    };
+  } catch {
     return null;
   }
-  const dbRow = rows[0];
-  const settings = dbRow.settings || {};
-  return {
-    apiKey: decrypt(dbRow.api_key),
-    voiceId: settings.voice_id || '21m00Tcm4TlvDq8ikWAM', // Default Rachel
-    model: settings.model || 'eleven_multilingual_v2',
-    stability: typeof settings.stability === 'number' ? settings.stability : 0.5,
-    similarityBoost: typeof settings.similarity_boost === 'number' ? settings.similarity_boost : 0.75,
-    style: typeof settings.style === 'number' ? settings.style : 0.0,
-    useSpeakerBoost: settings.use_speaker_boost !== false,
-    voiceRule: settings.voice_rule || 'always',
-  };
 }
 
-async function generateVoice({ text, companyId, customVoiceSettings }) {
+function resolveApiPlatformVoice(customVoiceSettings = {}) {
+  const explicitVoice = String(customVoiceSettings?.voiceId || '').trim();
+  if (/^(pf_|pm_)/i.test(explicitVoice)) {
+    return explicitVoice;
+  }
+  const gender = String(customVoiceSettings?.voiceGender || '').toLowerCase();
+  return gender === 'male' ? 'pm_alex' : 'pf_dora';
+}
+
+async function generateVoice({ text, companyId, agentKey, customVoiceSettings }) {
   if (!text || !text.trim()) {
     throw new Error('Text to speech input cannot be empty.');
   }
 
   const cleanText = text.trim();
   const companyDir = companyId || 'default';
+  const resolvedAgentKey = agentKey || customVoiceSettings?.agentKey || '';
+
+  const cred = await aiCredentialVault.resolveEffectiveCredential({
+    companyId: companyDir,
+    agentKey: resolvedAgentKey,
+    providerId: 'api_platform',
+  });
+  if (!cred?.apiKey) {
+    const missingErr = new Error('Chave da API Platform não configurada. Insira sua API Key para ativar o envio de áudio.');
+    missingErr.code = 'API_PLATFORM_KEY_REQUIRED';
+    missingErr.requiresApiKey = true;
+    throw missingErr;
+  }
+
   await ensureDirectories();
 
+  const resolvedVoice = resolveApiPlatformVoice(customVoiceSettings);
+
   // 1. Check Cache
-  const md5 = crypto.createHash('md5').update(cleanText).digest('hex');
+  const md5 = crypto.createHash('md5').update(`${cleanText}:${resolvedVoice || 'default'}`).digest('hex');
   const cacheOggPath = path.join(CACHE_DIR, `${md5}.ogg`);
 
   let cacheExists = false;
@@ -115,93 +137,74 @@ async function generateVoice({ text, companyId, customVoiceSettings }) {
     };
   }
 
-  // 2. Fetch Voice Settings
-  const settings = customVoiceSettings || (await getVoiceSettingsFromDb(companyId)) || {};
-  let ttsProvider = settings.voiceProvider || 'default';
-  const voiceGender = settings.voiceGender || 'female';
-  const voiceName = voiceGender === 'male' ? 'pt-BR-AntonioNeural' : 'pt-BR-FranciscaNeural';
-
-  // Cap text length to prevent overuse
+  // 2. Synthesize solely via API Platform /v1/audio TTS
   const cappedText = cleanText.substring(0, 1000);
-  const tempMp3Path = path.join(TEMP_DIR, `${messageId}.mp3`);
-
-  let generated = false;
-
-  if (ttsProvider === 'elevenlabs' && settings.apiKey) {
-    try {
-      // 3. Request ElevenLabs TTS API
-      const ttsUrl = `https://api.elevenlabs.io/v1/text-to-speech/${settings.voiceId || '21m00Tcm4TlvDq8ikWAM'}`;
-      console.log(`[AUDIO_GEN] Calling ElevenLabs TTS for text: "${cappedText.substring(0, 50)}..."`);
-      
-      const response = await axios.post(
-        ttsUrl,
-        {
-          text: cappedText,
-          model_id: settings.model || 'eleven_multilingual_v2',
-          voice_settings: {
-            stability: typeof settings.stability === 'number' ? settings.stability : 0.5,
-            similarity_boost: typeof settings.similarityBoost === 'number' ? settings.similarityBoost : 0.75,
-            style: typeof settings.style === 'number' ? settings.style : 0.0,
-            use_speaker_boost: settings.useSpeakerBoost !== false,
-          },
+  const rootUrl = aiModelRouter.getApiPlatformRootUrl();
+  let response;
+  try {
+    response = await axios.post(
+      `${rootUrl}/v1/audio`,
+      {
+        type: 'tts',
+        data: cappedText,
+        language: 'pt',
+        ...(resolvedVoice ? { voice: resolvedVoice } : {}),
+      },
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cred.apiKey,
+          Authorization: `Bearer ${cred.apiKey}`,
         },
-        {
-          headers: {
-            'xi-api-key': settings.apiKey,
-            'content-type': 'application/json',
-          },
-          responseType: 'arraybuffer',
-          timeout: 20000,
-        }
-      );
-
-      const mp3Buffer = Buffer.from(response.data);
-      await fs.writeFile(tempMp3Path, mp3Buffer);
-      generated = true;
-    } catch (elevenLabsErr) {
-      console.error('[AUDIO_GEN] ElevenLabs generation failed, falling back to default Edge TTS:', elevenLabsErr.message);
-      ttsProvider = 'default';
-    }
-  }
-
-  if (!generated) {
-    console.log(`[AUDIO_GEN] Generating default Edge TTS (${voiceName}) for text: "${cappedText.substring(0, 50)}..."`);
-    try {
-      const { EdgeTTS } = require('edge-tts-universal');
-      const tts = new EdgeTTS();
-      await tts.ttsPromise({
-        text: cappedText,
-        voice: voiceName,
-        outputFile: tempMp3Path,
-      });
-      generated = true;
-    } catch (edgeTtsErr) {
-      console.error('[AUDIO_GEN] Default Edge TTS generation failed:', edgeTtsErr.message);
-      throw new Error(`Voice generation failed: ${edgeTtsErr.message}`);
-    }
-  }
-
-  // 4. Convert using ffmpeg
-  const ffmpegBin = resolveFfmpegBinary();
-  console.log(`[AUDIO_GEN] Converting MP3 to OGG/Opus with ffmpeg (${ffmpegBin})`);
-  await new Promise((resolve, reject) => {
-    execFile(
-      ffmpegBin,
-      ['-y', '-i', tempMp3Path, '-c:a', 'libopus', '-application', 'voip', cacheOggPath],
-      { timeout: 30000 },
-      (err, _stdout, stderr) => {
-        if (err) {
-          console.error('[AUDIO_GEN] ffmpeg conversion failed:', err.message, stderr);
-          reject(err);
-        } else {
-          resolve();
-        }
+        timeout: 30000,
       }
     );
-  });
+  } catch (apiErr) {
+    const status = apiErr?.response?.status;
+    if (status === 401 || status === 403) {
+      const authErr = new Error('Chave da API Platform inválida ou não autorizada para envio de áudio.');
+      authErr.code = 'API_PLATFORM_KEY_REQUIRED';
+      authErr.requiresApiKey = true;
+      throw authErr;
+    }
+    throw new Error(`Falha ao gerar áudio na API Platform: ${apiErr?.response?.data?.error?.message || apiErr.message}`);
+  }
 
-  // Clean up temporary MP3
-  await fs.unlink(tempMp3Path).catch(() => {});
+  const audioBase64 = String(response.data?.result?.audio || response.data?.audio || '').trim();
+  if (!audioBase64) {
+    throw new Error('API Platform não retornou áudio para o texto informado.');
+  }
+
+  const mimeType = String(response.data?.result?.mimeType || response.data?.mimeType || 'audio/wav').toLowerCase();
+  const inputExt = mimeType.includes('mpeg') || mimeType.includes('mp3')
+    ? 'mp3'
+    : (mimeType.includes('ogg') ? 'ogg' : 'wav');
+  const tempRawPath = path.join(TEMP_DIR, `${messageId}.${inputExt}`);
+  const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/i, '');
+  await fs.writeFile(tempRawPath, Buffer.from(cleanB64, 'base64'));
+
+  // 3. Convert to OGG/Opus PTT note via ffmpeg
+  const ffmpegBin = resolveFfmpegBinary();
+  console.log(`[AUDIO_GEN] Converting API Platform ${inputExt.toUpperCase()} to OGG/Opus with ffmpeg (${ffmpegBin})`);
+  try {
+    await new Promise((resolve, reject) => {
+      execFile(
+        ffmpegBin,
+        ['-y', '-i', tempRawPath, '-c:a', 'libopus', '-application', 'voip', cacheOggPath],
+        { timeout: 30000 },
+        (err, _stdout, stderr) => {
+          if (err) {
+            console.error('[AUDIO_GEN] ffmpeg conversion failed:', err.message, stderr);
+            reject(err);
+          } else {
+            resolve();
+          }
+        }
+      );
+    });
+  } finally {
+    await fs.unlink(tempRawPath).catch(() => {});
+  }
 
   // Copy to destination
   await fs.copyFile(cacheOggPath, destinationOggPath);
@@ -212,6 +215,7 @@ async function generateVoice({ text, companyId, customVoiceSettings }) {
     url: relativeUrl,
     filePath: destinationOggPath,
     fromCache: false,
+    provider: 'api_platform',
   };
 }
 

@@ -544,6 +544,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
   }
 
   let aiResult;
+  const aiCallStartedAt = Date.now();
   try {
     const quickReplies = await quickReplyService.listQuickReplies({ companyId: session.companyId }).catch(() => []);
     aiResult = await enterpriseAiService.evaluateInboundAi({
@@ -581,6 +582,20 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       console.error('[WHATSAPP] Failed to log failed AI_TRIGGERED:', err);
     }
     throw error;
+  }
+
+  const aiElapsedMs = Date.now() - aiCallStartedAt;
+  if (aiResult?.action === 'error' || aiResult?.requiresApiKey) {
+    console.warn(`[WHATSAPP_AI] AI unavailable (${aiResult?.errorCode || 'API_PLATFORM_ERROR'}) for ${chatId}: ${aiResult?.error || ''}`);
+    (session.io || global.io)?.emit('ai_error', {
+      chatId,
+      sessionId: session?.sessionId || DEFAULT_SESSION,
+      companyId,
+      errorCode: aiResult?.errorCode || 'API_PLATFORM_ERROR',
+      requiresApiKey: Boolean(aiResult?.requiresApiKey),
+      error: aiResult?.error || 'Motor API Platform indisponível.',
+    });
+    return null;
   }
 
   const safeResponse = String(aiResult?.response || '').trim();
@@ -685,7 +700,8 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
   const delayProfile = agent?.delayProfile || { minMs: 12000, maxMs: 25000 };
   const typingDelayProfile = agent?.typingDelayProfile || { minMs: 6000, maxMs: 14000 };
 
-  const responseDelayMs = Math.floor(Math.random() * (delayProfile.maxMs - delayProfile.minMs + 1)) + delayProfile.minMs;
+  const targetResponseDelayMs = Math.floor(Math.random() * (delayProfile.maxMs - delayProfile.minMs + 1)) + delayProfile.minMs;
+  const responseDelayMs = Math.max(0, targetResponseDelayMs - aiElapsedMs);
   const msPorCaractere = agent?.msPorCaractere || 40;
   const typingDelayMs = Math.min(
     Math.max(safeResponse.length * msPorCaractere, typingDelayProfile.minMs),
@@ -708,7 +724,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
     // Merge agent specific settings with db settings
     voiceSettings = {
       ...(dbVoiceSettings || {}),
-      voiceProvider: agent?.voiceProvider || dbVoiceSettings?.voiceProvider || 'default',
+      voiceProvider: agent?.voiceProvider || dbVoiceSettings?.voiceProvider || 'api_platform',
       voiceGender: agent?.voiceGender || dbVoiceSettings?.voiceGender || 'female',
       voiceId: agent?.voiceId || dbVoiceSettings?.voiceId || '',
       voiceRule: agent?.voiceRule || dbVoiceSettings?.voiceRule || 'always',
@@ -746,11 +762,12 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       const spokenText = await rewriteToSpokenTone(safeResponse, companyId);
       responseText = spokenText;
 
-      // 3. Generate voice note (cached or fresh)
+      // 3. Generate voice note via API Platform
       const audioGenerationService = require('../../audioGenerationService');
       const voiceResult = await audioGenerationService.generateVoice({
         text: spokenText,
         companyId,
+        agentKey: agent?.key,
         customVoiceSettings: voiceSettings
       });
 
@@ -772,6 +789,18 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
         throw new Error('Audio generation failed to return a URL.');
       }
     } catch (voiceErr) {
+      if (voiceErr?.code === 'API_PLATFORM_KEY_REQUIRED' || voiceErr?.requiresApiKey) {
+        console.warn(`[WHATSAPP_AI] Voice disabled (API Platform key required) for ${chatId}: ${voiceErr.message}`);
+        (session.io || global.io)?.emit('ai_error', {
+          chatId,
+          sessionId: session?.sessionId || DEFAULT_SESSION,
+          companyId,
+          errorCode: 'API_PLATFORM_KEY_REQUIRED',
+          requiresApiKey: true,
+          error: voiceErr.message,
+        });
+        return null;
+      }
       console.error('[WHATSAPP_AI] Voice pipeline failed, falling back to text. Error:', voiceErr.message);
       // Fallback: send text
       if (!await isAIReplyStillAllowed({

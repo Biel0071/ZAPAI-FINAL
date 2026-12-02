@@ -207,6 +207,7 @@ export interface SandboxChatMessage {
   text: string;
   cleanText: string;
   timestamp: string;
+  requiresApiKey?: boolean;
   media?: {
     type: string;
     url: string;
@@ -215,6 +216,10 @@ export interface SandboxChatMessage {
   quickReplyTitle?: string | null;
   metrics?: {
     responseTimeMs: number;
+    apiLatencyMs?: number;
+    configuredMinSec?: number;
+    configuredMaxSec?: number;
+    totalDispatchMs?: number;
     tokens?: number;
     provider?: string;
     model?: string;
@@ -252,7 +257,7 @@ export interface SandboxChatMessage {
       totalLatencyMs?: number;
       estimatedCostUsd?: number;
       costLabel?: string;
-      executionType?: "vps_local" | "free_api" | "paid_api" | "fallback";
+      executionType?: "api_platform" | "vps_local" | "free_api" | "paid_api" | "fallback";
       executionTypeLabel?: string;
       infrastructureNote?: string;
       fallbackActivated?: boolean;
@@ -653,16 +658,53 @@ export default function AttendantsPage() {
   const [isTestingAgent, setIsTestingAgent] = useState(false);
   const [testingElapsedMs, setTestingElapsedMs] = useState(0);
   const [pendingSandboxCount, setPendingSandboxCount] = useState(0);
+  const [responseDelayMinSec, setResponseDelayMinSec] = useState<number>(0);
+  const [responseDelayMaxSec, setResponseDelayMaxSec] = useState<number>(0);
+  const [simulateCadenceInSandbox, setSimulateCadenceInSandbox] = useState<boolean>(true);
+  const [cadenceHoldState, setCadenceHoldState] = useState<{
+    apiElapsedMs: number;
+    targetTotalMs: number;
+    remainingMs: number;
+    minSec: number;
+    maxSec: number;
+  } | null>(null);
   const sandboxInputRef = useRef<HTMLInputElement | null>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const pendingSandboxTextsRef = useRef<string[]>([]);
   const sandboxHistoryBaseRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cadenceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cadenceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDispatchFlushRef = useRef<(() => void) | null>(null);
+
+  const clearCadenceTimers = useCallback(() => {
+    if (cadenceIntervalRef.current) {
+      clearInterval(cadenceIntervalRef.current);
+      cadenceIntervalRef.current = null;
+    }
+    if (cadenceTimeoutRef.current) {
+      clearTimeout(cadenceTimeoutRef.current);
+      cadenceTimeoutRef.current = null;
+    }
+    pendingDispatchFlushRef.current = null;
+    setCadenceHoldState(null);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (testingTimerRef.current) {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
       }
+      if (cadenceIntervalRef.current) {
+        clearInterval(cadenceIntervalRef.current);
+        cadenceIntervalRef.current = null;
+      }
+      if (cadenceTimeoutRef.current) {
+        clearTimeout(cadenceTimeoutRef.current);
+        cadenceTimeoutRef.current = null;
+      }
+      pendingDispatchFlushRef.current = null;
     };
   }, []);
   const [zaiUsage, setZaiUsage] = useState<{
@@ -909,6 +951,7 @@ export default function AttendantsPage() {
 
   useEffect(() => {
     let cancelled = false;
+    clearCadenceTimers();
     setSandboxMessages([]);
     setSandboxInput("");
     pendingSandboxTextsRef.current = [];
@@ -917,7 +960,7 @@ export default function AttendantsPage() {
     testVersion.current += 1;
     setIsTestingAgent(false);
     return () => { cancelled = true; };
-  }, [previewAgent?.key, previewSession?.sessionId]);
+  }, [previewAgent?.key, previewSession?.sessionId, clearCadenceTimers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1484,10 +1527,16 @@ export default function AttendantsPage() {
       if (previewAgent.personality || previewAgent.prompt) {
         setAgentPrompt(previewAgent.personality || previewAgent.prompt);
       }
-      const normalizedProv = normalizeRouterProviderId(previewAgent.providerId || previewAgent.provider);
-      setSelectedProvider(normalizedProv === "zai" ? "vps_engine" : normalizedProv);
+      setSelectedProvider("vps_engine");
       const rawModel = previewAgent.modelId || previewAgent.model;
-      setSelectedModel(rawModel && rawModel !== "qwen2.5:0.5b" && rawModel !== "laya-system1" ? rawModel : "qwen2.5:3b");
+      setSelectedModel(rawModel && rawModel !== "qwen2.5:0.5b" && rawModel !== "laya-system1" ? rawModel : "auto");
+      const hasDelayProfile = Boolean(previewAgent.delayProfile && (previewAgent.delayProfile.minMs !== undefined || previewAgent.delayProfile.maxMs !== undefined));
+      const minMs = Number(previewAgent.delayProfile?.minMs);
+      const maxMs = Number(previewAgent.delayProfile?.maxMs);
+      const minSec = hasDelayProfile && Number.isFinite(minMs) && minMs >= 0 ? Math.round(minMs / 1000) : 0;
+      const maxSec = hasDelayProfile && Number.isFinite(maxMs) && maxMs >= minSec * 1000 ? Math.round(maxMs / 1000) : minSec;
+      setResponseDelayMinSec(minSec);
+      setResponseDelayMaxSec(maxSec);
       if (!previewAgent.isExample) {
         void loadEnterpriseAgentMetadata(previewAgent.key);
       } else {
@@ -1498,14 +1547,10 @@ export default function AttendantsPage() {
 
   const handleSaveCredentialOnly = async () => {
     if (!apiKey.trim()) {
-      notify.info("Informe a chave de API que deseja criptografar no cofre.");
+      notify.info("Informe a chave de API da API Platform que deseja criptografar no cofre.");
       return;
     }
-    const routerProv = normalizeRouterProviderId(selectedProvider);
-    if (routerProv === "zai" || routerProv === "ollama") {
-      notify.info("Provedor ZAI / Ollama funciona sem chave de API.");
-      return;
-    }
+    const routerProv = "zai";
     setIsSavingCredential(true);
     try {
       if (typeof apiService.saveAICredential === "function") {
@@ -1514,23 +1559,23 @@ export default function AttendantsPage() {
           agentKey: credentialScope === "agent" ? previewAgent?.key : undefined,
           providerId: routerProv,
           apiKey: apiKey.trim(),
-          defaultModel: selectedModel,
+          defaultModel: selectedModel || "auto",
           enabled: true,
         });
         if (res?.success === false) throw new Error("Falha ao criptografar chave no cofre.");
       } else {
         await apiService.saveUserProvider({
-          provider: selectedProvider,
+          provider: "api_platform",
           api_key: apiKey.trim(),
-          model: selectedModel,
+          model: selectedModel || "auto",
           enabled: true,
         });
       }
       setApiKey("");
-      notify.success(`Chave criptografada no escopo ${credentialScope === "agent" ? `Atendente (${previewAgent?.name})` : "Empresa"} com sucesso!`);
+      notify.success(`Chave da API Platform criptografada no escopo ${credentialScope === "agent" ? `Atendente (${previewAgent?.name})` : "Empresa"} com sucesso!`);
       await loadEnterpriseAgentMetadata(previewAgent?.key);
     } catch (err: any) {
-      notify.error(err?.message || "Erro ao salvar chave de API.");
+      notify.error(err?.message || "Erro ao salvar chave da API Platform.");
     } finally {
       setIsSavingCredential(false);
     }
@@ -1572,7 +1617,9 @@ export default function AttendantsPage() {
     }
     setIsSavingAgent(true);
     try {
-      const routerProvider = normalizeRouterProviderId(selectedProvider);
+      const routerProvider = "zai";
+      const safeMinSec = Math.max(0, Math.min(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0));
+      const safeMaxSec = Math.max(safeMinSec, Number(responseDelayMaxSec) || safeMinSec);
       const payload: any = {
         personalityPreset,
         objective: selectedObjective,
@@ -1581,6 +1628,10 @@ export default function AttendantsPage() {
         temperature,
         maxTokens,
         routingMode,
+        delayProfile: {
+          minMs: safeMinSec * 1000,
+          maxMs: safeMaxSec * 1000,
+        },
         personality: agentPrompt,
         prompt: agentPrompt,
         provider: routerProvider,
@@ -1895,9 +1946,19 @@ export default function AttendantsPage() {
     handleOpenDeleteConfirm(agent);
   };
 
+  const focusApiPlatformConfig = useCallback(() => {
+    setCollapsedCards((prev) => ({ ...prev, providers: false }));
+    setTimeout(() => {
+      apiKeyInputRef.current?.focus();
+    }, 60);
+  }, []);
+
   const handleSendTestMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sandboxInput.trim()) return;
+
+    // Cancel any scheduled cadence hold so accumulated messages can be recompiled together
+    clearCadenceTimers();
 
     const userText = sandboxInput.trim();
     const testedAgentKey = previewAgent?.key;
@@ -1936,8 +1997,8 @@ export default function AttendantsPage() {
       setTestingElapsedMs(Date.now() - startTime);
     }, 100);
 
+    let scheduledCadenceHold = false;
     try {
-      // Passar histórico acumulado + mensagens pendentes compiladas
       const historyPayload = sandboxHistoryBaseRef.current;
 
       const response = await apiService.testAIMessage({
@@ -1969,7 +2030,7 @@ export default function AttendantsPage() {
         maxTokens,
         routingMode,
         sessionId: previewAgent?.sessionIds?.[0],
-        providerId: normalizeRouterProviderId(selectedProvider),
+        providerId: "zai",
         model: selectedModel,
         history: historyPayload,
       });
@@ -1980,68 +2041,113 @@ export default function AttendantsPage() {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
       }
-      const totalElapsedMs = Date.now() - startTime;
-      setTestingElapsedMs(totalElapsedMs);
+      const wallApiElapsedMs = Date.now() - startTime;
+      setTestingElapsedMs(wallApiElapsedMs);
 
       if (response.result?.quotaInfo) {
         setZaiUsage(response.result.quotaInfo as any);
       }
 
       const reply = response.result?.response;
+      const missingKeyErr = Boolean(response.result?.requiresApiKey || (response as any)?.requiresApiKey || (response as any)?.errorCode === "API_PLATFORM_KEY_REQUIRED" || response.result?.errorCode === "API_PLATFORM_KEY_REQUIRED");
       if (response.success === false || !response.result?.ok || !reply) {
-        const errorMsg = response.error || response.result?.error || "O teste não retornou uma resposta.";
-        throw new Error(errorMsg);
+        const errorMsg = response.result?.error || response.error || "Motor API Platform indisponível.";
+        const thrown: any = new Error(errorMsg);
+        thrown.requiresApiKey = missingKeyErr;
+        throw thrown;
       }
+
+      const apiLatencyMs = response.result?.responseTimeMs ?? wallApiElapsedMs;
+      const safeMinSec = Math.max(0, Math.min(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0));
+      const safeMaxSec = Math.max(safeMinSec, Number(responseDelayMaxSec) || safeMinSec);
+      const minMs = safeMinSec * 1000;
+      const maxMs = safeMaxSec * 1000;
+      const targetTotalMs = maxMs > 0 ? Math.floor(minMs + Math.random() * (maxMs - minMs + 1)) : 0;
+      const remainingWaitMs = simulateCadenceInSandbox ? Math.max(0, targetTotalMs - apiLatencyMs) : 0;
 
       const { cleanText, media, quickReplyTitle } = parseMediaFromResponse(reply, response.result);
-      const isFast = response.result?.provider === "vps_fast_path";
 
-      const agentMsg: SandboxChatMessage = {
-        id: generateUuid(),
-        sender: "agent",
-        text: reply,
-        cleanText: cleanText || reply,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        media,
-        quickReplyTitle,
-        metrics: {
-          responseTimeMs: response.result?.responseTimeMs ?? totalElapsedMs,
-          tokens: response.result?.totalTokens ?? 0,
-          provider: isFast
-            ? "Rota Rápida VPS"
-            : ((response.result as any)?.telemetry?.providerDisplayName || response.result?.provider || getProviderDef(selectedProvider)?.name || selectedProvider),
-          model: (response.result as any)?.telemetry?.model || response.result?.model || selectedModel,
-          isFastPath: isFast,
-          effectiveConfig: response.result?.effectiveConfig,
-          parameterWarnings: response.result?.parameterWarnings,
-          needsHuman: Boolean((response.result as any)?.needsHuman),
-          circuitBreakerTriggered: Boolean((response.result as any)?.circuitBreakerTriggered),
-          learningEventCreated: Boolean((response.result as any)?.learningEventCreated),
-          learningQuestion: (response.result as any)?.learningQuestion,
-          xpEarned: (response.result as any)?.xpEarned,
-          telemetry: (response.result as any)?.telemetry,
-        },
+      const commitReply = (totalDispatchMs: number) => {
+        if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+        clearCadenceTimers();
+        const agentMsg: SandboxChatMessage = {
+          id: generateUuid(),
+          sender: "agent",
+          text: reply,
+          cleanText: cleanText || reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          media,
+          quickReplyTitle,
+          metrics: {
+            responseTimeMs: apiLatencyMs,
+            apiLatencyMs,
+            configuredMinSec: safeMinSec,
+            configuredMaxSec: safeMaxSec,
+            totalDispatchMs,
+            tokens: response.result?.totalTokens ?? 0,
+            provider: (response.result as any)?.telemetry?.providerDisplayName || "API Platform",
+            model: (response.result as any)?.telemetry?.model || response.result?.model || selectedModel,
+            isFastPath: false,
+            effectiveConfig: response.result?.effectiveConfig,
+            parameterWarnings: response.result?.parameterWarnings,
+            needsHuman: Boolean((response.result as any)?.needsHuman),
+            circuitBreakerTriggered: Boolean((response.result as any)?.circuitBreakerTriggered),
+            learningEventCreated: Boolean((response.result as any)?.learningEventCreated),
+            learningQuestion: (response.result as any)?.learningQuestion,
+            xpEarned: (response.result as any)?.xpEarned,
+            telemetry: (response.result as any)?.telemetry,
+          },
+        };
+
+        pendingSandboxTextsRef.current = [];
+        setPendingSandboxCount(0);
+        setSandboxMessages((prev) => [...prev, agentMsg]);
+        setIsTestingAgent(false);
+        if ((response.result as any)?.learningEventCreated) {
+          setEvolutionRefreshTick((t) => t + 1);
+        }
+        void fetchZaiUsage();
       };
 
-      pendingSandboxTextsRef.current = [];
-      setPendingSandboxCount(0);
-      setSandboxMessages((prev) => [...prev, agentMsg]);
-      if ((response.result as any)?.learningEventCreated) {
-        setEvolutionRefreshTick((t) => t + 1);
+      if (remainingWaitMs > 0) {
+        scheduledCadenceHold = true;
+        const holdStartedAt = Date.now();
+        pendingDispatchFlushRef.current = () => {
+          commitReply(apiLatencyMs + (Date.now() - holdStartedAt));
+        };
+        setCadenceHoldState({
+          apiElapsedMs: apiLatencyMs,
+          targetTotalMs,
+          remainingMs: remainingWaitMs,
+          minSec: safeMinSec,
+          maxSec: safeMaxSec,
+        });
+        cadenceIntervalRef.current = setInterval(() => {
+          const left = Math.max(0, remainingWaitMs - (Date.now() - holdStartedAt));
+          setCadenceHoldState((prev) => (prev ? { ...prev, remainingMs: left } : null));
+        }, 100);
+        cadenceTimeoutRef.current = setTimeout(() => {
+          pendingDispatchFlushRef.current?.();
+        }, remainingWaitMs);
+      } else {
+        commitReply(apiLatencyMs);
       }
-      await fetchZaiUsage();
     } catch (err: any) {
       if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
+      clearCadenceTimers();
       if (testingTimerRef.current) {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
       }
 
+      const needsKey = Boolean(err?.requiresApiKey || err?.response?.data?.requiresApiKey || err?.response?.data?.errorCode === "API_PLATFORM_KEY_REQUIRED" || String(err?.message || "").toLowerCase().includes("api key") || String(err?.message || "").toLowerCase().includes("chave da api platform"));
       const isQuotaExceeded = err?.response?.status === 402 || String(err?.message || "").includes("Limite diário gratuito");
-      const errorText = isQuotaExceeded
-        ? "⚠️ Limite diário gratuito do Provedor ZAI atingido (50/50). Adicione saldo à sua conta para continuar hoje."
-        : `Serviço de IA indisponível: ${err?.message || "conexão recusada"}`;
+      const errorText = needsKey
+        ? `API Platform não ativada: ${err?.message || "insira sua API Key para ligar o motor de IA."}`
+        : isQuotaExceeded
+          ? "⚠️ Limite diário atingido. Verifique o saldo da sua conta API Platform."
+          : `Motor API Platform indisponível: ${err?.message || "conexão recusada"}`;
 
       if (isQuotaExceeded) {
         fetchZaiUsage();
@@ -2057,10 +2163,11 @@ export default function AttendantsPage() {
           text: errorText,
           cleanText: errorText,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          requiresApiKey: needsKey,
         },
       ]);
     } finally {
-      if (version === testVersion.current) {
+      if (version === testVersion.current && !scheduledCadenceHold) {
         if (testingTimerRef.current) {
           clearInterval(testingTimerRef.current);
           testingTimerRef.current = null;
@@ -3528,14 +3635,11 @@ export default function AttendantsPage() {
   };
 
   const renderProvidersSection = () => {
-    const routerProvId = normalizeRouterProviderId(selectedProvider);
-    const isManagedZaiOrOllama = routerProvId === "zai" || routerProvId === "ollama";
-    const matchingCredentials = savedCredentials.filter((c: any) => c.provider_id === routerProvId && c.enabled !== false);
-    const providerSelectOptions = [
-      ...PROVIDER_OPTIONS,
-      { id: "openrouter", name: "OpenRouter Gateway", defaultModel: "meta-llama/llama-3.3-70b-instruct:free", models: ["meta-llama/llama-3.3-70b-instruct:free"] },
-      { id: "cloudflare", name: "Cloudflare Workers AI", defaultModel: "@cf/meta/llama-3.1-8b-instruct", models: ["@cf/meta/llama-3.1-8b-instruct"] },
-    ];
+    const matchingCredentials = savedCredentials.filter(
+      (c: any) => (c.provider_id === "zai" || c.provider_id === "api_platform") && c.enabled !== false && !c.revoked_at
+    );
+    const hasApiPlatformKey = Boolean(activeCatalogProvider?.hasCredential || matchingCredentials.length > 0);
+    const providerSelectOptions = PROVIDER_OPTIONS.filter((p) => p.id === "vps_engine");
 
     return (
       <div className="p-4 rounded-2xl border border-border/70 bg-card/70 space-y-4">
@@ -3543,10 +3647,10 @@ export default function AttendantsPage() {
           <div className="space-y-0.5">
             <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
               <Cpu className="h-4 w-4 text-emerald-400" />
-              <span>Motor de IA, Roteador & Cofre de API</span>
+              <span>Motor Único: API Platform & Cofre AES-256</span>
             </h4>
             <p className="text-xs text-muted-foreground">
-              Escolha entre Provedor ZAI (zero chave), roteamento inteligente ou chave própria criptografada.
+              Mensagens, transcrição de áudio recebido e envio de áudio funcionam exclusivamente via API Platform mediante API Key ativa.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -3562,9 +3666,17 @@ export default function AttendantsPage() {
                 Painel Master IA
               </Button>
             )}
-            <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300 bg-emerald-500/10 uppercase flex items-center gap-1.5 py-1 px-2.5">
-              <ProviderLogo providerId={selectedProvider} className="h-3.5 w-3.5 shrink-0" />
-              <span>{currentProviderDef.name}</span>
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-[10px] uppercase flex items-center gap-1.5 py-1 px-2.5",
+                hasApiPlatformKey
+                  ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
+                  : "border-amber-500/50 text-amber-300 bg-amber-500/10"
+              )}
+            >
+              <ProviderLogo providerId="vps_engine" className="h-3.5 w-3.5 shrink-0" />
+              <span>API Platform • {hasApiPlatformKey ? "Ativa" : "Sem API Key"}</span>
             </Badge>
           </div>
         </div>
@@ -3602,82 +3714,60 @@ export default function AttendantsPage() {
           </div>
         </div>
 
-        {/* Status / Cota do Provedor ZAI */}
-        {isManagedZaiOrOllama && (
-          isAdmin ? (
-            <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-lg bg-emerald-500/20 text-emerald-300 shrink-0">
-                  <Crown className="h-4 w-4" />
+        {/* Status da API Platform */}
+        {hasApiPlatformKey ? (
+          <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-emerald-500/20 text-emerald-300 shrink-0">
+                <CheckCircle2 className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-emerald-300 flex items-center gap-2 flex-wrap">
+                  <span>API Platform Ativa (Chat, Transcrição e Áudio)</span>
+                  <Badge className="bg-emerald-500 text-black text-[9px] font-bold px-1.5 py-0">ATIVA</Badge>
                 </div>
-                <div>
-                  <div className="text-xs font-bold text-emerald-300 flex items-center gap-2 flex-wrap">
-                    <span>Provedor ZAI Pronta-Entrega (Zero API Key)</span>
-                    <Badge className="bg-emerald-500 text-black text-[9px] font-bold px-1.5 py-0">LIBERADO</Badge>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    Execução via runtime gerenciado/Ollama da VPS sem necessidade de chave de API do cliente.
-                    {activeCatalogProvider?.models?.length ? ` • ${activeCatalogProvider.models.filter((m: any) => m.available).length} modelo(s) ativo(s)` : ""}
-                  </p>
-                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Motor oficial autenticado via chave criptografada no cofre AES-256.
+                  {activeCatalogProvider?.models?.length ? ` • ${activeCatalogProvider.models.filter((m: any) => m.available).length} modelo(s) disponível(is)` : ""}
+                </p>
               </div>
             </div>
-          ) : (
-            <div className="p-3 rounded-xl border border-border/70 bg-card/60 space-y-2 shadow-xs">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Zap className="h-4 w-4 text-emerald-400 shrink-0" />
-                  <span className="text-xs font-bold text-foreground">Provedor ZAI (Sem API Key) — Cota Diária</span>
+          </div>
+        ) : (
+          <div
+            data-testid="api-platform-missing-banner"
+            className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-amber-500/20 text-amber-300 shrink-0">
+                <AlertCircle className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-amber-300 flex items-center gap-2 flex-wrap">
+                  <span>Chave da API Platform obrigatória — IA desativada</span>
+                  <Badge className="bg-amber-500 text-black text-[9px] font-bold px-1.5 py-0">INATIVA (SEM KEY)</Badge>
                 </div>
-                <span className="text-xs font-semibold text-emerald-400">
-                  {zaiUsage ? `${zaiUsage.countToday} / ${zaiUsage.limitToday} mensagens grátis hoje` : "50 mensagens grátis/dia"}
-                </span>
-              </div>
-              <div className="w-full bg-muted/40 h-2 rounded-full overflow-hidden">
-                <div
-                  className={cn(
-                    "h-full transition-all",
-                    zaiUsage?.remainingToday === 0 && (zaiUsage?.balanceCredits || 0) <= 0 ? "bg-destructive" : "bg-emerald-500"
-                  )}
-                  style={{ width: `${Math.min(100, ((zaiUsage?.countToday || 0) / (Number(zaiUsage?.limitToday) || 50)) * 100)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1">
-                <span>
-                  {zaiUsage?.remainingToday !== undefined ? `${zaiUsage.remainingToday} gratuitas restantes hoje` : "50 restantes"}
-                  {Number(zaiUsage?.balanceCredits || 0) > 0 && ` • Saldo extra: R$ ${(Number(zaiUsage.balanceCredits)).toFixed(2)}`}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setRechargeModalOpen(true)}
-                  className="h-7 text-[11px] rounded-lg border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
-                >
-                  + Adicionar Saldo
-                </Button>
+                <p className="text-[11px] text-muted-foreground">
+                  Sem chave válida da API Platform, mensagens, transcrição de áudio e envio de áudio ficam bloqueados sem fallback local.
+                </p>
               </div>
             </div>
-          )
+          </div>
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {/* Provider Select */}
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-foreground">Provedor</label>
+            <label className="text-xs font-semibold text-foreground">Provedor Motor</label>
             <Select
-              value={selectedProvider}
-              onValueChange={(val) => {
-                setSelectedProvider(val);
-                const def = getProviderDef(val);
-                const cat = providerCatalog.find((p) => p.id === normalizeRouterProviderId(val));
-                const nextDefault = cat?.defaultModel || def?.defaultModel;
-                if (nextDefault) setSelectedModel(nextDefault);
+              value="vps_engine"
+              onValueChange={() => {
+                setSelectedProvider("vps_engine");
               }}
             >
               <SelectTrigger className="h-10 rounded-xl bg-background/70 border-border/70 text-xs">
                 <div className="flex items-center gap-2 truncate">
-                  <ProviderLogo providerId={selectedProvider} className="h-4 w-4 shrink-0" />
+                  <ProviderLogo providerId="vps_engine" className="h-4 w-4 shrink-0" />
                   <span className="font-medium">{currentProviderDef.name}</span>
                 </div>
               </SelectTrigger>
@@ -3697,7 +3787,7 @@ export default function AttendantsPage() {
           {/* Model Select */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-foreground">Modelo</label>
+              <label className="text-xs font-semibold text-foreground">Modelo API Platform</label>
               {!isAdmin && (
                 <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-amber-500/40 text-amber-400 bg-amber-500/10">
                   Modo Auto
@@ -3717,84 +3807,81 @@ export default function AttendantsPage() {
               <SelectContent>
                 {availableModels.map((m) => (
                   <SelectItem key={m} value={m} className="text-xs">
-                    {m === "auto" ? "auto (Roteamento Otimizado)" : m}
+                    {m === "auto" ? "auto (Roteamento API Platform)" : m}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
             {activeCatalogModelMeta && (
               <p className="text-[10px] text-muted-foreground font-mono">
-                Contexto: {Math.round((activeCatalogModelMeta.contextWindow || 32768) / 1000)}k •{" "}
-                {activeCatalogModelMeta.category === "local"
-                  ? "Local/Gratuito"
-                  : `$${activeCatalogModelMeta.inputCostPer1M || 0}/1M in`}
+                Contexto: {Math.round((activeCatalogModelMeta.contextWindow || 32768) / 1000)}k • API Platform
               </p>
             )}
           </div>
 
           {/* Encrypted Vault Key Input with Company/Agent Scope */}
-          {!isManagedZaiOrOllama && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-foreground flex items-center gap-1">
-                  <Lock className="h-3 w-3 text-emerald-400" />
-                  <span>Chave Cofre AES-256</span>
-                </label>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setCredentialScope("company")}
-                    className={cn(
-                      "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
-                      credentialScope === "company" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
-                    )}
-                  >
-                    Empresa
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCredentialScope("agent")}
-                    className={cn(
-                      "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
-                      credentialScope === "agent" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
-                    )}
-                  >
-                    Atendente
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex-1">
-                  <Input
-                    type={showApiKey ? "text" : "password"}
-                    placeholder={routerProvId === "openai" ? "sk-..." : "Cole a chave do provedor"}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    autoComplete="new-password"
-                    className="h-10 rounded-xl bg-background/70 border-border/70 text-xs pr-9"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-                  >
-                    {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-                {apiKey.trim() && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleSaveCredentialOnly}
-                    disabled={isSavingCredential}
-                    className="h-10 px-3 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
-                  >
-                    {isSavingCredential ? "..." : "Salvar"}
-                  </Button>
-                )}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-foreground flex items-center gap-1">
+                <Lock className="h-3 w-3 text-emerald-400" />
+                <span>Chave da API Platform (Cofre AES-256)</span>
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCredentialScope("company")}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
+                    credentialScope === "company" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
+                  )}
+                >
+                  Empresa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCredentialScope("agent")}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
+                    credentialScope === "agent" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
+                  )}
+                >
+                  Atendente
+                </button>
               </div>
             </div>
-          )}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Input
+                  ref={apiKeyInputRef}
+                  type={showApiKey ? "text" : "password"}
+                  placeholder="ap_..."
+                  aria-label="Chave da API Platform"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  autoComplete="new-password"
+                  className="h-10 rounded-xl bg-background/70 border-border/70 text-xs pr-9"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              {apiKey.trim() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSaveCredentialOnly}
+                  disabled={isSavingCredential}
+                  className="h-10 px-3 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
+                >
+                  {isSavingCredential ? "..." : "Salvar"}
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Active Masked Vault Credentials for Selected Provider */}
@@ -3903,6 +3990,12 @@ export default function AttendantsPage() {
     );
     const lastAgentReply = [...sandboxMessages].reverse().find((m) => m.sender === "agent");
     const lastLatencyMs = lastAgentReply?.metrics?.telemetry?.totalLatencyMs ?? lastAgentReply?.metrics?.responseTimeMs ?? null;
+    const matchingSandboxCredentials = savedCredentials.filter(
+      (c: any) => (c.provider_id === "zai" || c.provider_id === "api_platform") && c.enabled !== false && !c.revoked_at
+    );
+    const hasApiPlatformKey = Boolean(activeCatalogProvider?.hasCredential || matchingSandboxCredentials.length > 0);
+    const safeMinWindow = Math.max(0, Math.min(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0));
+    const safeMaxWindow = Math.max(safeMinWindow, Number(responseDelayMaxSec) || safeMinWindow);
 
     return (
       <div id="chat-sandbox-content" className="p-4 rounded-2xl border border-border/70 bg-card/70 space-y-3.5 flex flex-col h-full min-w-0 max-w-full">
@@ -3913,7 +4006,7 @@ export default function AttendantsPage() {
               <span>Chat ao Vivo ({previewAgent.name})</span>
             </h4>
             <p className="text-xs text-muted-foreground">
-              Inteligência real compilada ({personalityPreset}). Não envia mensagens a clientes reais.
+              Motor único API Platform ({personalityPreset}). Não envia mensagens a clientes reais.
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -3939,6 +4032,90 @@ export default function AttendantsPage() {
               Chat ao Vivo · AO VIVO
             </Badge>
           </div>
+        </div>
+
+        {/* Missing API Platform Key Warning */}
+        {!hasApiPlatformKey && (
+          <div
+            data-testid="sandbox-missing-key-warning"
+            className="p-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex items-center gap-2 text-amber-200 min-w-0">
+              <Key className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="truncate sm:whitespace-normal">
+                API Key não configurada — a IA não responderá até ativar a API Platform.
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={focusApiPlatformConfig}
+              className="h-7 px-2.5 text-[11px] rounded-lg border-amber-500/40 text-amber-200 hover:bg-amber-500/20 shrink-0 cursor-pointer"
+            >
+              Configurar API Key
+            </Button>
+          </div>
+        )}
+
+        {/* Operator Response Cadence Controls */}
+        <div className="p-2.5 rounded-xl border border-border/60 bg-background/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground flex items-center gap-1.5">
+              <Timer className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span>Tempo do operador:</span>
+            </span>
+            <div className="flex items-center gap-1">
+              <Input
+                type="number"
+                min={0}
+                max={300}
+                aria-label="Tempo mínimo de resposta (s)"
+                value={responseDelayMinSec}
+                onChange={(e) => {
+                  const val = Math.max(0, Math.min(300, Number(e.target.value) || 0));
+                  setResponseDelayMinSec(val);
+                  if (val > responseDelayMaxSec) setResponseDelayMaxSec(val);
+                }}
+                className="h-7 w-14 text-[11px] font-mono px-2 rounded-lg"
+              />
+              <span className="text-muted-foreground">s a</span>
+              <Input
+                type="number"
+                min={0}
+                max={300}
+                aria-label="Tempo máximo de resposta (s)"
+                value={responseDelayMaxSec}
+                onChange={(e) => {
+                  const val = Math.max(0, Math.min(300, Number(e.target.value) || 0));
+                  setResponseDelayMaxSec(val);
+                  if (val < responseDelayMinSec) setResponseDelayMinSec(val);
+                }}
+                className="h-7 w-14 text-[11px] font-mono px-2 rounded-lg"
+              />
+              <span className="text-muted-foreground">s</span>
+            </div>
+            <Badge
+              variant="outline"
+              data-testid="sandbox-cadence-badge"
+              className="text-[10px] font-mono border-cyan-500/30 text-cyan-300 bg-cyan-500/10"
+            >
+              Janela: {safeMinWindow}s–{safeMaxWindow}s
+            </Badge>
+          </div>
+          <button
+            type="button"
+            aria-pressed={simulateCadenceInSandbox}
+            onClick={() => setSimulateCadenceInSandbox((v) => !v)}
+            className={cn(
+              "px-2.5 py-1 rounded-lg border text-[10px] font-semibold transition-colors cursor-pointer",
+              simulateCadenceInSandbox
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-border/60 bg-muted/30 text-muted-foreground"
+            )}
+          >
+            {simulateCadenceInSandbox ? "Simular espera: ON" : "Simular espera: OFF"}
+          </button>
         </div>
 
         <>
@@ -3970,7 +4147,7 @@ export default function AttendantsPage() {
                   <Headset className="h-7 w-7 text-muted-foreground/60" />
                   <p className="text-xs font-semibold text-foreground">Ambiente de Teste Interativo</p>
                   <p className="text-[11px] max-w-xs">
-                    Envie uma pergunta para testar as respostas de <strong>{previewAgent.name}</strong> com a inteligência e configurações reais salvas.
+                    Envie uma pergunta para testar as respostas de <strong>{previewAgent.name}</strong> via API Platform com o tempo de resposta configurado.
                   </p>
                 </div>
               )}
@@ -3981,11 +4158,28 @@ export default function AttendantsPage() {
                     "max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-xs transition-all",
                     msg.sender === "user"
                       ? "ml-auto bg-emerald-600 text-white rounded-br-xs"
-                      : "mr-auto bg-card border border-border/60 text-foreground rounded-bl-xs"
+                      : msg.requiresApiKey
+                        ? "mr-auto bg-amber-500/10 border border-amber-500/40 text-amber-100 rounded-bl-xs"
+                        : "mr-auto bg-card border border-border/60 text-foreground rounded-bl-xs"
                   )}
                 >
                   {/* Texto principal da mensagem sem tags de código cru */}
                   <div className="whitespace-pre-wrap">{msg.cleanText || msg.text}</div>
+
+                  {msg.sender === "agent" && msg.requiresApiKey && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={focusApiPlatformConfig}
+                        className="h-7 px-2.5 text-[11px] rounded-lg border-amber-500/50 text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                      >
+                        <Key className="h-3 w-3 mr-1" />
+                        Inserir API Key
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Mídia Anexada (Áudio Player funcional / Imagem com zoom / Vídeo / Documento) */}
                   {msg.media && <SandboxMediaPreview media={msg.media} />}
@@ -4020,6 +4214,12 @@ export default function AttendantsPage() {
                         })()}
                       </span>
 
+                      {typeof msg.metrics.configuredMaxSec === "number" && msg.metrics.configuredMaxSec > 0 && (
+                        <span className="flex items-center gap-1 text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded-md">
+                          ⏳ API {(Number(msg.metrics.apiLatencyMs ?? msg.metrics.responseTimeMs ?? 0) / 1000).toFixed(1)}s • Janela {msg.metrics.configuredMinSec ?? 0}s–{msg.metrics.configuredMaxSec}s • Disparo {(Number(msg.metrics.totalDispatchMs ?? msg.metrics.responseTimeMs ?? 0) / 1000).toFixed(1)}s
+                        </span>
+                      )}
+
                       {/* Real Tokens */}
                       <span
                         className="flex items-center gap-1 text-amber-400 font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded-md"
@@ -4038,22 +4238,20 @@ export default function AttendantsPage() {
                       {msg.metrics.telemetry?.costLabel && (
                         <span className={cn(
                           "px-1.5 py-0.5 rounded-md text-[9px] font-medium border",
-                          msg.metrics.telemetry.executionType === "vps_local"
+                          msg.metrics.telemetry.executionType === "api_platform" || msg.metrics.telemetry.executionType === "vps_local"
                             ? "text-emerald-300 bg-emerald-500/10 border-emerald-500/30"
                             : msg.metrics.telemetry.executionType === "free_api"
                             ? "text-blue-300 bg-blue-500/10 border-blue-500/30"
-                            : msg.metrics.telemetry.executionType === "fallback"
-                            ? "text-purple-300 bg-purple-500/10 border-purple-500/30"
                             : "text-amber-300 bg-amber-500/10 border-amber-500/30"
                         )}>
                           {msg.metrics.telemetry.costLabel}
                         </span>
                       )}
 
-                      {/* Execution Type / Fallback Notice */}
+                      {/* Execution Type */}
                       {msg.metrics.telemetry?.executionTypeLabel && (
                         <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md hidden sm:inline-flex">
-                          {msg.metrics.telemetry.fallbackActivated ? "🔄 " : "🛡️ "}{msg.metrics.telemetry.executionTypeLabel}
+                          🛡️ {msg.metrics.telemetry.executionTypeLabel}
                         </span>
                       )}
 
@@ -4099,7 +4297,43 @@ export default function AttendantsPage() {
                   )}
                 </div>
               ))}
-              {isTestingAgent && (
+              {isTestingAgent && cadenceHoldState ? (
+                <div
+                  data-testid="sandbox-cadence-countdown"
+                  className="mr-auto w-full max-w-[92%] bg-card border border-cyan-500/40 text-foreground rounded-2xl rounded-bl-xs px-3.5 py-2.5 text-xs space-y-2 shadow-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-cyan-200">
+                      API respondeu em {(cadenceHoldState.apiElapsedMs / 1000).toFixed(1)}s • Janela configurada: {cadenceHoldState.minSec}s–{cadenceHoldState.maxSec}s (meta: {(cadenceHoldState.targetTotalMs / 1000).toFixed(1)}s) • Disparando em {(cadenceHoldState.remainingMs / 1000).toFixed(1)}s...
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => pendingDispatchFlushRef.current?.()}
+                      className="h-6 px-2 text-[10px] rounded-lg border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/15 cursor-pointer"
+                    >
+                      Disparar agora
+                    </Button>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-muted/50 overflow-hidden">
+                    <div
+                      className="h-full bg-cyan-400 transition-all duration-100"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            5,
+                            cadenceHoldState.targetTotalMs > 0
+                              ? ((cadenceHoldState.targetTotalMs - cadenceHoldState.remainingMs) / cadenceHoldState.targetTotalMs) * 100
+                              : 100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : isTestingAgent ? (
                 <div className="mr-auto bg-card border border-emerald-500/40 text-foreground rounded-2xl rounded-bl-xs px-3.5 py-2 text-xs flex items-center gap-2.5 shadow-xs">
                   <div className="flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" style={{ animationDelay: "0ms" }} />
@@ -4113,7 +4347,7 @@ export default function AttendantsPage() {
                     ⏱️ {(testingElapsedMs / 1000).toFixed(1)}s
                   </Badge>
                 </div>
-              )}
+              ) : null}
             </div>
 
             {/* Input Composer */}
@@ -5312,7 +5546,7 @@ export default function AttendantsPage() {
                               </Badge>
                             </CardTitle>
                             <CardDescription className="text-[11px] text-muted-foreground truncate">
-                              Provedor ZAI (zero chave), Model Router e cofre AES-256 por empresa ou atendente.
+                              API Platform (mensagens, transcrição e áudio) e cofre AES-256.
                             </CardDescription>
                           </div>
                         </div>

@@ -314,6 +314,21 @@ class EvolutionaryAgentOrchestrator {
 
       if (aiResult) {
         aiResultData = aiResult;
+        if (aiResult.action === 'error' || aiResult.requiresApiKey) {
+          return {
+            ok: false,
+            action: 'error',
+            errorCode: aiResult.errorCode || 'API_PLATFORM_ERROR',
+            requiresApiKey: Boolean(aiResult.requiresApiKey),
+            error: aiResult.error || 'Motor API Platform indisponível.',
+            response: '',
+            reply: '',
+            provider: 'api_platform',
+            model: aiResult.model || 'auto',
+            responseTimeMs,
+            agentName: agent?.name || 'Camila',
+          };
+        }
         if (aiResult.reply) responseText = aiResult.reply;
         providerUsed = aiResult.provider || providerUsed;
         modelUsed = aiResult.model || modelUsed;
@@ -326,6 +341,19 @@ class EvolutionaryAgentOrchestrator {
       }
     } catch (aiErr) {
       console.warn('[Orchestrator] processAI call encountered error:', aiErr.message);
+      return {
+        ok: false,
+        action: 'error',
+        errorCode: aiErr?.code || 'API_PLATFORM_ERROR',
+        requiresApiKey: Boolean(aiErr?.requiresApiKey),
+        error: aiErr?.message || 'Motor API Platform indisponível.',
+        response: '',
+        reply: '',
+        provider: 'api_platform',
+        model: 'auto',
+        responseTimeMs,
+        agentName: agent?.name || 'Camila',
+      };
     }
 
     // Multimodal Autonomous Matching (Camila's Quick Reply Skills)

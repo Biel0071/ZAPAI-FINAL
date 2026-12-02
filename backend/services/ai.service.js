@@ -426,42 +426,24 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
   let apiKeyValid = false;
   let modelConfigured = false;
   let providerOnline = false;
-  let selectedProviderId = null;
-  let selectedModelId = null;
+  let selectedProviderId = 'api_platform';
+  let selectedModelId = 'auto';
 
   try {
     const catalog = await aiModelRouter.getProviderCatalog({ companyId });
-    const zaiProv = catalog.providers.find((p) => p.id === 'zai');
-    const healthyCloudOrLocal = catalog.providers.find(
-      (p) => p.hasCredential && p.models.some((m) => m.available)
-    );
-    const activeProv = healthyCloudOrLocal || (catalog.policy?.zaiEnabled !== false ? zaiProv : null);
-    if (activeProv) {
+    const activeProv = catalog.providers.find((p) => p.id === 'zai');
+    if (activeProv && activeProv.hasCredential) {
       const activeModel = activeProv.models.find((m) => m.available) || activeProv.models[0];
-      selectedProviderId = activeProv.id;
-      selectedModelId = activeModel?.id || activeProv.defaultModel || 'qwen2.5:3b';
+      selectedProviderId = 'api_platform';
+      selectedModelId = activeModel?.id || activeProv.defaultModel || 'auto';
       providerConfigured = true;
       providerEnabled = true;
-      apiKeyValid = activeProv.id === 'zai' || activeProv.id === 'ollama' || Boolean(activeProv.hasCredential);
+      apiKeyValid = true;
       modelConfigured = Boolean(selectedModelId);
       providerOnline = Boolean(activeModel?.available || catalog.ollama?.online || activeProv.healthStatus === 'healthy');
     }
   } catch (err) {
     console.warn('[AI SERVICE] getAIIntegrationStatus catalog check warning:', err.message);
-  }
-
-  if (!selectedProviderId && store?.databaseEnabled === false && String(store?.activeCompanyId) === String(companyId)) {
-    const providers = store?.aiConfig?.advancedAISettings?.providers || [];
-    const activeProvider = providers.find((p) => p.active) || null;
-    if (activeProvider) {
-      selectedProviderId = activeProvider.id;
-      selectedModelId = activeProvider.model;
-      providerConfigured = true;
-      providerEnabled = true;
-      apiKeyValid = activeProvider.id === 'ollama' || activeProvider.id === 'zai' || Boolean(String(activeProvider.apiKey || '').trim());
-      modelConfigured = Boolean(selectedModelId);
-      providerOnline = true;
-    }
   }
 
   const aiOn = providerConfigured && providerEnabled && apiKeyValid && modelConfigured && providerOnline;
@@ -473,6 +455,8 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
     modelConfigured,
     providerOnline,
     aiOn,
+    requiresApiKey: !apiKeyValid,
+    errorCode: apiKeyValid ? null : 'API_PLATFORM_KEY_REQUIRED',
     provider: selectedProviderId,
     model: selectedModelId,
   };
@@ -683,53 +667,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const memoriesUsed = matchedAgent?.memory || 'Memórias oficiais da loja e grafo ativo';
   const rulesTriggered = matchedAgent?.rules || 'Diretrizes oficiais do atendente e catálogo';
 
-  const normTestMsg = String(message || '').toLowerCase();
-  const isMediaOnlyRequest = /^(manda|envia|toca|mostra)\s+(o\s+|a\s+)?([aá]udio|foto|imagem|v[ií]deo|cat[aá]logo)\b/i.test(normTestMsg);
-
-  if (isMediaOnlyRequest && !isTestProbe && message && !dryRun) {
-    try {
-      const aiLocalBrainService = require('./aiLocalBrainService');
-      const fastMatch = await aiLocalBrainService.queryLocalBrain(finalAgent?.key || agentKey || 'default', resolvedCompanyId, message, {
-        bestQuickReplyMatch,
-        agent: finalAgent,
-        history,
-      });
-      if (fastMatch && fastMatch.text) {
-        let replyClean = enforceResponseWordLimit(fastMatch.text, finalAgent);
-        let previewMediaNotice = '';
-        if (fastMatch.send_media?.value) {
-          previewMediaNotice = `\n\n[Mídia Anexada Oficial da Loja: ${String(fastMatch.send_media.type || 'midia').toUpperCase()} -> ${fastMatch.send_media.value}]`;
-        } else if (fastMatch.trigger_quick_reply) {
-          previewMediaNotice = `\n\n[Resposta Rápida Oficial Acoplada: ID ${fastMatch.trigger_quick_reply}]`;
-        }
-        return {
-          ok: true,
-          status: 'connected',
-          provider: 'vps_fast_path',
-          model: 'system_local',
-          routingMode: requestedRoutingMode,
-          credentialScope: 'system_local',
-          response: replyClean + previewMediaNotice,
-          analysis: fastMatch.analysis || {},
-          trigger_quick_reply: fastMatch.trigger_quick_reply,
-          send_media: fastMatch.send_media,
-          responseTimeMs: 8,
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-          estimatedCostUsd: 0,
-          effectiveConfig: compiledBehavior,
-          fullPrompt,
-          memoriesUsed,
-          rulesTriggered: 'Rota Rápida VPS: Memória Acoplada Multimodal (0ms)',
-        };
-      }
-    } catch (e) {
-      console.warn('[AI SERVICE testAIConnection] Fast path check error:', e.message);
-    }
-  }
-
-  const resolvedTestTimeout = Math.min(Number(timeoutMs) || 8000, 12000);
+  const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 45000, 10000), 90000);
+  const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 50000, 15000), 90000);
   const routerExec = await aiModelRouter.executeChatCompletion({
     companyId: resolvedCompanyId,
     agentKey: finalAgent?.key || agentKey || '',
@@ -749,152 +688,25 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     temperature: compiledBehavior.temperature ?? 0.6,
     maxTokens: compiledBehavior.maxTokens,
     timeoutMs: resolvedTestTimeout,
-    totalBudgetMs: Math.min(Number(timeoutMs) || 12000, 14000),
+    totalBudgetMs: resolvedTotalBudget,
     dryRun: Boolean(dryRun),
   });
 
   if (!routerExec.ok) {
-    // Quando provedores em nuvem/Ollama falham ou excedem cota, ativar imediatamente
-    // o Cérebro Local Híbrido (ProductBrain + QuoteEngine + Persona) para garantir resposta fluida e resiliente
-    try {
-      const aiLocalBrainService = require('./aiLocalBrainService');
-      const fallbackResponse = await aiLocalBrainService.synthesizeIntelligentPersonaResponse({
-        agent: finalAgent,
-        store: resolvedStore,
-        message,
-        history,
-        companyId: resolvedCompanyId
-      });
-
-      if (fallbackResponse) {
-        let finalFallbackReply = fallbackResponse;
-        let fbCircuitBreakerTriggered = false;
-        let fbCircuitBreakerReason = null;
-        let fbNeedsHuman = false;
-        let fbMissingCatalogItem = catalogPricing?.missingItems?.[0] || null;
-        let fbLearningEventCreated = false;
-        let fbLearningEventId = null;
-
-        if (!isTestProbe && !compactComparator) {
-          try {
-            const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
-              candidateReply: finalFallbackReply,
-              recentBotReplies,
-              customerMessage: message,
-              history: slicedHistory,
-              catalogAnalysis: catalogPricing,
-            });
-            if (evalResult.circuitBreakerTriggered) {
-              fbCircuitBreakerTriggered = true;
-              fbCircuitBreakerReason = evalResult.circuitBreakerReason;
-              fbNeedsHuman = true;
-              fbMissingCatalogItem = evalResult.missingCatalogItem || fbMissingCatalogItem;
-              finalFallbackReply = evalResult.handoffReply || aiAntiRepetitionService.GRACEFUL_HANDOFF_MESSAGE;
-              if (
-                !dryRun &&
-                message &&
-                String(message).trim().length > 3 &&
-                ['unknown_answer', 'unknown_catalog_item'].includes(fbCircuitBreakerReason)
-              ) {
-                try {
-                  const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
-                  const resEvt = await agentLearningRepo.createLearningEventIdempotent({
-                    agentKey: finalAgent?.key || agentKey || 'default',
-                    eventType: 'unanswered',
-                    customerQuestion: String(message).trim(),
-                    aiResponse: finalFallbackReply,
-                    companyId: resolvedCompanyId,
-                  });
-                  fbLearningEventCreated = Boolean(resEvt?.created);
-                  fbLearningEventId = resEvt?.event?.id || null;
-                } catch (_) {}
-              }
-            } else if (evalResult.sanitizedReply) {
-              finalFallbackReply = evalResult.sanitizedReply;
-            }
-          } catch (_) {}
-        }
-
-        const totalMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
-        const promptTokens = Math.max(35, Math.ceil((fullPrompt?.length || 240) / 4));
-        const completionTokens = Math.max(25, Math.ceil((finalFallbackReply?.length || 160) / 4));
-        const totalTokens = promptTokens + completionTokens;
-
-        const fallbackTelemetry = {
-          executionId,
-          provider: 'vps_hybrid_brain',
-          providerDisplayName: 'ZAI VPS (Cérebro Local)',
-          model: 'persona_engine_v2',
-          originalProvider: requestedProviderId || 'auto',
-          inputTokens: promptTokens,
-          outputTokens: completionTokens,
-          totalTokens,
-          tokensMethod: 'estimated',
-          contextTimeMs: Math.max(1, Math.floor(totalMonotonicMs * 0.25)),
-          inferenceTimeMs: Math.max(1, Math.floor(totalMonotonicMs * 0.75)),
-          totalLatencyMs: totalMonotonicMs,
-          estimatedCostUsd: 0,
-          costLabel: 'Infraestrutura Própria (Sem custo de API externa)',
-          executionType: 'fallback',
-          executionTypeLabel: 'Fallback Inteligente Local (VPS ZAI)',
-          infrastructureNote: 'Executado na VPS própria ZAI via ProductBrain + Cérebro Híbrido',
-          fallbackActivated: true,
-        };
-
-        return {
-          ok: true,
-          status: 'connected',
-          provider: 'vps_hybrid_brain',
-          model: 'persona_engine_v2',
-          routingMode: requestedRoutingMode,
-          credentialScope: 'system_local',
-          response: finalFallbackReply,
-          responseTimeMs: totalMonotonicMs,
-          promptTokens,
-          completionTokens,
-          totalTokens,
-          estimatedCostUsd: 0,
-          freeTier: true,
-          fallbackActivated: true,
-          telemetry: fallbackTelemetry,
-          executionId,
-          effectiveConfig: compiledBehavior,
-          fullPrompt,
-          memoriesUsed,
-          rulesTriggered: 'Cérebro Híbrido ZAPAI: Inteligência Local Ativa (Resiliência Total)',
-          externalProviderError: routerExec.error || null,
-          circuitBreakerTriggered: fbCircuitBreakerTriggered,
-          circuitBreakerReason: fbCircuitBreakerReason,
-          needsHuman: fbNeedsHuman,
-          missingCatalogItem: fbMissingCatalogItem,
-          learningEventCreated: fbLearningEventCreated,
-          learningEventId: fbLearningEventId,
-          catalogPricing: catalogPricing ? {
-            matchedItems: catalogPricing.matchedItems,
-            ambiguousMatches: catalogPricing.ambiguousMatches,
-            missingItems: catalogPricing.missingItems,
-            productsSubtotal: catalogPricing.productsSubtotal,
-            freight: catalogPricing.freight,
-            orderTotal: catalogPricing.orderTotal,
-          } : null,
-        };
-      }
-    } catch (fallbackErr) {
-      console.warn('[AI SERVICE] Fallback local error:', fallbackErr.message);
-    }
-
     const errorMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
     return {
       ok: false,
-      status: 'error',
-      provider: requestedProviderId || 'zai',
-      model: requestedModelId,
-      routingMode: routerExec.routingMode,
-      error: routerExec.error || 'Falha ao chamar provedor no Model Router.',
+      status: routerExec.requiresApiKey ? 'missing_api_key' : 'error',
+      errorCode: routerExec.errorCode || 'API_PLATFORM_ERROR',
+      requiresApiKey: Boolean(routerExec.requiresApiKey),
+      provider: 'api_platform',
+      model: requestedModelId || 'auto',
+      routingMode: routerExec.routingMode || requestedRoutingMode,
+      error: routerExec.error || 'Motor API Platform indisponível.',
       responseTimeMs: errorMonotonicMs,
       executionId,
       effectiveConfig: compiledBehavior,
-      attempts: routerExec.attempts,
+      attempts: routerExec.attempts || [],
       fullPrompt,
       memoriesUsed,
       rulesTriggered,
@@ -904,19 +716,17 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const totalMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
   const inferenceMs = routerExec.latencyMs || totalMonotonicMs;
   const contextTimeMs = Math.max(1, totalMonotonicMs - inferenceMs);
-  const effectiveProvider = routerExec.providerId || 'zai';
-  const effectiveModel = routerExec.modelId || 'qwen2.5:3b';
-  const isVpsLocal = effectiveProvider === 'zai' || effectiveProvider === 'ollama';
-  const isFree = Boolean(routerExec.freeTier || effectiveProvider === 'groq');
-  const executionType = routerExec.fallbackActivated ? 'fallback' : (isVpsLocal ? 'vps_local' : (isFree ? 'free_api' : 'paid_api'));
-  const executionTypeLabel = isVpsLocal ? 'Infraestrutura Própria (VPS ZAI)' : (executionType === 'fallback' ? 'Fallback Ativado' : (executionType === 'free_api' ? 'API Gratuita' : 'API Externa Comercial'));
+  const effectiveProvider = 'api_platform';
+  const effectiveModel = routerExec.modelId || 'auto';
+  const executionType = 'api_platform';
+  const executionTypeLabel = 'API Platform (Motor Oficial)';
   const tokensMethod = (routerExec.totalTokens && !routerExec.isEstimatedTokens) ? 'measured' : 'estimated';
-  const costLabel = isVpsLocal ? 'Infraestrutura Própria (Sem taxa de API externa)' : (isFree ? 'Sem cobrança de API' : `$${(routerExec.estimatedCostUsd || 0).toFixed(5)} USD`);
+  const costLabel = 'API Platform';
 
   const telemetry = {
     executionId,
     provider: effectiveProvider,
-    providerDisplayName: effectiveProvider.toUpperCase(),
+    providerDisplayName: 'API Platform',
     model: effectiveModel,
     originalProvider: requestedProviderId || 'auto',
     inputTokens: routerExec.promptTokens || 0,
@@ -930,14 +740,14 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     costLabel,
     executionType,
     executionTypeLabel,
-    infrastructureNote: isVpsLocal ? 'Executado na infraestrutura VPS própria ZAI' : 'Executado via nuvem externa',
-    fallbackActivated: Boolean(routerExec.fallbackActivated)
+    infrastructureNote: 'Executado via API Platform Oficial',
+    fallbackActivated: false
   };
 
   let result = {
     ok: true,
     status: 'connected',
-    provider: routerExec.providerId,
+    provider: effectiveProvider,
     model: routerExec.modelId,
     routingMode: routerExec.routingMode,
     credentialScope: routerExec.credentialScope,
@@ -947,13 +757,13 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     completionTokens: routerExec.completionTokens,
     totalTokens: routerExec.totalTokens,
     estimatedCostUsd: routerExec.estimatedCostUsd,
-    fallbackActivated: routerExec.fallbackActivated,
+    fallbackActivated: false,
     telemetry,
     executionId,
     parameterWarnings: [...compiledBehavior.parameterWarnings, ...(routerExec.parameterWarnings || [])],
     effectiveConfig: {
       ...compiledBehavior,
-      providerId: routerExec.providerId,
+      providerId: effectiveProvider,
       modelId: routerExec.modelId,
       routingMode: routerExec.routingMode,
       credentialScope: routerExec.credentialScope,
@@ -1597,8 +1407,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
       messages,
       temperature,
       maxTokens,
-      timeoutMs: 12000,
-      totalBudgetMs: 18000,
+      timeoutMs: 45000,
+      totalBudgetMs: 55000,
     });
 
     let successfulInf = Boolean(routerExec.ok && routerExec.reply);
@@ -1608,7 +1418,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       completionTokens = routerExec.completionTokens;
       totalTokens = routerExec.totalTokens;
       usedProvider = {
-        id: routerExec.providerId,
+        id: 'api_platform',
         model: routerExec.modelId,
         credentialScope: routerExec.credentialScope,
         routingMode: routerExec.routingMode,
@@ -1618,15 +1428,18 @@ async function processAI({ contact, history, message, store, agentName, companyI
     }
 
     if (!successfulInf || !reply) {
-      console.warn('[AI SERVICE] Todos os provedores falharam. Ativando resposta de contingência neutra da loja.');
-      if (bestQuickReplyMatch && bestQuickReplyMatch.content) {
-        reply = bestQuickReplyMatch.content;
-      } else {
-        const safeStoreName = resolvedStore?.name || 'nossa equipe';
-        const safeAgentName = resolvedAgent?.name || 'nosso atendimento';
-        reply = `Olá! Aqui é ${safeAgentName} (${safeStoreName}). Como posso te ajudar hoje?`;
-      }
-      usedProvider = { id: 'vps_fallback', model: 'system_local', credentialScope: 'system_local', routingMode: effectiveRoutingMode, latencyMs: Date.now() - startedAt, estimatedCostUsd: 0 };
+      console.warn(`[AI SERVICE] Motor API Platform bloqueado/indisponível (${routerExec.errorCode || 'API_PLATFORM_ERROR'}): ${routerExec.error || 'sem resposta'}`);
+      return {
+        ok: false,
+        action: 'error',
+        errorCode: routerExec.errorCode || 'API_PLATFORM_ERROR',
+        requiresApiKey: Boolean(routerExec.requiresApiKey),
+        error: routerExec.error || 'Motor API Platform indisponível.',
+        response: null,
+        provider: 'api_platform',
+        model: effectiveAgentModel,
+        responseTimeMs: Date.now() - startedAt,
+      };
     }
 
     if (totalTokens === 0) {
@@ -2116,12 +1929,20 @@ async function transcribeAudio({ mediaUrl, companyId }) {
     throw new Error('Não foi possível localizar ou baixar o arquivo de áudio para transcrição.');
   }
 
-  // 2. PRIMARY: Transcribe using API Platform audio engine when configured in env
-  const rawApiPlatformUrl = (process.env.API_PLATFORM_AUDIO_URL || process.env.API_PLATFORM_URL || '').replace(/\/+$/, '');
-  const apiPlatformUrl = rawApiPlatformUrl.replace(/\/v1\/audio$/i, '');
-  const apiPlatformKey = process.env.API_PLATFORM_KEY || process.env.GRG_AIPLATFORM_KEY || process.env.VPS_AI_API_KEY || '';
+  // 2. SOLE MOTOR: Transcribe via API Platform /v1/audio STT using vault key
+  const cred = await aiCredentialVault.resolveEffectiveCredential({
+    companyId: resolvedCompanyId,
+    providerId: 'api_platform',
+  });
+  if (!cred?.apiKey) {
+    const missingErr = new Error('Chave da API Platform não configurada. Insira sua API Key para ativar a transcrição de áudio.');
+    missingErr.code = 'API_PLATFORM_KEY_REQUIRED';
+    missingErr.requiresApiKey = true;
+    throw missingErr;
+  }
 
-  if (apiPlatformUrl) try {
+  const apiPlatformUrl = aiModelRouter.getApiPlatformRootUrl();
+  try {
     const payload = {
       type: 'stt',
       data: audioBuffer.toString('base64'),
@@ -2132,7 +1953,8 @@ async function transcribeAudio({ mediaUrl, companyId }) {
       axios.post(`${apiPlatformUrl}/v1/audio`, payload, {
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': apiPlatformKey
+          'x-api-key': cred.apiKey,
+          Authorization: `Bearer ${cred.apiKey}`
         },
         timeout: 120000
       })
@@ -2145,61 +1967,19 @@ async function transcribeAudio({ mediaUrl, companyId }) {
       console.log(`[AI_STT] Transcrição concluída via API Platform (${filename}): "${resultText.substring(0, 80)}..."`);
       return resultText;
     }
+    throw new Error('API Platform não retornou texto na transcrição.');
   } catch (apiPlatErr) {
-    console.warn('[AI_STT] API Platform falhou ou indisponível:', apiPlatErr?.response?.data || apiPlatErr.message, '- tentando provedores de fallback...');
-  }
-
-  // 3. FALLBACK: Groq / OpenAI Whisper via provider_keys
-  try {
-    const { OpenAI } = require('openai');
-    const { query } = require('../src/infrastructure/config/database');
-    const { rows } = await query(
-      `SELECT * FROM provider_keys WHERE tenant_id = $1 AND enabled = TRUE AND (LOWER(provider) = 'openai' OR LOWER(provider) = 'groq') ORDER BY provider LIMIT 1`,
-      [resolvedCompanyId]
-    );
-
-    if (rows.length > 0) {
-      const providerRow = rows[0];
-      const apiKey = decrypt(providerRow.api_key);
-      const providerName = providerRow.provider.toLowerCase();
-
-      let baseURL = 'https://api.openai.com/v1';
-      let modelName = 'whisper-1';
-      if (providerName === 'groq') {
-        baseURL = 'https://api.groq.com/openai/v1';
-        modelName = 'whisper-large-v3-turbo';
-      }
-
-      const openai = new OpenAI({
-        apiKey: apiKey,
-        baseURL: baseURL,
-        timeout: 60000,
-        maxRetries: 0,
-      });
-
-      let fileObj;
-      if (isLocal && localPath) {
-        fileObj = fs.createReadStream(localPath);
-      } else {
-        fileObj = await OpenAI.toFile(audioBuffer, filename);
-      }
-
-      const response = await openai.audio.transcriptions.create({
-        file: fileObj,
-        model: modelName,
-        language: 'pt'
-      });
-
-      if (response && typeof response.text === 'string') {
-        return response.text.trim();
-      }
+    const status = apiPlatErr?.response?.status;
+    if (status === 401 || status === 403 || apiPlatErr?.code === 'API_PLATFORM_KEY_REQUIRED') {
+      const authErr = new Error('Chave da API Platform inválida ou não autorizada para transcrição de áudio.');
+      authErr.code = 'API_PLATFORM_KEY_REQUIRED';
+      authErr.requiresApiKey = true;
+      throw authErr;
     }
-  } catch (fallbackErr) {
-    console.error('[AI_STT] Falha nos provedores de fallback (OpenAI/Groq):', fallbackErr.message);
-    throw new Error(`Falha na transcrição de áudio: ${fallbackErr.message}`);
+    const errMsg = apiPlatErr?.response?.data?.error?.message || apiPlatErr?.response?.data?.message || apiPlatErr.message;
+    console.error('[AI_STT] API Platform STT falhou:', errMsg);
+    throw new Error(`Falha na transcrição via API Platform: ${errMsg}`);
   }
-
-  throw new Error('Nenhum serviço de transcrição (API Platform, Groq ou OpenAI) conseguiu processar o áudio.');
 }
 
 let apiPlatformSttQueue = Promise.resolve();

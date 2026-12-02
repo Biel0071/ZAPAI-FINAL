@@ -335,6 +335,8 @@ async function testReply(req, res) {
         quotaInfo,
       },
       error: result.ok ? null : result.error || 'AI test failed.',
+      errorCode: result.errorCode || null,
+      requiresApiKey: Boolean(result.requiresApiKey),
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message || 'AI test failed.' });
@@ -1001,35 +1003,14 @@ async function testVoice(req, res) {
     }
 
     const audioGenerationService = require('../../../services/audioGenerationService');
-    const resolvedCompanyId = companyId || 'default';
-    
-    // Fetch default settings to get the Elevenlabs api key
-    let dbSettings = null;
-    try {
-      dbSettings = await audioGenerationService.getVoiceSettingsFromDb(resolvedCompanyId);
-    } catch (e) {
-      console.warn('[VOICE_TEST] Could not load DB voice settings:', e.message);
-    }
-
-    const apiKey = dbSettings?.apiKey || process.env.ELEVENLABS_API_KEY;
-    if (!apiKey) {
-      return res.status(400).json({ error: 'ElevenLabs API Key not configured. Please configure ElevenLabs integration in provider settings.' });
-    }
-
-    const customVoiceSettings = {
-      apiKey,
-      voiceId,
-      model: dbSettings?.model || 'eleven_multilingual_v2',
-      stability: dbSettings?.stability ?? 0.5,
-      similarityBoost: dbSettings?.similarityBoost ?? 0.75,
-      style: dbSettings?.style ?? 0.0,
-      useSpeakerBoost: dbSettings?.useSpeakerBoost ?? true,
-    };
+    const resolvedCompanyId = companyId || req.authTenantId || 'default';
 
     const result = await audioGenerationService.generateVoice({
       text,
       companyId: resolvedCompanyId,
-      customVoiceSettings,
+      customVoiceSettings: {
+        voiceId,
+      },
     });
 
     res.json({
@@ -1037,6 +1018,14 @@ async function testVoice(req, res) {
       url: result.url,
     });
   } catch (err) {
+    if (err?.code === 'API_PLATFORM_KEY_REQUIRED' || err?.requiresApiKey) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+        error: err.message,
+      });
+    }
     console.error('[VOICE_TEST_ERROR]', err);
     res.status(500).json({ error: err.message });
   }

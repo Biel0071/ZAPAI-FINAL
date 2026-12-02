@@ -120,6 +120,24 @@ async function evaluateInboundAi({ agent, chatId, conversationHistory = [], cust
   }
 
   const aiTelemetry = aiReply && typeof aiReply === 'object' ? aiReply : {};
+  if (aiTelemetry.action === 'error' || aiTelemetry.requiresApiKey) {
+    return {
+      ok: false,
+      action: 'error',
+      decision: 'error',
+      errorCode: aiTelemetry.errorCode || 'API_PLATFORM_ERROR',
+      requiresApiKey: Boolean(aiTelemetry.requiresApiKey),
+      error: aiTelemetry.error || 'Motor API Platform indisponível.',
+      confidence,
+      lead,
+      response: '',
+      provider: aiTelemetry.provider || 'api_platform',
+      model: aiTelemetry.model || null,
+      responseTimeMs: Number(aiTelemetry.responseTimeMs) || null,
+      agentName: aiTelemetry.agentName || agent?.name || null,
+    };
+  }
+
   const safeReply = String(aiTelemetry.response || aiReply || '').trim() || null;
 
   await appendAiMemory({

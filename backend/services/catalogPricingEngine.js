@@ -440,20 +440,29 @@ function scoreCatalogMatch(queryNorm, catalogItem) {
 }
 
 function splitOrderClauses(message = '') {
-  const norm = normalizeText(message);
-  if (!norm) return [];
+  const rawSegments = String(message || '').split(/[\r\n;?!,]+/);
+  const clauses = [];
 
-  // Split on punctuation (?, !, commas, semicolons, newlines) and " e " / " mais " when introducing another numbered/requested item
-  return norm
-    .split(/(?:,|\n|;|[?!]+|\s+(?:e|mais)\s+(?=\d|um\b|uma\b|dois\b|duas\b|tres\b|quatro\b|cinco\b|quero\b|preciso\b|tem\b))/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2);
+  for (const rawSeg of rawSegments) {
+    const norm = normalizeText(rawSeg);
+    if (!norm) continue;
+
+    // Split each normalized segment on " e " / " mais " when introducing another numbered/requested item
+    const subClauses = norm
+      .split(/\s+(?:e|mais)\s+(?=\d|um\b|uma\b|dois\b|duas\b|tres\b|quatro\b|cinco\b|quero\b|queria\b|preciso\b|tem\b)/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+
+    clauses.push(...subClauses);
+  }
+
+  return clauses;
 }
 
 function parseClauseQuantityAndQuery(clause = '') {
   let text = String(clause || '').trim();
   // Repeatedly strip leading conversational/imperative preamble words until core product/quantity expression begins
-  const leadingPreambleRegex = /^(?:e\s+se(?:\s+eu)?|se(?:\s+eu)?|ola|oi|bom\s+dia|boa\s+tarde|boa\s+noite|por\s+favor|pfv|pode|posso|me\s+ver|me\s+ve|me\s+passa|me\s+diz|me\s+fala|me\s+ajuda|ver|saber|calcular|quero|queria|gostaria(?:\s+de)?|preciso(?:\s+de)?|pedir|comprar|cotar|orcamento(?:\s+de)?|quanto\s+(?:custa|custam|fica|ficam|sai|saem|e)|qual(?:\s+o)?\s+(?:valor|preco)(?:\s+d[eoa])?|voces\s+(?:tem|vendem)|vcs\s+(?:tem|vendem)|tem)\s+/i;
+  const leadingPreambleRegex = /^(?:e\s+se(?:\s+eu)?|se(?:\s+eu)?|ola|oi|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+certo|como\s+vai|tambem|tbm|por\s+favor|pfv|pode|posso|me\s+ver|me\s+ve|me\s+passa|me\s+diz|me\s+fala|me\s+ajuda|ver|saber|calcular|quero|queria|gostaria(?:\s+de)?|preciso(?:\s+de)?|pedir|comprar|cotar|orcamento(?:\s+de)?|quanto\s+(?:custa|custam|fica|ficam|sai|saem|e)|qual(?:\s+o)?\s+(?:valor|preco)(?:\s+d[eoa])?|voces\s+(?:tem|vendem)|vcs\s+(?:tem|vendem)|tem)\s+/i;
   let prevText = null;
   while (text !== prevText) {
     prevText = text;
