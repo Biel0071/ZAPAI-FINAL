@@ -261,6 +261,7 @@ export function ZaiAvatar3D({
 }: ZaiAvatar3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [unsupported] = useState(() => typeof window === "undefined" || !supportsWebGL());
+  const [renderFailed, setRenderFailed] = useState(false);
 
   const look = useMemo(() => resolveAvatarLook3D(avatar, brandColor), [avatar, brandColor]);
   const lookKey = useMemo(() => JSON.stringify(look), [look]);
@@ -330,13 +331,25 @@ export function ZaiAvatar3D({
 
   useEffect(() => {
     const host = hostRef.current;
-    if (unsupported || !host) return;
+    if (unsupported || renderFailed || !host) return;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !pixelArt,
-      alpha: true,
-      preserveDrawingBuffer: true,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !pixelArt,
+        alpha: true,
+        preserveDrawingBuffer: true,
+      });
+    } catch (err) {
+      console.warn("[ZaiAvatar3D] Fallback ativado — contexto WebGL indisponível:", err);
+      setRenderFailed(true);
+      return;
+    }
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setRenderFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost, false);
     renderer.setPixelRatio(pixelArt ? PIXEL_SCALE : Math.min(window.devicePixelRatio || 1, 2));
     if (pixelArt) renderer.domElement.style.imageRendering = "pixelated";
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -509,6 +522,7 @@ export function ZaiAvatar3D({
       renderer.domElement.removeEventListener("pointerup", onUp);
       renderer.domElement.removeEventListener("pointercancel", onUp);
       renderer.domElement.removeEventListener("wheel", onWheel);
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost, false);
       runtimeRef.current?.chibi?.dispose();
       runtimeRef.current = null;
       envMap?.dispose();
@@ -557,7 +571,7 @@ export function ZaiAvatar3D({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lookKey, unsupported]);
 
-  if (unsupported) return <>{fallback ?? null}</>;
+  if (unsupported || renderFailed) return <>{fallback ?? null}</>;
   return (
     <div
       ref={hostRef}

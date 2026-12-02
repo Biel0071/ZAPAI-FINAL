@@ -192,14 +192,26 @@ export function ZaiAvatarGLB({
 
   useEffect(() => {
     const host = hostRef.current;
-    if (unsupported || !host) return;
+    if (unsupported || loadFailed || !host) return;
     let disposed = false;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !pixelArt,
-      alpha: true,
-      preserveDrawingBuffer: true,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !pixelArt,
+        alpha: true,
+        preserveDrawingBuffer: true,
+      });
+    } catch (err) {
+      console.warn("[ZaiAvatarGLB] Fallback ativado — contexto WebGL indisponível:", err);
+      setLoadFailed(true);
+      return;
+    }
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      if (!disposed) setLoadFailed(true);
+    };
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost, false);
     renderer.setPixelRatio(pixelArt ? PIXEL_SCALE : Math.min(window.devicePixelRatio || 1, 2));
     if (pixelArt) renderer.domElement.style.imageRendering = "pixelated";
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -447,6 +459,7 @@ export function ZaiAvatarGLB({
       renderer.domElement.removeEventListener("pointerup", onUp);
       renderer.domElement.removeEventListener("pointercancel", onUp);
       renderer.domElement.removeEventListener("wheel", onWheel);
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost, false);
       runtimeRef.current?.character?.dispose();
       runtimeRef.current = null;
       envMap?.dispose();

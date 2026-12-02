@@ -6162,16 +6162,18 @@ export default function AttendantsPage() {
           data-avatar-thumbnail-worker="true"
           className="pointer-events-none fixed -left-[10000px] top-0 -z-50 h-[320px] w-[320px] opacity-0"
         >
-          <ZaiAvatar3D
-            avatar={portraitTarget.avatarConfig || {}}
-            cameraPreset="portrait"
-            operationalState="WAITING"
-            enableCameraControls={false}
-            controlled
-            onSnapshotReady={handlePortraitSnapshot}
-            fallback={null}
-            className="h-full w-full"
-          />
+          <AvatarCard3DErrorBoundary fallback={null}>
+            <ZaiAvatar3D
+              avatar={portraitTarget.avatarConfig || {}}
+              cameraPreset="portrait"
+              operationalState="WAITING"
+              enableCameraControls={false}
+              controlled
+              onSnapshotReady={handlePortraitSnapshot}
+              fallback={null}
+              className="h-full w-full"
+            />
+          </AvatarCard3DErrorBoundary>
         </div>
       )}
     </div>
