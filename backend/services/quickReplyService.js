@@ -4,7 +4,62 @@ const crypto = require('crypto');
 
 const DATA_FILE = path.join(__dirname, '..', '..', 'data', 'json_db', 'quick_replies.json');
 const CATEGORY_SETTINGS_PREFIX = 'inbox_quick_reply_categories';
+const EXECUTABLE_TYPES = ['text', 'image', 'audio', 'video', 'document', 'file', 'sticker'];
 let writeLock = Promise.resolve();
+
+function isExecutableStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  const type = String(step.type || 'text').trim().toLowerCase();
+  const isText = type === 'text';
+  const value = String(step.value || (isText ? step.text : step.mediaUrl || step.fileUrl) || '').trim();
+  if (!step.type && !value) return false;
+  return Boolean(value) && EXECUTABLE_TYPES.includes(type);
+}
+
+function resolveExecutableSteps(flow, allFlows = [], bodySteps) {
+  if (Array.isArray(bodySteps) && bodySteps.length > 0 && bodySteps.every(isExecutableStep)) {
+    return bodySteps;
+  }
+  if (Array.isArray(flow?.steps) && flow.steps.length > 0 && flow.steps.every(isExecutableStep)) {
+    return flow.steps;
+  }
+  if (Array.isArray(flow?.items) && flow.items.length > 0 && flow.items.every(isExecutableStep)) {
+    return flow.items;
+  }
+  if (
+    Array.isArray(flow?.steps) &&
+    flow.steps.length > 0 &&
+    flow.steps.every((s) => s && typeof s === 'object' && s.id && !isExecutableStep(s))
+  ) {
+    const expanded = [];
+    for (const ref of flow.steps) {
+      const target = Array.isArray(allFlows)
+        ? allFlows.find((candidate) => String(candidate?.id) === String(ref.id) && String(candidate?.id) !== String(flow.id))
+        : null;
+      if (!target) continue;
+      const entries = resolveExecutableSteps(target, [], undefined).filter(isExecutableStep);
+      if (!entries.length) continue;
+      entries.forEach((entry, idx) => {
+        const cloned = { ...entry };
+        if (idx === 0 && ref.timer !== undefined) {
+          cloned.delayMs = Math.min(60000, Math.max(0, Number(ref.timer || 0) * 1000));
+          delete cloned.delay;
+          delete cloned.delaySeconds;
+        }
+        expanded.push(cloned);
+      });
+    }
+    if (expanded.length > 0 && expanded.every(isExecutableStep)) {
+      return expanded;
+    }
+  }
+  return [{
+    type: flow?.mediaType || (flow?.mediaUrl ? 'image' : 'text'),
+    value: flow?.mediaUrl || flow?.content || flow?.text || '',
+    caption: flow?.content || flow?.text || '',
+    filename: flow?.filename,
+  }];
+}
 
 function requireCompanyId(value) {
   const companyId = String(value || '').trim();
@@ -112,7 +167,7 @@ async function readQuickReplies(companyId = null) {
   // Merge items by id
   const map = new Map();
   for (const item of fileItems) {
-    if (item && item.id && String(item.companyId || 'default') === companyId) map.set(item.id, item);
+    if (item && item.id && String(item.companyId || 'default') === companyId) map.set(item.id, { ...item, companyId });
   }
   for (const item of dbItems) {
     if (item && item.id) {
@@ -385,7 +440,7 @@ function normalizeQuickReply(payload = {}) {
       type: String(item.type || 'text').trim().toLowerCase(),
       value: String(item.value || '').trim(),
       filename: item.filename ? String(item.filename).trim() : undefined,
-      delayMs: item.delayMs !== undefined ? Number(item.delayMs) : 0,
+      delayMs: item.delayMs !== undefined ? Number(item.delayMs) : (item.delay !== undefined ? Number(item.delay) : 0),
       typingMs: item.typingMs !== undefined ? Number(item.typingMs) : 1500,
       caption: item.caption ? String(item.caption).trim() : undefined,
     }));
@@ -419,17 +474,17 @@ function normalizeQuickReply(payload = {}) {
     companyId: requireCompanyId(payload.companyId),
     steps: Array.isArray(payload.steps) ? payload.steps.map((step) => ({
       id: step.id || `step-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: String(step.type || 'text').trim().toLowerCase(),
-      value: String(step.value || '').trim(),
+      type: step.type ? String(step.type).trim().toLowerCase() : '',
+      value: String(step.value || (String(step.type || 'text').toLowerCase() === 'text' ? step.text : step.mediaUrl || step.fileUrl) || '').trim(),
       filename: step.filename ? String(step.filename).trim() : undefined,
-      delayMs: Number(step.delayMs || 0),
+      delayMs: step.delayMs !== undefined ? Number(step.delayMs) : (step.delay !== undefined ? Number(step.delay) : 0),
       typingMs: step.typingMs !== undefined ? Number(step.typingMs) : 1500,
       caption: step.caption ? String(step.caption).trim() : undefined,
       actions: step.actions ? {
         addTags: Array.isArray(step.actions.addTags) ? step.actions.addTags.map(t => String(t || '').trim()).filter(Boolean) : undefined,
         archiveContact: step.actions.archiveContact !== undefined ? Boolean(step.actions.archiveContact) : undefined
       } : undefined
-    })) : [],
+    })).filter(isExecutableStep) : [],
     updatedAt: new Date().toISOString(),
     createdAt: payload.createdAt || new Date().toISOString(),
   };
@@ -659,4 +714,6 @@ module.exports = {
   getQuickReplyCategories,
   saveQuickReplyCategory,
   importWhatsappQuickReplies,
+  isExecutableStep,
+  resolveExecutableSteps,
 };
