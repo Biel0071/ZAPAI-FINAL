@@ -2834,6 +2834,51 @@ export const apiService = {
     });
   },
 
+  async getConnectionsOverview() {
+    try {
+      const res = await request<any>({ endpoint: "/connections/overview", method: "GET" });
+      const payload = Array.isArray(res?.connections) ? res : (res?.data && typeof res.data === "object" ? res.data : res);
+      return {
+        success: payload?.success !== false && res?.success !== false,
+        connections: Array.isArray(payload?.connections) ? payload.connections : [],
+      };
+    } catch {
+      return { success: false, connections: [] };
+    }
+  },
+
+  async setConnectionAIActive(sessionId: string, active: boolean) {
+    return request<{ success: boolean; sessionId: string; active: boolean; attendantKey?: string }>({
+      endpoint: `/connections/${encodeURIComponent(sessionId)}/ai-active`,
+      method: "PATCH",
+      body: { active },
+    });
+  },
+
+  async setConnectionStore(sessionId: string, storeId: string | null) {
+    return request<{ success: boolean; sessionId: string; storeId: string | null; storeName?: string | null }>({
+      endpoint: `/connections/${encodeURIComponent(sessionId)}/store`,
+      method: "PUT",
+      body: { storeId },
+    });
+  },
+
+  async applyAgentTemplateToConnection(sessionId: string, sourceAgentKey: string, copyStore = true) {
+    return request<{ success: boolean; agent: any; storeId: string | null }>({
+      endpoint: `/connections/${encodeURIComponent(sessionId)}/apply-template`,
+      method: "POST",
+      body: { sourceAgentKey, copyStore },
+    });
+  },
+
+  async setConnectionOwner(sessionId: string, userId: number | null) {
+    return request<{ success: boolean; sessionId: string; ownerUserId: number | null }>({
+      endpoint: `/connections/${encodeURIComponent(sessionId)}/owner`,
+      method: "PUT",
+      body: { userId },
+    });
+  },
+
   async getAIEvolution() {
     return request<{ success: boolean; evolution: any[] }>({ endpoint: "/config/ai/evolution", method: "GET" });
   },

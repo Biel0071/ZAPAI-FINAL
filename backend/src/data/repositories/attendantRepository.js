@@ -39,7 +39,7 @@ const attendantRepository = {
                 FILTER (WHERE sa.store_id IS NOT NULL), '[]'
               ) as store_assignments,
               COALESCE(
-                json_agg(DISTINCT jsonb_build_object('session_id', ca.session_id, 'store_id', ca.store_id))
+                json_agg(DISTINCT jsonb_build_object('session_id', ca.session_id, 'store_id', ca.store_id, 'is_primary', ca.is_primary, 'ai_active', ca.ai_active))
                 FILTER (WHERE ca.session_id IS NOT NULL), '[]'
               ) as connection_assignments
        FROM digital_attendants da
@@ -61,7 +61,7 @@ const attendantRepository = {
                 FILTER (WHERE sa.store_id IS NOT NULL), '[]'
               ) as store_assignments,
               COALESCE(
-                json_agg(DISTINCT jsonb_build_object('session_id', ca.session_id, 'store_id', ca.store_id))
+                json_agg(DISTINCT jsonb_build_object('session_id', ca.session_id, 'store_id', ca.store_id, 'is_primary', ca.is_primary, 'ai_active', ca.ai_active))
                 FILTER (WHERE ca.session_id IS NOT NULL), '[]'
               ) as connection_assignments
        FROM digital_attendants da

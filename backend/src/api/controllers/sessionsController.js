@@ -464,12 +464,269 @@ async function assignAttendant(req, res) {
   }
 }
 
+const ADMIN_ROLES = new Set(['admin', 'master', 'master_admin', 'owner', 'superadmin', 'super_admin']);
+
+function isAdminUser(req) {
+  return ADMIN_ROLES.has(String(req?.auth?.role || '').trim().toLowerCase());
+}
+
+function getActorUserId(req) {
+  const n = Number(req?.auth?.id ?? req?.auth?.sub);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+async function getConnectionsOverview(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  const companyId = req.authTenantId;
+  const admin = isAdminUser(req);
+  const actorUserId = getActorUserId(req);
+
+  if (!admin && !actorUserId) {
+    return res.status(200).json({ success: true, connections: [] });
+  }
+
+  try {
+    const { query } = require('../../infrastructure/config/database');
+    const params = [companyId];
+    let ownerClause = '';
+    if (!admin) {
+      params.push(actorUserId);
+      ownerClause = ` AND s.owner_user_id = $${params.length}`;
+    }
+
+    const result = await query(
+      `SELECT s.session_id,
+              s.session_name,
+              s.phone_number,
+              s.status,
+              s.owner_user_id,
+              u.username AS owner_username,
+              sap.store_id,
+              st.name AS store_name,
+              da.key AS attendant_key,
+              da.name AS attendant_name,
+              da.role AS attendant_role,
+              da.avatar_url AS attendant_avatar,
+              da.avatar_config AS attendant_avatar_config,
+              ca.ai_active AS assignment_ai_active
+       FROM sessions s
+       LEFT JOIN users u
+         ON u.id = s.owner_user_id AND u.tenant_id = s.company_id AND u.deleted_at IS NULL
+       LEFT JOIN session_ai_profiles sap
+         ON sap.company_id = s.company_id AND sap.session_id = s.session_id
+       LEFT JOIN ai_stores st
+         ON st.company_id = sap.company_id AND st.id = sap.store_id
+       LEFT JOIN connection_attendant_assignments ca
+         ON ca.company_id = s.company_id AND ca.session_id = s.session_id AND ca.is_primary = true
+       LEFT JOIN digital_attendants da
+         ON da.company_id = ca.company_id AND da.id = ca.attendant_id
+       WHERE s.company_id = $1
+         AND COALESCE(s.status, '') <> 'deleted'${ownerClause}
+       ORDER BY s.created_at ASC, s.session_id ASC`,
+      params
+    );
+
+    const connections = (result.rows || []).map((row) => {
+      const runtime = typeof sessionManager.getSession === 'function'
+        ? sessionManager.getSession(row.session_id)
+        : null;
+      const runtimeStatus = String(runtime?.status || '').trim().toLowerCase();
+      const dbStatus = String(row.status || '').trim().toLowerCase();
+      const liveStatus = runtimeStatus || dbStatus || 'disconnected';
+      const isOnline = liveStatus === 'connected' || liveStatus === 'open' || Boolean(runtime?.connected);
+      const hasAttendant = Boolean(row.attendant_key);
+
+      return {
+        sessionId: row.session_id,
+        name: row.session_name || row.session_id,
+        phone: runtime?.phoneNumber || runtime?.phone || row.phone_number || '',
+        status: liveStatus,
+        isOnline,
+        ownerUserId: row.owner_user_id ?? null,
+        ownerUsername: row.owner_username || null,
+        store: row.store_id
+          ? { id: row.store_id, name: row.store_name || row.store_id }
+          : null,
+        attendant: hasAttendant
+          ? {
+              key: row.attendant_key,
+              name: row.attendant_name || row.attendant_key,
+              role: row.attendant_role || '',
+              avatar: row.attendant_avatar || null,
+              avatarConfig: row.attendant_avatar_config || null,
+            }
+          : null,
+        aiActive: hasAttendant ? row.assignment_ai_active !== false : false,
+      };
+    });
+
+    return res.status(200).json({ success: true, connections });
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Falha ao carregar visão das conexões.' });
+  }
+}
+
+async function setConnectionAIActive(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  const companyId = req.authTenantId;
+  const sessionId = getTargetSessionId(req);
+
+  if (typeof req.body?.active !== 'boolean') {
+    return res.status(400).json({ error: 'O campo active deve ser booleano.' });
+  }
+
+  try {
+    const { query } = require('../../infrastructure/config/database');
+    const sess = (await query(
+      `SELECT owner_user_id FROM sessions
+       WHERE company_id = $1 AND session_id = $2 AND COALESCE(status, '') <> 'deleted' LIMIT 1`,
+      [companyId, sessionId]
+    )).rows[0];
+
+    if (!sess) {
+      return res.status(404).json({ error: 'Conexão WhatsApp não encontrada.' });
+    }
+
+    if (!isAdminUser(req)) {
+      const actorUserId = getActorUserId(req);
+      if (!actorUserId || Number(sess.owner_user_id) !== actorUserId) {
+        return res.status(403).json({ error: 'Apenas o dono deste WhatsApp ou um administrador pode alterar o status.' });
+      }
+    }
+
+    const aiAgentService = require('../../ai/agents/services/aiAgentService');
+    const result = await aiAgentService.setAgentConnectionActive(companyId, sessionId, req.body.active);
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Falha ao alternar IA da conexão.' });
+  }
+}
+
+async function setConnectionStore(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  if (!isAdminUser(req)) return res.status(403).json({ error: 'Acesso administrativo obrigatório.' });
+
+  const companyId = req.authTenantId;
+  const sessionId = getTargetSessionId(req);
+  const rawStoreId = req.body?.storeId;
+  const storeId = rawStoreId ? String(rawStoreId).trim() : null;
+
+  try {
+    const { query } = require('../../infrastructure/config/database');
+    const sess = (await query(
+      `SELECT session_id FROM sessions
+       WHERE company_id = $1 AND session_id = $2 AND COALESCE(status, '') <> 'deleted' LIMIT 1`,
+      [companyId, sessionId]
+    )).rows[0];
+    if (!sess) return res.status(404).json({ error: 'Conexão WhatsApp não encontrada.' });
+
+    let storeName = null;
+    if (storeId) {
+      const store = (await query(
+        `SELECT id, name FROM ai_stores WHERE company_id = $1 AND id = $2 LIMIT 1`,
+        [companyId, storeId]
+      )).rows[0];
+      if (!store) return res.status(404).json({ error: 'Loja não encontrada nesta empresa.' });
+      storeName = store.name;
+    }
+
+    await query(
+      `INSERT INTO session_ai_profiles (company_id, session_id, store_id, segment, service_type, evolution_mode)
+       VALUES ($1, $2, $3, '', '', 'limited')
+       ON CONFLICT (company_id, session_id)
+       DO UPDATE SET store_id = EXCLUDED.store_id`,
+      [companyId, sessionId, storeId]
+    );
+
+    await query(
+      `UPDATE connection_attendant_assignments
+       SET store_id = $3, updated_at = NOW()
+       WHERE company_id = $1 AND session_id = $2`,
+      [companyId, sessionId, storeId]
+    );
+
+    const io = global.io;
+    if (io) {
+      io.emit('ai_agent:connection_store', { tenantId: companyId, sessionId, storeId, storeName });
+    }
+
+    return res.status(200).json({ success: true, sessionId, storeId, storeName });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Falha ao vincular loja à conexão.' });
+  }
+}
+
+async function applyTemplateToConnection(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  if (!isAdminUser(req)) return res.status(403).json({ error: 'Acesso administrativo obrigatório.' });
+
+  const companyId = req.authTenantId;
+  const sessionId = getTargetSessionId(req);
+  const sourceAgentKey = String(req.body?.sourceAgentKey || req.body?.agentKey || '').trim();
+  const copyStore = req.body?.copyStore !== false;
+
+  if (!sourceAgentKey) {
+    return res.status(400).json({ error: 'Informe o atendente molde (sourceAgentKey).' });
+  }
+
+  try {
+    const aiAgentService = require('../../ai/agents/services/aiAgentService');
+    const result = await aiAgentService.applyAgentTemplateToSession(companyId, sourceAgentKey, sessionId, {
+      copyStore,
+      actor: req.auth || {},
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Falha ao aplicar molde na conexão.' });
+  }
+}
+
+async function setConnectionOwner(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  if (!isAdminUser(req)) return res.status(403).json({ error: 'Acesso administrativo obrigatório.' });
+
+  const companyId = req.authTenantId;
+  const sessionId = getTargetSessionId(req);
+  const rawUserId = req.body?.userId;
+  const ownerUserId = rawUserId === null || rawUserId === undefined || rawUserId === '' ? null : Number(rawUserId);
+
+  if (ownerUserId !== null && (!Number.isInteger(ownerUserId) || ownerUserId <= 0)) {
+    return res.status(400).json({ error: 'ID de usuário inválido.' });
+  }
+
+  try {
+    const { query } = require('../../infrastructure/config/database');
+    if (ownerUserId !== null) {
+      const user = (await query(
+        `SELECT id FROM users WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL LIMIT 1`,
+        [ownerUserId, companyId]
+      )).rows[0];
+      if (!user) return res.status(404).json({ error: 'Usuário não encontrado nesta empresa.' });
+    }
+
+    const updated = (await query(
+      `UPDATE sessions
+       SET owner_user_id = $3
+       WHERE company_id = $1 AND session_id = $2 AND COALESCE(status, '') <> 'deleted'
+       RETURNING session_id, owner_user_id`,
+      [companyId, sessionId, ownerUserId]
+    )).rows[0];
+
+    if (!updated) return res.status(404).json({ error: 'Conexão WhatsApp não encontrada.' });
+    return res.status(200).json({ success: true, sessionId, ownerUserId: updated.owner_user_id });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Falha ao definir dono do WhatsApp.' });
+  }
+}
+
 module.exports = {
+  applyTemplateToConnection,
   assignAttendant,
   checkNumber,
   connectSystem,
   create,
   disconnectSystem,
+  getConnectionsOverview,
   getHealth,
   getQr,
   getStatus,
@@ -483,5 +740,8 @@ module.exports = {
   rename,
   resetError,
   restart,
+  setConnectionAIActive,
+  setConnectionOwner,
+  setConnectionStore,
   start,
 };

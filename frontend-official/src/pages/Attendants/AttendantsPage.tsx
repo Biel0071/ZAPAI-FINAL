@@ -56,7 +56,6 @@ import { AvatarEditorModal } from "@/components/avatar-engine/AvatarEditorModal"
 import { ZaiAvatarRenderer } from "@/components/avatar-engine/ZaiAvatarRenderer";
 import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { EXAMPLE_ATTENDANTS } from "@/components/attendants/exampleAttendants";
-import { Pagination } from "@/components/ui/pagination";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -590,6 +589,10 @@ export default function AttendantsPage() {
   const [portraitTarget, setPortraitTarget] = useState<any | null>(null);
   const [stores, setStores] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
+  const [connectionOverview, setConnectionOverview] = useState<any[]>([]);
+  const [togglingConnectionId, setTogglingConnectionId] = useState<string | null>(null);
+  const [assigningConnectionId, setAssigningConnectionId] = useState<string | null>(null);
+  const [metricsScopeFilter, setMetricsScopeFilter] = useState<string>("all");
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
@@ -598,7 +601,6 @@ export default function AttendantsPage() {
   const activeSessionId = useAppStore((state) => state.activeSessionId);
   const progress = useAppStore((state) => state.aiProgressByConversationId);
   const requestVersion = useRef(0);
-  const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>("all");
   const selectedWhatsApp = searchParams.get("sessionId") || "";
   const attendanceSessionId = selectedWhatsApp || (activeSessionId && activeSessionId !== "all" ? activeSessionId : "");
   const attendanceConnection = sessions.find(s => (s.sessionId || s.id) === attendanceSessionId) || null;
@@ -640,21 +642,6 @@ export default function AttendantsPage() {
     setSearchParams(current => { const next = new URLSearchParams(current); next.delete("new"); return next; }, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  // Reassign Number Modal
-  const [reassignModalOpen, setReassignModalOpen] = useState(false);
-  const [reassignAgent, setReassignAgent] = useState<any | null>(null);
-  const [selectedSessionForReassign, setSelectedSessionForReassign] = useState<string>("");
-  const [reassignActive, setReassignActive] = useState<boolean>(true);
-  const [reassignStoreId, setReassignStoreId] = useState<string>("");
-  const [isReassigning, setIsReassigning] = useState(false);
-
-  // Store Assign & Transfer Modal
-  const [storeAssignModalOpen, setStoreAssignModalOpen] = useState(false);
-  const [storeAssignAgent, setStoreAssignAgent] = useState<any | null>(null);
-  const [selectedStoreForAssign, setSelectedStoreForAssign] = useState<string>("");
-  const [activateInNewStore, setActivateInNewStore] = useState(true);
-  const [isStoreAssigning, setIsStoreAssigning] = useState(false);
-
   // Delete Confirmation Modal
   const [deleteConfirmModalOpen, setDeleteConfirmModalOpen] = useState(false);
   const [deleteConfirmAgent, setDeleteConfirmAgent] = useState<any | null>(null);
@@ -665,6 +652,15 @@ export default function AttendantsPage() {
   const [sandboxMessages, setSandboxMessages] = useState<SandboxChatMessage[]>([]);
   const [isTestingAgent, setIsTestingAgent] = useState(false);
   const [testingElapsedMs, setTestingElapsedMs] = useState(0);
+  const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (testingTimerRef.current) {
+        clearInterval(testingTimerRef.current);
+        testingTimerRef.current = null;
+      }
+    };
+  }, []);
   const [zaiUsage, setZaiUsage] = useState<{
     isAdmin: boolean;
     isUnlimited: boolean;
@@ -748,11 +744,14 @@ export default function AttendantsPage() {
     const version = ++requestVersion.current;
     setLoadError(null);
     try {
-      const [agentsRes, storesRes, sessionsRes, statusRes] = await Promise.all([
+      const [agentsRes, storesRes, sessionsRes, statusRes, overviewRes] = await Promise.all([
         apiService.getAIAgents(),
         apiService.getStores(),
         apiService.getConnections({ throwOnError: true }),
         apiService.getAIStatus(true),
+        typeof apiService.getConnectionsOverview === "function"
+          ? apiService.getConnectionsOverview()
+          : Promise.resolve({ success: true, connections: [] }),
       ]);
       if (version !== requestVersion.current) return;
       if (agentsRes.success === false || storesRes.success === false) throw new Error("Não foi possível carregar os dados da operação.");
@@ -766,6 +765,7 @@ export default function AttendantsPage() {
 
       const safeSessions = Array.isArray(sessionsRes) ? sessionsRes : [];
       setSessions(safeSessions);
+      setConnectionOverview(Array.isArray(overviewRes?.connections) ? overviewRes.connections : []);
       setAIStatus(statusRes.data || statusRes);
       setPreviewAgent((current: any) =>
         current
@@ -859,8 +859,7 @@ export default function AttendantsPage() {
       const live = liveSessions.find(s => s.id === selectedWhatsApp);
       return saved ? { ...saved, sessionId: selectedWhatsApp, sessionName: saved.sessionName || selectedWhatsApp, status: live?.status || saved.status || "unknown" } : null;
     }
-    const filteredStore = stores.find(store => store.id === selectedStoreFilter);
-    const sessionId = agent?.sessionIds?.find((id: string) => filteredStore?.numbers?.some((number: any) => number.sessionId === id)) || agent?.sessionIds?.[0];
+    const sessionId = agent?.sessionIds?.[0];
     if (!sessionId) return null;
     const saved = sessions.find((s) => s.sessionId === sessionId || s.id === sessionId);
     const live = liveSessions.find((s) => s.id === sessionId);
@@ -887,9 +886,10 @@ export default function AttendantsPage() {
     return null;
   };
 
-  const getPresence = (agent: any) => {
-    const session = getAssignedSession(agent);
-    if (agent.active === false) return { label: "Pausado", state: "WAITING" as const };
+  const getPresence = (agent: any, sessionOverride?: any, activeOverride?: boolean) => {
+    const session = sessionOverride || getAssignedSession(agent);
+    const activeFlag = activeOverride !== undefined ? activeOverride : agent.active !== false;
+    if (!activeFlag) return { label: "Pausado", state: "WAITING" as const };
     if (!session) return { label: "Sem WhatsApp", state: "WAITING" as const };
     if (session.status !== "connected" && session.status !== "open") return { label: "WhatsApp desconectado", state: "OFFLINE" as const };
     if (aiStatus?.active === false || (aiStatus?.enabled ?? aiStatus?.ai) === false) return { label: "IA em espera", state: "WAITING" as const };
@@ -915,10 +915,20 @@ export default function AttendantsPage() {
   useEffect(() => {
     let cancelled = false;
     setIsLoadingMetrics(true);
+    const scopedSessionId = metricsScopeFilter.startsWith("session:")
+      ? metricsScopeFilter.slice("session:".length)
+      : metricsScopeFilter.startsWith("agent:")
+        ? undefined
+        : (previewSession?.sessionId || selectedWhatsApp || undefined);
+    const scopedAgentKey = metricsScopeFilter.startsWith("agent:")
+      ? metricsScopeFilter.slice("agent:".length)
+      : metricsScopeFilter.startsWith("session:")
+        ? undefined
+        : (previewAgent?.key || undefined);
     apiService
       .getAIMetrics({
-        sessionId: previewSession?.sessionId || selectedWhatsApp || undefined,
-        agentKey: previewAgent?.key || undefined,
+        sessionId: scopedSessionId,
+        agentKey: scopedAgentKey,
         datePreset: metricsDatePreset,
         startDate: metricsDatePreset === "custom" && metricsStartDate ? metricsStartDate : undefined,
         endDate: metricsDatePreset === "custom" && metricsEndDate ? metricsEndDate : undefined,
@@ -939,6 +949,7 @@ export default function AttendantsPage() {
     previewAgent?.key,
     previewSession?.sessionId,
     selectedWhatsApp,
+    metricsScopeFilter,
     metricsDatePreset,
     metricsStartDate,
     metricsEndDate,
@@ -1737,34 +1748,14 @@ export default function AttendantsPage() {
   };
 
   // Filter attendants by store
-  const belongsToStore = useCallback((agent: any, storeId: string) => {
-    if (!storeId || storeId === "all") return true;
-    if (agent.storeId && agent.storeId === storeId) return true;
-    const store = stores.find(s => s.id === storeId);
-    if (store?.numbers?.length && agent.sessionIds?.length) {
-      return store.numbers.some((number: any) => agent.sessionIds.includes(number.sessionId || number.id));
-    }
-    return false;
-  }, [stores]);
   const filteredAttendants = useMemo(() => {
     let list = agents;
     if (selectedWhatsApp) list = agents.filter(a => a.sessionIds?.includes(selectedWhatsApp));
-    else if (selectedStoreFilter !== "all") list = agents.filter((a) => belongsToStore(a, selectedStoreFilter));
-
-    if (list.length === 0 && !selectedWhatsApp && selectedStoreFilter === "all") {
+    if (list.length === 0 && !selectedWhatsApp) {
       return EXAMPLE_ATTENDANTS;
     }
     return list;
-  }, [agents, selectedStoreFilter, belongsToStore, selectedWhatsApp]);
-
-  // Operational Cards Pagination (Max 4 cards per page to prevent infinite page growth)
-  const [opCardPage, setOpCardPage] = useState(1);
-  const OP_CARDS_PER_PAGE = 4;
-  const totalOpCardPages = Math.max(1, Math.ceil(filteredAttendants.length / OP_CARDS_PER_PAGE));
-  const paginatedOpCards = useMemo(() => {
-    const start = (opCardPage - 1) * OP_CARDS_PER_PAGE;
-    return filteredAttendants.slice(start, start + OP_CARDS_PER_PAGE);
-  }, [filteredAttendants, opCardPage]);
+  }, [agents, selectedWhatsApp]);
 
   const assignmentConflicts = useMemo(() => sessions.flatMap(session => {
     const sessionId = session.sessionId || session.id;
@@ -1791,9 +1782,56 @@ export default function AttendantsPage() {
     } catch (error) { notify.error(error instanceof Error ? error.message : "Falha ao trocar atendente."); }
     finally { setSwitchingAttendant(false); }
   };
-  useEffect(() => {
-    if (!selectedWhatsApp && selectedStoreFilter !== "all" && previewAgent && !filteredAttendants.some(agent => agent.key === previewAgent.key)) setPreviewAgent(filteredAttendants[0] || null);
-  }, [selectedStoreFilter, filteredAttendants, previewAgent, selectedWhatsApp]);
+
+  const handleToggleConnectionAI = async (sessionId: string, nextActive: boolean) => {
+    if (togglingConnectionId === sessionId || typeof apiService.setConnectionAIActive !== "function") return;
+    const prevSnapshot = connectionOverview;
+    setTogglingConnectionId(sessionId);
+    setConnectionOverview((prev) =>
+      prev.map((row) => (row.sessionId === sessionId ? { ...row, aiActive: nextActive } : row))
+    );
+    try {
+      const res = await apiService.setConnectionAIActive(sessionId, nextActive);
+      if (res?.success === false) throw new Error("Não foi possível alterar o status deste WhatsApp.");
+      notify.success(nextActive ? "Atendimento da IA ativado neste WhatsApp." : "Atendimento da IA pausado neste WhatsApp.");
+      await fetchData();
+    } catch (err: any) {
+      setConnectionOverview(prevSnapshot);
+      notify.error(err?.message || "Erro ao alternar status deste WhatsApp.");
+    } finally {
+      setTogglingConnectionId(null);
+    }
+  };
+
+  const handleAssignConnectionAttendant = async (sessionId: string, agentKey: string) => {
+    if (assigningConnectionId === sessionId) return;
+    setAssigningConnectionId(sessionId);
+    try {
+      const res = await apiService.assignAttendantToConnection(sessionId, agentKey || null);
+      if (res?.success === false) throw new Error("Não foi possível vincular o atendente.");
+      notify.success("Atendente responsável atualizado neste WhatsApp.");
+      await fetchData();
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao trocar atendente do WhatsApp.");
+    } finally {
+      setAssigningConnectionId(null);
+    }
+  };
+
+  const handleChangeConnectionStore = async (sessionId: string, storeId: string) => {
+    if (assigningConnectionId === sessionId || typeof apiService.setConnectionStore !== "function") return;
+    setAssigningConnectionId(sessionId);
+    try {
+      const res = await apiService.setConnectionStore(sessionId, storeId || null);
+      if (res?.success === false) throw new Error("Não foi possível vincular a loja.");
+      notify.success("Loja vinculada ao WhatsApp atualizada.");
+      await fetchData();
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao vincular loja ao WhatsApp.");
+    } finally {
+      setAssigningConnectionId(null);
+    }
+  };
 
   const handleToggleActive = async (agent: any) => {
     const nextState = agent.active === false;
@@ -1850,85 +1888,6 @@ export default function AttendantsPage() {
     handleOpenDeleteConfirm(agent);
   };
 
-  const handleOpenStoreAssign = (agent: any) => {
-    setStoreAssignAgent(agent);
-    setSelectedStoreForAssign(agent.storeId || "");
-    setActivateInNewStore(true);
-    setStoreAssignModalOpen(true);
-  };
-
-  const handleSaveStoreChange = async () => {
-    if (!storeAssignAgent) return;
-    setIsStoreAssigning(true);
-    try {
-      const nextStoreId = selectedStoreForAssign ? selectedStoreForAssign : null;
-      const result = await apiService.updateAIAgent(storeAssignAgent.key, {
-        storeId: nextStoreId,
-        active: activateInNewStore,
-        status: activateInNewStore ? "active" : "paused"
-      });
-      if (result.success === false) throw new Error("Não foi possível transferir o atendente.");
-
-      const targetStoreName = stores.find((s) => s.id === nextStoreId)?.name || "Sem loja (Desvinculado)";
-      notify.success(`${storeAssignAgent.name} vinculado(a) à loja "${targetStoreName}"${activateInNewStore ? " e ativado(a)" : ""}!`);
-      setStoreAssignModalOpen(false);
-      await fetchData();
-    } catch (err: any) {
-      notify.error(err?.message || "Erro ao trocar loja do atendente.");
-    } finally {
-      setIsStoreAssigning(false);
-    }
-  };
-
-  const handleOpenReassign = (agent: any) => {
-    setReassignAgent(agent);
-    setSelectedSessionForReassign(agent.sessionIds?.[0] || "");
-    setReassignActive(agent.active !== false);
-    setReassignStoreId(agent.storeId || "");
-    setReassignModalOpen(true);
-  };
-
-  const handleSaveReassign = async () => {
-    if (!reassignAgent) return;
-    setIsReassigning(true);
-    try {
-      // 1. Vincular ou desvincular conexão WhatsApp
-      if (selectedSessionForReassign) {
-        const result = await apiService.assignAttendantToConnection(selectedSessionForReassign, reassignAgent.key);
-        if (result.success === false) throw new Error("Não foi possível salvar o vínculo com o WhatsApp.");
-      } else {
-        // Desvincular de todas as conexões
-        if (reassignAgent.sessionIds?.length) {
-          for (const sessionId of reassignAgent.sessionIds) {
-            await apiService.assignAttendantToConnection(sessionId, null);
-          }
-        }
-      }
-
-      // 2. Atualizar status (Ativo/Pausado) e Loja vinculada
-      const updatePayload: any = {
-        active: reassignActive,
-        status: reassignActive ? "active" : "paused",
-        storeId: reassignStoreId ? reassignStoreId : null,
-      };
-      await apiService.updateAIAgent(reassignAgent.key, updatePayload);
-      if (reassignActive !== (reassignAgent.active !== false)) {
-        await apiService.toggleAIAgent(reassignAgent.key, reassignActive);
-      }
-
-      const statusMsg = reassignActive ? "Ativado" : "Pausado";
-      const sessionMsg = selectedSessionForReassign ? `vinculado à conexão ${selectedSessionForReassign}` : "desvinculado (em espera)";
-      notify.success(`${reassignAgent.name}: ${statusMsg} e ${sessionMsg}!`);
-
-      setReassignModalOpen(false);
-      await fetchData();
-    } catch (err: any) {
-      notify.error(err?.message || "Erro ao salvar alterações do atendente.");
-    } finally {
-      setIsReassigning(false);
-    }
-  };
-
   const handleSendTestMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sandboxInput.trim() || isTestingAgent) return;
@@ -1951,7 +1910,11 @@ export default function AttendantsPage() {
     setIsTestingAgent(true);
     setTestingElapsedMs(0);
 
-    const timerInterval = setInterval(() => {
+    if (testingTimerRef.current) {
+      clearInterval(testingTimerRef.current);
+      testingTimerRef.current = null;
+    }
+    testingTimerRef.current = setInterval(() => {
       setTestingElapsedMs(Date.now() - startTime);
     }, 100);
 
@@ -1996,7 +1959,10 @@ export default function AttendantsPage() {
         history: historyPayload,
       });
 
-      clearInterval(timerInterval);
+      if (testingTimerRef.current) {
+        clearInterval(testingTimerRef.current);
+        testingTimerRef.current = null;
+      }
       const totalElapsedMs = Date.now() - startTime;
       setTestingElapsedMs(totalElapsedMs);
 
@@ -2048,7 +2014,10 @@ export default function AttendantsPage() {
       }
       await fetchZaiUsage();
     } catch (err: any) {
-      clearInterval(timerInterval);
+      if (testingTimerRef.current) {
+        clearInterval(testingTimerRef.current);
+        testingTimerRef.current = null;
+      }
       if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
       const isQuotaExceeded = err?.response?.status === 402 || String(err?.message || "").includes("Limite diário gratuito");
@@ -2071,7 +2040,10 @@ export default function AttendantsPage() {
         },
       ]);
     } finally {
-      clearInterval(timerInterval);
+      if (testingTimerRef.current) {
+        clearInterval(testingTimerRef.current);
+        testingTimerRef.current = null;
+      }
       if (version === testVersion.current) setIsTestingAgent(false);
     }
   };
@@ -4201,14 +4173,23 @@ export default function AttendantsPage() {
             <div>
               <h2 className="text-sm font-bold text-foreground font-display flex items-center gap-2">
                 <span>Atendentes Digitais</span>
-                <Badge variant="outline" className={cn(
-                  "text-[10px] px-1.5 py-0.5 border font-semibold",
-                  agents.filter((a) => a.active !== false && a.status !== "paused").length > 0
-                    ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
-                    : "border-amber-500/30 text-amber-400 bg-amber-500/10"
-                )}>
-                  {agents.filter((a) => a.active !== false && a.status !== "paused").length} Ativo(s)
-                </Badge>
+                {(() => {
+                  const activeAgentCount = agents.filter((agent) => {
+                    const conns = connectionOverview.filter((c) => c.attendant?.key === agent.key);
+                    if (conns.length > 0) return conns.some((c) => c.aiActive);
+                    return agent.active !== false && agent.status !== "paused";
+                  }).length;
+                  return (
+                    <Badge variant="outline" className={cn(
+                      "text-[10px] px-1.5 py-0.5 border font-semibold",
+                      activeAgentCount > 0
+                        ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
+                        : "border-amber-500/30 text-amber-400 bg-amber-500/10"
+                    )}>
+                      {activeAgentCount} Ativo(s)
+                    </Badge>
+                  );
+                })()}
               </h2>
             </div>
             <div className="flex items-center gap-2">
@@ -4270,11 +4251,30 @@ export default function AttendantsPage() {
                       gender: agent.character?.gender || (agent.name?.toLowerCase().includes("carlos") ? "male" : "female"),
                     });
 
-              const agentSession = (Array.isArray(sessions) && sessions.length > 0 && Array.isArray(agent.sessionIds) && agent.sessionIds.length > 0)
-                ? sessions.find((s) => s && agent.sessionIds.includes(s.sessionId || s.id))
+              const agentConnections = connectionOverview.filter((c) => c.attendant?.key === agent.key);
+              const totalWhatsApps = agentConnections.length > 0
+                ? agentConnections.length
+                : (Array.isArray(agent.sessionIds) ? agent.sessionIds.length : 0);
+              const activeWhatsApps = agentConnections.length > 0
+                ? agentConnections.filter((c) => c.aiActive).length
+                : (agent.active !== false && agent.status !== "paused" ? totalWhatsApps : 0);
+              const isAgentActive = agentConnections.length > 0
+                ? activeWhatsApps > 0
+                : (agent.active !== false && agent.status !== "paused");
+
+              const liveForAgent = (Array.isArray(liveSessions) && Array.isArray(agent.sessionIds) && agent.sessionIds.length > 0)
+                ? liveSessions.find((s) => s && agent.sessionIds.includes(s.id))
                 : null;
-              const isSessionOnline = Boolean(agentSession && (agentSession.connected || agentSession.status === "connected"));
-              const isAgentActive = agent.active !== false && agent.status !== "paused";
+              const connOnline = agentConnections.some((c) => {
+                const live = liveSessions.find((s) => s.id === c.sessionId);
+                return live ? (live.status === "connected" || Boolean(live.connected)) : Boolean(c.isOnline);
+              });
+              const agentSession = liveForAgent || ((Array.isArray(sessions) && sessions.length > 0 && Array.isArray(agent.sessionIds) && agent.sessionIds.length > 0)
+                ? sessions.find((s) => s && agent.sessionIds.includes(s.sessionId || s.id))
+                : null);
+              const isSessionOnline = connOnline || Boolean(
+                agentSession && (agentSession.connected || agentSession.status === "connected" || agentSession.status === "open")
+              );
               const isOperativeActive = isAgentActive && isSessionOnline;
 
               return (
@@ -4323,7 +4323,9 @@ export default function AttendantsPage() {
 
                   {/* Secondary subtle WhatsApp session indicator */}
                   <span className="text-[10px] font-mono text-muted-foreground truncate max-w-full mt-0.5">
-                    {isSessionOnline ? "WhatsApp Online" : agentSession ? "WhatsApp Offline" : "Sem WhatsApp"}
+                    {totalWhatsApps > 0
+                      ? `Ativo em ${activeWhatsApps} de ${totalWhatsApps} WhatsApps · ${isSessionOnline ? "WhatsApp Online" : "WhatsApp Offline"}`
+                      : "Sem WhatsApp"}
                   </span>
 
                   {/* Name and Area */}
@@ -4368,12 +4370,37 @@ export default function AttendantsPage() {
           {/* Dados de IA + Filtro Personalizado de Data */}
           <div className="pt-2 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Dados de IA</span>
                 {previewAgent && (
                   <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-300 bg-emerald-500/10">
                     {previewAgent.name}
                   </Badge>
+                )}
+                {isAdmin && (
+                  <select
+                    aria-label="Escopo dos Dados de IA"
+                    value={metricsScopeFilter}
+                    onChange={(e) => setMetricsScopeFilter(e.target.value)}
+                    className="h-7 rounded-lg border border-border bg-background/80 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                  >
+                    <option value="all">Todos</option>
+                    {sessions.map((sess: any) => {
+                      const sid = sess.sessionId || sess.id;
+                      const label = sess.sessionName || sess.name || sid;
+                      const phone = sess.phone_number || sess.phone;
+                      return (
+                        <option key={`session:${sid}`} value={`session:${sid}`}>
+                          WhatsApp: {label}{phone ? ` (${phone})` : ""}
+                        </option>
+                      );
+                    })}
+                    {agents.map((ag: any) => (
+                      <option key={`agent:${ag.key}`} value={`agent:${ag.key}`}>
+                        Atendente: {ag.name}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </div>
 
@@ -4581,380 +4608,327 @@ export default function AttendantsPage() {
                 </Button>
               </div>
 
-              {stores.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedStoreFilter("all")}
-                    className={cn(
-                      "px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-all select-none whitespace-nowrap shrink-0",
-                      selectedStoreFilter === "all"
-                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400 shadow-sm"
-                        : "bg-card/50 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
-                    )}
-                  >
-                    Todas as Lojas ({agents.length})
-                  </button>
-                  {stores.map((st) => {
-                    const isSelected = selectedStoreFilter === st.id;
-                    const count = agents.filter((a) => belongsToStore(a, st.id)).length;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => setSelectedStoreFilter(st.id)}
-                        className={cn(
-                          "flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border text-xs font-medium transition-all select-none shrink-0",
-                          isSelected
-                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-400 shadow-sm"
-                            : "bg-card/50 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
-                        )}
-                      >
-                        <Storefront className="h-3.5 w-3.5" />
-                        <span>{st.name}</span>
-                        <span className="text-[10px] text-muted-foreground font-mono">({count})</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               {isLoading ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2.5" data-testid="whatsapp-connections-list">
                   {[1, 2].map((i) => (
-                    <div key={i} className="h-44 rounded-2xl bg-card/60 border border-border/50 animate-pulse" />
+                    <div key={i} className="h-20 rounded-2xl bg-card/60 border border-border/50 animate-pulse" />
                   ))}
                 </div>
-              ) : filteredAttendants.length === 0 ? (
-                <div className="text-center py-12 rounded-2xl border border-dashed border-border/80 bg-card/40 space-y-3">
-                  <Headset weight="light" className="h-10 w-10 text-muted-foreground mx-auto" />
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-semibold">{selectedWhatsApp ? "Nenhum atendente responsável por este WhatsApp" : "Nenhum atendente neste filtro"}</h3>
-                    <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-                      Crie um atendente digital vinculado ao número do WhatsApp da sua loja.
-                    </p>
-                  </div>
-                  <Button onClick={() => setIsWizardOpen(true)} className="gap-2 rounded-xl text-xs h-8">
-                    <Plus weight="bold" className="h-3.5 w-3.5" />
-                    <span>Criar Atendente</span>
-                  </Button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {paginatedOpCards.map((agent) => {
-                    const isSelected = previewAgent?.key === agent.key;
-                    const allAssignedSessions = (agent.sessionIds || []).filter((id: string) => {
-                      if (selectedStoreFilter && selectedStoreFilter !== "all") {
-                        const storeOfSession = stores.find((s) => s.numbers?.some((number: any) => number.sessionId === id));
-                        if (storeOfSession && storeOfSession.id !== selectedStoreFilter) return false;
-                      }
-                      return true;
-                    }).map((id: string) => {
-                      const saved = sessions.find((s) => s.sessionId === id || s.id === id);
-                      const live = liveSessions.find((s) => s.id === id);
+              ) : (() => {
+                const overviewRows = (connectionOverview.length > 0 || !isAdmin)
+                  ? connectionOverview
+                  : sessions.map((sess: any) => {
+                      const sid = sess.sessionId || sess.id;
+                      const matchedAgent = agents.find((a) => Array.isArray(a.sessionIds) && a.sessionIds.includes(sid));
+                      const matchedStore = stores.find((st) => st.numbers?.some((n: any) => n.sessionId === sid))
+                        || (matchedAgent?.storeId ? stores.find((st) => st.id === matchedAgent.storeId) : null);
+                      const connAssign = Array.isArray(matchedAgent?.connectionAssignments)
+                        ? matchedAgent.connectionAssignments.find((ca: any) => ca.session_id === sid)
+                        : null;
                       return {
-                        ...saved,
-                        sessionId: id,
-                        sessionName: saved?.sessionName || id,
-                        status: live?.status || saved?.status || "unknown",
-                        phone: saved?.phone_number || saved?.phone,
+                        sessionId: sid,
+                        name: sess.sessionName || sess.name || sid,
+                        phone: sess.phone_number || sess.phone || "",
+                        status: sess.status || "disconnected",
+                        isOnline: sess.status === "connected" || sess.status === "open" || Boolean(sess.connected),
+                        store: matchedStore ? { id: matchedStore.id, name: matchedStore.name } : null,
+                        attendant: matchedAgent ? { key: matchedAgent.key, name: matchedAgent.name, role: matchedAgent.role, avatarConfig: matchedAgent.avatarConfig } : null,
+                        aiActive: matchedAgent ? (connAssign?.ai_active ?? matchedAgent.active !== false) : false,
                       };
                     });
-                    const assignedStore = (selectedStoreFilter && selectedStoreFilter !== "all")
-                      ? stores.find((s) => s.id === selectedStoreFilter) || getAssignedStore(agent)
-                      : getAssignedStore(agent);
-                    const assignedSession = (selectedStoreFilter && selectedStoreFilter !== "all" && allAssignedSessions.length > 0)
-                      ? allAssignedSessions[0]
-                      : getAssignedSession(agent);
-                    const isActive = agent.active !== false;
-                    const isConnected = assignedSession?.status === "connected" || assignedSession?.status === "open";
-                    const presence = getPresence(agent);
-                    const storePrimaryColor = assignedStore?.settings?.primaryColor || assignedStore?.branding?.primaryColor || "#10b981";
 
-                    return (
-                      <Card
-                        key={agent.key}
-                        data-agent-key={agent.key}
-                        onClick={() => openAgentConfig(agent)}
-                        className={cn(
-                          "rounded-2xl border transition-all duration-200 cursor-pointer overflow-hidden",
-                          isSelected
-                            ? "bg-card border-emerald-500/60 shadow-[0_0_20px_rgba(16,185,129,0.12)] ring-1 ring-emerald-500/40"
-                            : "bg-card/75 border-border/70 hover:border-emerald-500/30 hover:bg-card/90"
-                        )}
-                      >
-                        <CardContent className="p-4 space-y-3.5">
-                          {/* Top: Avatar, Name, Role, Store & WhatsApp Chips, Active Status */}
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="relative shrink-0">
-                                <div className="h-12 w-12 rounded-2xl border border-emerald-500/30 bg-[#091120] flex items-center justify-center overflow-hidden">
-                                  <ZaiAvatarRenderer
-                                    avatar={agent.avatarConfig || createAgentAvatar({
-                                      agentId: agent.key || agent.name,
-                                      name: agent.name,
-                                      role: agent.role,
-                                      gender: agent.character?.gender || (agent.name?.toLowerCase().includes("carlos") ? "male" : "female"),
-                                    })}
-                                    renderStyle="chibi_25d"
-                                    state={isActive ? "WORKING" : "IDLE"}
-                                    size="sm"
-                                    cropFocus="portrait"
-                                    showAura={false}
-                                    showStatusBadge={false}
-                                    showBrandingLayer={false}
-                                  />
+                if (overviewRows.length === 0) {
+                  return (
+                    <div data-testid="whatsapp-connections-list" className="text-center py-10 rounded-2xl border border-dashed border-border/80 bg-card/40 space-y-3">
+                      <WhatsappLogo weight="light" className="h-10 w-10 text-muted-foreground mx-auto" />
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-semibold">Nenhum WhatsApp conectado</h3>
+                        <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                          Cada loja opera com seu próprio WhatsApp. Conecte um número para vincular um atendente.
+                        </p>
+                      </div>
+                      <Button variant="outline" onClick={() => navigate("/connections")} className="gap-2 rounded-xl text-xs h-8">
+                        <WhatsappLogo weight="bold" className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Ir para Conexões</span>
+                      </Button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-4">
+                    <div data-testid="whatsapp-connections-list" className="space-y-2.5">
+                      {overviewRows.map((row: any) => {
+                        const sid = row.sessionId;
+                        const live = liveSessions.find((s) => s.id === sid);
+                        const liveStatus = live?.status || row.status || "disconnected";
+                        const isOnline = liveStatus === "connected" || liveStatus === "open" || Boolean(live?.connected) || Boolean(row.isOnline);
+                        const linkedAgentObj = row.attendant?.key
+                          ? agents.find((a) => a.key === row.attendant.key) || row.attendant
+                          : null;
+                        const linkedStoreObj = row.store?.id
+                          ? stores.find((s) => s.id === row.store.id) || row.store
+                          : null;
+                        const isRowActive = Boolean(row.aiActive);
+                        const isToggling = togglingConnectionId === sid;
+                        const isAssigning = assigningConnectionId === sid;
+
+                        return (
+                          <div
+                            key={sid}
+                            data-testid={`connection-row-${sid}`}
+                            className={cn(
+                              "rounded-2xl border p-3.5 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3",
+                              previewSession?.sessionId === sid
+                                ? "bg-card border-emerald-500/50 ring-1 ring-emerald-500/30"
+                                : "bg-card/75 border-border/70 hover:border-emerald-500/30"
+                            )}
+                          >
+                            {/* Left: WhatsApp Status, Name, Number, Store & Attendant */}
+                            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                              <div className="relative shrink-0 mt-0.5 sm:mt-0">
+                                <div className="h-10 w-10 rounded-xl border border-emerald-500/30 bg-[#091120] flex items-center justify-center overflow-hidden">
+                                  {linkedAgentObj ? (
+                                    <ZaiAvatarRenderer
+                                      avatar={linkedAgentObj.avatarConfig || createAgentAvatar({
+                                        agentId: linkedAgentObj.key || linkedAgentObj.name,
+                                        name: linkedAgentObj.name,
+                                        role: linkedAgentObj.role,
+                                        gender: linkedAgentObj.character?.gender || (linkedAgentObj.name?.toLowerCase().includes("carlos") ? "male" : "female"),
+                                      })}
+                                      renderStyle="chibi_25d"
+                                      state={isRowActive ? "WORKING" : "IDLE"}
+                                      size="sm"
+                                      cropFocus="portrait"
+                                      showAura={false}
+                                      showStatusBadge={false}
+                                      showBrandingLayer={false}
+                                    />
+                                  ) : (
+                                    <WhatsappLogo weight="fill" className={cn("h-5 w-5", isOnline ? "text-emerald-400" : "text-muted-foreground")} />
+                                  )}
                                 </div>
                                 <span
                                   className={cn(
-                                    "absolute -bottom-1 -right-1 h-3.5 w-3.5 rounded-full ring-2 ring-card",
-                                    isActive ? "bg-emerald-500 shadow-glow" : "bg-amber-500"
+                                    "absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-card",
+                                    isOnline ? "bg-emerald-500" : "bg-amber-500"
                                   )}
+                                  title={isOnline ? "WhatsApp Online" : "WhatsApp Offline"}
                                 />
                               </div>
 
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <h3 className="font-display text-base font-bold text-foreground truncate">
-                                    {agent.name}
-                                  </h3>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-display text-sm font-bold text-foreground truncate">
+                                    {row.name || sid}
+                                  </span>
+                                  {row.phone && (
+                                    <span className="text-[11px] font-mono text-muted-foreground">
+                                      {row.phone}
+                                    </span>
+                                  )}
                                   <Badge
                                     variant="outline"
-                                    className="text-[11px] px-2 py-0 border-emerald-500/30 text-emerald-400 bg-emerald-500/10 font-medium"
+                                    className={cn(
+                                      "text-[10px] px-1.5 py-0 font-semibold",
+                                      isOnline
+                                        ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10"
+                                        : "border-amber-500/40 text-amber-400 bg-amber-500/10"
+                                    )}
                                   >
-                                    {agent.role || "Especialista em Vendas"}
+                                    {isOnline ? "Online" : "Offline"}
                                   </Badge>
+                                  {linkedAgentObj?.key && (() => {
+                                    const fullAgent = agents.find((a) => a.key === linkedAgentObj.key);
+                                    if (!fullAgent) return null;
+                                    const rowPresence = getPresence(fullAgent, { sessionId: sid, status: liveStatus }, isRowActive);
+                                    return (
+                                      <Badge
+                                        variant="outline"
+                                        data-testid={`connection-presence-${sid}`}
+                                        className={cn(
+                                          "text-[10px] px-1.5 py-0 font-medium",
+                                          isRowActive && isOnline
+                                            ? "border-cyan-500/40 text-cyan-300 bg-cyan-500/10"
+                                            : "border-border/60 text-muted-foreground bg-background/50"
+                                        )}
+                                      >
+                                        {rowPresence.label}
+                                      </Badge>
+                                    );
+                                  })()}
                                 </div>
 
-                                {/* Integrated Store & WhatsApp Chips */}
-                                <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                                  {/* Store Chip (Clickable to change store) */}
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleOpenStoreAssign(agent);
-                                    }}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-semibold border hover:opacity-80 transition-all cursor-pointer select-none"
-                                    style={{
-                                      borderColor: `${storePrimaryColor}55`,
-                                      backgroundColor: `${storePrimaryColor}15`,
-                                      color: storePrimaryColor,
-                                    }}
-                                    title="Clique para transferir ou vincular este atendente a uma loja"
-                                  >
-                                    <Storefront weight="fill" className="h-3.5 w-3.5 shrink-0" />
-                                    <span className="truncate max-w-[180px] font-semibold">{assignedStore?.name || "Sem loja vinculada"}</span>
-                                    <ArrowsClockwise className="h-2.5 w-2.5 opacity-60 ml-0.5" />
-                                  </button>
-
-                                  {/* WhatsApp Chips (Support multiple numbers) */}
-                                  {allAssignedSessions.length > 0 ? (
-                                    allAssignedSessions.map((sess: any) => {
-                                      const isConn = sess.status === "connected" || sess.status === "open";
-                                      return (
-                                        <div
-                                          key={sess.sessionId}
-                                          className={cn(
-                                            "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-medium border",
-                                            isConn
-                                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                                              : "border-amber-500/40 bg-amber-500/10 text-amber-300"
-                                          )}
-                                          title={`WhatsApp: ${sess.sessionName || sess.sessionId}`}
-                                        >
-                                          <WhatsappLogo
-                                            weight="fill"
-                                            className={cn("h-3.5 w-3.5 shrink-0", isConn ? "text-emerald-400" : "text-amber-400")}
-                                          />
-                                          <span className="truncate max-w-[150px]">
-                                            {sess.phone || sess.sessionName || sess.sessionId}
-                                          </span>
-                                          <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", isConn ? "bg-emerald-400 animate-pulse" : "bg-amber-400")} />
-                                        </div>
-                                      );
-                                    })
-                                  ) : (
-                                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-medium border border-border/60 bg-muted/30 text-muted-foreground">
-                                      <WhatsappLogo weight="fill" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                      <span className="italic text-[11px]">Sem WhatsApp</span>
-                                    </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                                  <span data-testid={`connection-store-${sid}`} className="inline-flex items-center gap-1 truncate max-w-[220px]">
+                                    <Storefront weight="fill" className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                                    <span className="truncate">{linkedStoreObj?.name || "Sem loja vinculada"}</span>
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 truncate max-w-[220px]">
+                                    <Headset weight="fill" className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                                    <span className="truncate">{linkedAgentObj?.name || "Sem atendente"}</span>
+                                  </span>
+                                  {row.ownerUsername && (
+                                    <span className="text-[11px] text-muted-foreground/80">
+                                      Dono: {row.ownerUsername}
+                                    </span>
                                   )}
                                 </div>
                               </div>
                             </div>
 
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "text-[10px] uppercase font-bold px-2 py-0.5 shrink-0",
-                                isActive
-                                  ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/15"
-                                  : "border-amber-500/40 text-amber-400 bg-amber-500/15"
+                            {/* Right: Admin selectors + Toggle + Configure */}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {isAdmin && (
+                                <>
+                                  <select
+                                    aria-label={`Atendente do WhatsApp ${row.name || sid}`}
+                                    value={row.attendant?.key || ""}
+                                    disabled={isAssigning}
+                                    onChange={(e) => void handleAssignConnectionAttendant(sid, e.target.value)}
+                                    className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer w-full sm:w-auto sm:max-w-[170px]"
+                                  >
+                                    <option value="">Sem atendente</option>
+                                    {agents.map((ag: any) => (
+                                      <option key={ag.key} value={ag.key}>
+                                        {ag.name}
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  <select
+                                    aria-label={`Loja do WhatsApp ${row.name || sid}`}
+                                    value={row.store?.id || ""}
+                                    disabled={isAssigning}
+                                    onChange={(e) => void handleChangeConnectionStore(sid, e.target.value)}
+                                    className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer w-full sm:w-auto sm:max-w-[170px]"
+                                  >
+                                    <option value="">Sem loja</option>
+                                    {stores.map((st: any) => (
+                                      <option key={st.id} value={st.id}>
+                                        {st.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </>
                               )}
-                            >
-                              {presence.label}
-                            </Badge>
-                          </div>
 
-                          {/* Summarized Visual KPI Chips */}
-                          <div className="grid grid-cols-3 gap-2 pt-1">
-                            <div className="flex items-center gap-2 p-2 rounded-xl bg-background/50 border border-border/50">
-                              <div className="p-1 rounded-lg bg-emerald-500/10 text-emerald-400 shrink-0">
-                                <ChatCircleText weight="bold" className="h-3.5 w-3.5" />
-                              </div>
-                              <div className="min-w-0">
-                                <span className="text-[10px] text-muted-foreground block truncate">WhatsApps</span>
-                                <span className="text-xs font-bold text-foreground font-mono">{agent.sessionIds?.length ?? 0}</span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 p-2 rounded-xl bg-background/50 border border-border/50">
-                              <div className="p-1 rounded-lg bg-cyan-500/10 text-cyan-400 shrink-0">
-                                <Clock weight="bold" className="h-3.5 w-3.5" />
-                              </div>
-                              <div className="min-w-0">
-                                <span className="text-[10px] text-muted-foreground block truncate">Conexão</span>
-                                <span className="text-xs font-bold text-foreground">{assignedSession ? (isConnected ? "Online" : "Offline") : "—"}</span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 p-2 rounded-xl bg-background/50 border border-border/50">
-                              <div className="p-1 rounded-lg bg-emerald-500/10 text-emerald-400 shrink-0">
-                                <TrendUp weight="bold" className="h-3.5 w-3.5" />
-                              </div>
-                              <div className="min-w-0">
-                                <span className="text-[10px] text-muted-foreground block truncate">Atendente</span>
-                                <span className="text-xs font-bold text-foreground">{isActive ? "Habilitado" : "Pausado"}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Quick Actions Bar */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/40">
-                            <div className="flex items-center gap-1.5 flex-wrap">
                               <Button
+                                type="button"
                                 variant="outline"
                                 size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setAvatarEditorAgent(agent);
-                                }}
-                                className="h-7 text-[11px] px-2.5 rounded-lg gap-1 border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200 font-semibold shadow-xs"
-                                title="Abrir ZAI Avatar Studio para personalizar corpo, roupas, cabelo e loja DNA"
+                                data-testid={`connection-ai-toggle-${sid}`}
+                                disabled={isToggling || !row.attendant?.key}
+                                onClick={() => void handleToggleConnectionAI(sid, !isRowActive)}
+                                className={cn(
+                                  "h-8 px-3 rounded-xl text-xs font-bold gap-1.5 transition-all",
+                                  isRowActive
+                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-amber-500/15 hover:border-amber-500/40 hover:text-amber-300"
+                                    : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-emerald-500/15 hover:border-emerald-500/40 hover:text-emerald-300"
+                                )}
+                                title={!row.attendant?.key ? "Vincule um atendente para ativar" : (isRowActive ? "Pausar IA neste WhatsApp" : "Ativar IA neste WhatsApp")}
                               >
-                                <TShirt weight="bold" className="h-3.5 w-3.5 text-emerald-400" />
-                                <span>Avatar Studio</span>
+                                {isRowActive ? <Play weight="fill" className="h-3 w-3 text-emerald-400" /> : <Pause weight="fill" className="h-3 w-3 text-amber-400" />}
+                                <span>{isRowActive ? "Ativo" : "Pausado"}</span>
                               </Button>
 
                               <Button
+                                type="button"
                                 variant="outline"
                                 size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenReassign(agent);
+                                disabled={!linkedAgentObj}
+                                onClick={() => {
+                                  if (linkedAgentObj) {
+                                    selectWhatsApp(sid);
+                                    openAgentConfig(linkedAgentObj);
+                                  }
                                 }}
-                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-border/60 hover:border-emerald-500/40 text-foreground"
-                                title="Trocar ou vincular número WhatsApp"
+                                className="h-8 px-2.5 rounded-xl text-xs gap-1 border-border/60 text-muted-foreground hover:text-foreground"
+                                title="Configurar IA deste atendente"
                               >
-                                <ArrowsLeftRight className="h-3 w-3 text-emerald-400" />
-                                <span>{assignedSession ? "Trocar WhatsApp" : "Vincular WhatsApp"}</span>
-                              </Button>
-
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenStoreAssign(agent);
-                                }}
-                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-border/60 hover:border-emerald-500/40 text-foreground"
-                                title="Transferir ou vincular a uma loja"
-                              >
-                                <Storefront weight="bold" className="h-3 w-3 text-emerald-400" />
-                                <span>Trocar Loja</span>
-                              </Button>
-
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setCustomizerAgent(agent);
-                                }}
-                                className="h-7 text-[11px] px-2 rounded-lg gap-1 border-border/60 text-muted-foreground hover:text-foreground"
-                                title="Configurar personalidade e IA"
-                              >
-                                <Sliders className="h-3 w-3" />
+                                <Sliders className="h-3.5 w-3.5" />
                                 <span>Configurar IA</span>
                               </Button>
                             </div>
-
-                            <div className="flex items-center gap-1">
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleActive(agent);
-                                }}
-                                className={cn(
-                                  "h-7 text-[11px] px-2.5 rounded-lg gap-1 font-bold transition-all shadow-xs",
-                                  isActive
-                                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-amber-500/20 hover:border-amber-500/40 hover:text-amber-300"
-                                    : "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-emerald-500/20 hover:border-emerald-500/40 hover:text-emerald-300"
-                                )}
-                                title={isActive ? "Clique para pausar o atendente" : "Clique para ativar o atendente"}
-                                disabled={pendingAgent !== null}
-                              >
-                                {isActive ? <Pause className="h-3 w-3 text-emerald-400" /> : <Play className="h-3 w-3 text-amber-400" />}
-                                <span>{isActive ? "Pausar" : "Ativar"}</span>
-                              </Button>
-
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDuplicate(agent);
-                                }}
-                                className="h-7 w-7 p-0 rounded-lg border-border/60 text-muted-foreground hover:text-foreground"
-                                title="Duplicar atendente"
-                              >
-                                <Copy className="h-3 w-3" />
-                              </Button>
-
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDelete(agent);
-                                }}
-                                className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                                title="Excluir atendente"
-                              >
-                                <Trash className="h-3.5 w-3.5" />
-                              </Button>
-                            </div>
                           </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
-                </div>
-              )}
+                        );
+                      })}
+                    </div>
 
-              {totalOpCardPages > 1 && (
-                <div className="flex justify-center pt-2">
-                  <Pagination
-                    currentPage={opCardPage}
-                    totalPages={totalOpCardPages}
-                    pageSize={OP_CARDS_PER_PAGE}
-                    onPageChange={setOpCardPage}
-                  />
-                </div>
-              )}
+                    {/* Compact Attendants Management Strip (Admin only) */}
+                    {isAdmin && agents.length > 0 && (
+                      <div className="pt-2 border-t border-border/40 space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                          Atendentes Cadastrados ({agents.length})
+                        </p>
+                        <div className="space-y-1.5">
+                          {agents.map((agent: any) => {
+                            const anyActive = connectionOverview.some(
+                              (c) => c.attendant?.key === agent.key && c.aiActive
+                            ) || agent.active !== false;
+                            return (
+                              <div
+                                key={agent.key}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-background/40 px-3 py-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-xs font-semibold text-foreground truncate">{agent.name}</span>
+                                  <span className="text-[11px] text-muted-foreground truncate">
+                                    ({agent.role || "Especialista"})
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={pendingAgent !== null}
+                                    onClick={() => handleToggleActive(agent)}
+                                    className="h-7 px-2 rounded-lg text-[11px] gap-1 border-border/60"
+                                  >
+                                    {anyActive ? <Pause className="h-3 w-3 text-amber-400" /> : <Play className="h-3 w-3 text-emerald-400" />}
+                                    <span>{anyActive ? "Pausar tudo" : "Ativar tudo"}</span>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setAvatarEditorAgent(agent)}
+                                    className="h-7 px-2 rounded-lg text-[11px] gap-1 border-emerald-500/40 text-emerald-300"
+                                  >
+                                    <TShirt className="h-3 w-3" />
+                                    <span>Avatar Studio</span>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => handleDuplicate(agent)}
+                                    className="h-7 w-7 p-0 rounded-lg border-border/60 text-muted-foreground hover:text-foreground"
+                                    title="Duplicar atendente"
+                                  >
+                                    <Copy className="h-3 w-3" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleDelete(agent)}
+                                    className="h-7 w-7 p-0 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                    title="Excluir atendente"
+                                  >
+                                    <Trash className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {!selectedWhatsApp && assignmentConflicts.length > 0 && (
                 <section role="alert" className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
@@ -5526,272 +5500,6 @@ export default function AttendantsPage() {
           </>
         )}
       </main>
-
-      {/* ================= MODAL: VINCULAR NÚMERO WHATSAPP ================= */}
-      <Dialog open={reassignModalOpen} onOpenChange={setReassignModalOpen}>
-        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl">
-          <DialogHeader>
-            <div className="flex items-center gap-3 mb-1">
-              <AgentAvatarPortrait
-                avatarConfig={reassignAgent?.avatarConfig}
-                name={reassignAgent?.name || "Atendente"}
-                state={reassignAgent?.active === false ? "IDLE" : "WORKING"}
-                className="h-11 w-11 rounded-xl border border-emerald-500/40 bg-black/40"
-              />
-              <div className="min-w-0">
-                <DialogTitle className="font-display text-base truncate">
-                  Vincular & Status — {reassignAgent?.name}
-                </DialogTitle>
-                <DialogDescription className="text-xs">
-                  Ative, desative e vincule o atendente à Loja e ao WhatsApp.
-                </DialogDescription>
-              </div>
-            </div>
-          </DialogHeader>
-
-          <div className="space-y-3 py-2">
-            {/* Status do Atendente: Ativar ou Pausar */}
-            <div className="space-y-1.5 p-3 rounded-xl border border-border/70 bg-background/50">
-              <Label className="text-xs font-semibold text-foreground flex items-center justify-between">
-                <span>Status de Atendimento</span>
-                <span className={cn("text-[10px] font-bold uppercase", reassignActive ? "text-emerald-400" : "text-amber-400")}>
-                  {reassignActive ? "Habilitado (Ativo)" : "Desabilitado (Pausado)"}
-                </span>
-              </Label>
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setReassignActive(true)}
-                  className={cn(
-                    "flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer",
-                    reassignActive
-                      ? "bg-emerald-500/20 border-emerald-500/60 text-emerald-300 ring-1 ring-emerald-500/40 shadow-xs"
-                      : "bg-background/40 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
-                  )}
-                >
-                  <Play className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>ATIVADO</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setReassignActive(false)}
-                  className={cn(
-                    "flex items-center justify-center gap-2 py-2 px-3 rounded-xl border text-xs font-bold transition-all cursor-pointer",
-                    !reassignActive
-                      ? "bg-amber-500/20 border-amber-500/60 text-amber-300 ring-1 ring-amber-500/40 shadow-xs"
-                      : "bg-background/40 border-border/60 text-muted-foreground hover:bg-card hover:text-foreground"
-                  )}
-                >
-                  <Pause className="h-3.5 w-3.5 text-amber-400" />
-                  <span>PAUSADO</span>
-                </button>
-              </div>
-              <p className="text-[10px] text-muted-foreground pt-0.5">
-                {reassignActive
-                  ? "✓ O atendente responderá automaticamente aos clientes deste WhatsApp."
-                  : "⚠ Atendente pausado. Mensagens recebidas não serão respondidas pela IA."}
-              </p>
-            </div>
-
-            {/* Vínculo de Loja */}
-            {stores.length > 0 && (
-              <div className="space-y-1.5 p-3 rounded-xl border border-border/70 bg-background/50">
-                <Label className="text-xs font-semibold text-foreground flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Storefront className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Loja de Atendimento</span>
-                  </span>
-                  <span className="text-[10px] text-muted-foreground font-mono">
-                    {stores.find((s) => s.id === reassignStoreId)?.name || "Sem loja"}
-                  </span>
-                </Label>
-                <select
-                  value={reassignStoreId}
-                  onChange={(e) => setReassignStoreId(e.target.value)}
-                  className="w-full h-8 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                >
-                  <option value="">Sem Loja Específica (Standby / Isolado)</option>
-                  {stores.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.name} ({st.segment || "Geral"})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Selecione o Número / Conexão</Label>
-              <div className="space-y-2 max-h-56 overflow-y-auto">
-                <button
-                  type="button"
-                  onClick={() => setSelectedSessionForReassign("")}
-                  className={cn(
-                    "w-full text-left p-3 rounded-xl border text-xs transition-all",
-                    selectedSessionForReassign === ""
-                      ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
-                      : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
-                  )}
-                >
-                  <p className="font-semibold text-foreground">Nenhum número (Deixar em espera)</p>
-                  <p className="text-[11px] text-muted-foreground">Remove os vínculos com WhatsApp. Vincule um número antes de ativar o atendimento.</p>
-                </button>
-
-                {sessions.map((sess) => {
-                  const id = sess.sessionId || sess.id;
-                  const isSelected = selectedSessionForReassign === id;
-                  const isConnected = sess.status === "connected" || sess.connected;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setSelectedSessionForReassign(id)}
-                      className={cn(
-                        "w-full text-left p-3 rounded-xl border text-xs transition-all flex items-center justify-between gap-3",
-                        isSelected
-                          ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
-                          : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
-                      )}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <WhatsappLogo weight="fill" className="h-3.5 w-3.5 text-emerald-400" />
-                          <p className="font-semibold text-foreground truncate">{sess.sessionName || sess.name || id}</p>
-                        </div>
-                        <p className="text-[11px] text-muted-foreground font-mono">{sess.phone || id}</p>
-                      </div>
-
-                      <Badge variant="outline" className={cn("text-[9px] uppercase font-bold", isConnected ? "text-emerald-400 border-emerald-500/30" : "text-muted-foreground")}>
-                        {isConnected ? "Conectado" : "Offline"}
-                      </Badge>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setReassignModalOpen(false)} className="rounded-xl">
-              Cancelar
-            </Button>
-            <Button
-              onClick={handleSaveReassign}
-              disabled={isReassigning}
-              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
-            >
-              {isReassigning ? "Salvando..." : "Salvar Vínculo"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* ================= MODAL: VINCULAR OU TROCAR DE LOJA ================= */}
-      <Dialog open={storeAssignModalOpen} onOpenChange={setStoreAssignModalOpen}>
-        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl">
-          <DialogHeader>
-            <div className="flex items-center gap-3 mb-1">
-              <div className="h-11 w-11 rounded-xl bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                <Storefront weight="fill" className="h-6 w-6 text-emerald-400" />
-              </div>
-              <div className="min-w-0">
-                <DialogTitle className="font-display text-base truncate">
-                  Trocar / Vincular Loja — {storeAssignAgent?.name}
-                </DialogTitle>
-                <DialogDescription className="text-xs">
-                  Transfira o atendente entre lojas ou deixe-o em standby.
-                </DialogDescription>
-              </div>
-            </div>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">Selecione a Loja de Operação</Label>
-              <div className="space-y-2 max-h-56 overflow-y-auto">
-                <button
-                  type="button"
-                  onClick={() => setSelectedStoreForAssign("")}
-                  className={cn(
-                    "w-full text-left p-3 rounded-xl border text-xs transition-all",
-                    selectedStoreForAssign === ""
-                      ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
-                      : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
-                  )}
-                >
-                  <p className="font-semibold text-foreground">Sem Loja (Desvinculado / Standby)</p>
-                  <p className="text-[11px] text-muted-foreground">O atendente fica pausado e não opera em nenhuma loja específica.</p>
-                </button>
-
-                {stores.map((st) => {
-                  const isSelected = selectedStoreForAssign === st.id;
-                  const storeColor = st.settings?.primaryColor || st.branding?.primaryColor || "#10b981";
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => setSelectedStoreForAssign(st.id)}
-                      className={cn(
-                        "w-full text-left p-3 rounded-xl border text-xs transition-all flex items-center justify-between gap-3",
-                        isSelected
-                          ? "bg-card border-emerald-500/50 text-foreground ring-1 ring-emerald-500/30"
-                          : "bg-background/40 border-border/50 text-muted-foreground hover:bg-card"
-                      )}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <Storefront weight="fill" className="h-3.5 w-3.5" style={{ color: storeColor }} />
-                          <p className="font-semibold text-foreground truncate">{st.name}</p>
-                        </div>
-                        <p className="text-[11px] text-muted-foreground">{st.segment || "Comércio Geral"}</p>
-                      </div>
-
-                      <Badge
-                        variant="outline"
-                        className="text-[9px] uppercase font-bold shrink-0"
-                        style={{ borderColor: `${storeColor}60`, color: storeColor }}
-                      >
-                        {isSelected ? "Selecionada" : "Disponível"}
-                      </Badge>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Ativação na nova loja */}
-            <div className="p-3 rounded-xl border border-border/60 bg-background/50 flex items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <span className="text-xs font-semibold text-foreground block">Ativar atendente nesta loja</span>
-                <span className="text-[11px] text-muted-foreground block">
-                  Desativa da loja anterior e ativa na nova loja automaticamente.
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                id="activate-new-store"
-                checked={activateInNewStore}
-                onChange={(e) => setActivateInNewStore(e.target.checked)}
-                className="h-4 w-4 rounded border-border text-emerald-500 focus:ring-emerald-400 cursor-pointer"
-              />
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" onClick={() => setStoreAssignModalOpen(false)} className="rounded-xl">
-              Cancelar
-            </Button>
-            <Button
-              onClick={handleSaveStoreChange}
-              disabled={isStoreAssigning}
-              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white"
-            >
-              {isStoreAssigning ? "Salvando..." : "Salvar Vínculo de Loja"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* ================= MODAL: CONFIRMAÇÃO DE EXCLUSÃO DE ATENDENTE ================= */}
       <Dialog open={deleteConfirmModalOpen} onOpenChange={setDeleteConfirmModalOpen}>

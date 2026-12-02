@@ -314,8 +314,8 @@ describe("Comprehensive Attendants Frontend Simulation & Render Validation", () 
     expect(container?.textContent).toContain("Ana");
     expect(container?.textContent).toContain("Atendimento & SAC");
 
-    // Check presence of rendered avatar elements
-    const avatarCanvasesOrDivs = container?.querySelectorAll(".h-12.w-12");
+    // Check presence of rendered avatar cards
+    const avatarCanvasesOrDivs = container?.querySelectorAll("[data-attendant-card]");
     expect(avatarCanvasesOrDivs?.length).toBeGreaterThanOrEqual(2);
 
     // Verify online / active tags
@@ -326,7 +326,7 @@ describe("Comprehensive Attendants Frontend Simulation & Render Validation", () 
     await renderWithRouter("/attendants");
 
     // Click on Ana's card
-    const anaCard = container?.querySelector('[data-agent-key="ana"]') as HTMLElement;
+    const anaCard = container?.querySelector('[data-attendant-card="ana"]') as HTMLElement;
     expect(anaCard).toBeTruthy();
 
     await act(async () => {

@@ -446,13 +446,6 @@ async function setAgentActive(agentKey, active, tenantId) {
     if (index < 0) throw new Error('Atendente não encontrado.');
     const previous = all[index];
 
-    let sessionIds = all[index].sessionIds;
-    if (isActive && (!Array.isArray(sessionIds) || sessionIds.length === 0)) {
-      const rows = (await client.query('SELECT session_id FROM sessions WHERE company_id=$1', [normalizedTenantId])).rows;
-      sessionIds = rows.length > 0 ? [rows[0].session_id] : ['main'];
-      all[index].sessionIds = sessionIds;
-    }
-
     const next = normalizeAgent({
       ...all[index],
       active: isActive,
@@ -462,23 +455,252 @@ async function setAgentActive(agentKey, active, tenantId) {
     });
     all[index] = next;
     await require('../../../data/repositories/attendantRepository').syncAgent(normalizedTenantId, next, previous, client);
+    await client.query(
+      `UPDATE connection_attendant_assignments
+       SET ai_active = $3, updated_at = NOW()
+       WHERE company_id = $1
+         AND attendant_id = (SELECT id FROM digital_attendants WHERE company_id = $1 AND key = $2 LIMIT 1)`,
+      [normalizedTenantId, agentKey, isActive]
+    );
     return next;
   }, 'status_toggle');
 
-  const { setAIEnabled } = require('../../../infrastructure/config/aiToggle');
-  await setAIEnabled(isActive, normalizedTenantId).catch(() => {});
-
-  const systemSettingsRepository = require('../../../data/repositories/systemSettingsRepository');
-  await systemSettingsRepository.setSetting('ai_enabled', String(isActive)).catch(() => {});
+  if (isActive) {
+    const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+    const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+    if (!globalEnabled) {
+      await setAIEnabled(true, normalizedTenantId).catch(() => {});
+    }
+  }
 
   const io = global.io;
   if (io) {
     io.emit('ai_agent:updated', { agent: updatedAgent, tenantId: normalizedTenantId });
     io.emit('agent:status', { agentKey, active: isActive, status: isActive ? 'active' : 'paused' });
-    io.emit('ai:status', { enabled: isActive, active: isActive });
   }
 
   return updatedAgent;
+}
+
+async function setAgentConnectionActive(companyId, sessionId, active) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanSessionId) throw new Error('Conexão WhatsApp obrigatória.');
+  const isActive = Boolean(active);
+
+  const { query } = require('../../../infrastructure/config/database');
+  const updated = (await query(
+    `UPDATE connection_attendant_assignments ca
+     SET ai_active = $3, updated_at = NOW()
+     FROM digital_attendants da
+     WHERE ca.company_id = $1
+       AND ca.session_id = $2
+       AND ca.is_primary = true
+       AND da.company_id = ca.company_id
+       AND da.id = ca.attendant_id
+     RETURNING ca.session_id, ca.ai_active, da.key AS attendant_key`,
+    [normalizedTenantId, cleanSessionId, isActive]
+  )).rows[0];
+
+  if (!updated) {
+    throw new Error('Este WhatsApp não tem atendente responsável.');
+  }
+
+  if (isActive) {
+    const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+    const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+    if (!globalEnabled) {
+      await setAIEnabled(true, normalizedTenantId).catch(() => {});
+    }
+  }
+
+  const io = global.io;
+  if (io) {
+    io.emit('ai_agent:connection_status', {
+      tenantId: normalizedTenantId,
+      sessionId: cleanSessionId,
+      active: isActive,
+      attendantKey: updated.attendant_key,
+    });
+  }
+
+  return {
+    success: true,
+    sessionId: cleanSessionId,
+    active: isActive,
+    attendantKey: updated.attendant_key,
+  };
+}
+
+async function cloneStoreAndProducts(client, normalizedTenantId, sourceStoreId, suffixLabel) {
+  const crypto = require('crypto');
+  const srcStore = (await client.query(
+    `SELECT * FROM ai_stores WHERE company_id = $1 AND id = $2 LIMIT 1`,
+    [normalizedTenantId, sourceStoreId]
+  )).rows[0];
+  if (!srcStore) return null;
+
+  const newStoreId = `store_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  const cleanSuffix = String(suffixLabel || '').trim() || newStoreId;
+  const newStoreName = `${srcStore.name} – ${cleanSuffix}`.slice(0, 120);
+
+  await client.query(
+    `INSERT INTO ai_stores (
+       company_id, id, name, segment, address, phone, website, business_hours,
+       policies, catalog_summary, knowledge, theme_color, attendant_name, attendant_role,
+       attendant_config, settings
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb)`,
+    [
+      normalizedTenantId,
+      newStoreId,
+      newStoreName,
+      srcStore.segment || '',
+      srcStore.address || '',
+      srcStore.phone || '',
+      srcStore.website || '',
+      srcStore.business_hours || '',
+      srcStore.policies || '',
+      srcStore.catalog_summary || '',
+      srcStore.knowledge || '',
+      srcStore.theme_color || '#10b981',
+      srcStore.attendant_name || '',
+      srcStore.attendant_role || 'Assistente de Vendas',
+      JSON.stringify(srcStore.attendant_config || {}),
+      JSON.stringify(srcStore.settings || {}),
+    ]
+  );
+
+  const srcProducts = (await client.query(
+    `SELECT * FROM products WHERE company_id = $1 AND store_id = $2`,
+    [normalizedTenantId, sourceStoreId]
+  )).rows;
+
+  for (const prod of srcProducts) {
+    const newProdId = `prod_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const cols = Object.keys(prod).filter((c) => !['id', 'created_at', 'updated_at'].includes(c));
+    const colNames = ['id', ...cols, 'created_at', 'updated_at'];
+    const placeholders = ['$1', ...cols.map((_, idx) => `$${idx + 2}`), 'NOW()', 'NOW()'];
+    const values = [
+      newProdId,
+      ...cols.map((c) => (c === 'store_id' ? newStoreId : c === 'company_id' ? normalizedTenantId : prod[c])),
+    ];
+    await client.query(
+      `INSERT INTO products (${colNames.join(', ')}) VALUES (${placeholders.join(', ')})`,
+      values
+    );
+  }
+
+  return newStoreId;
+}
+
+async function applyAgentTemplateToSession(companyId, sourceKey, targetSessionId, { copyStore = true, actor = {} } = {}) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSourceKey = String(sourceKey || '').trim().toLowerCase();
+  const cleanTargetSession = String(targetSessionId || '').trim();
+  if (!cleanSourceKey) throw new Error('Atendente molde obrigatório.');
+  if (!cleanTargetSession) throw new Error('Conexão WhatsApp de destino obrigatória.');
+
+  let resolvedStoreId = null;
+  const clonedAgent = await mutateAgents(normalizedTenantId, async (agents, client) => {
+    await require('../../../../services/aiMemoryEngine').assertSession(normalizedTenantId, cleanTargetSession, client);
+    const source = agents.find((a) => String(a.key || '').toLowerCase() === cleanSourceKey);
+    if (!source) throw new Error('Atendente molde não encontrado.');
+
+    const targetSessRow = (await client.query(
+      `SELECT session_name FROM sessions WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+      [normalizedTenantId, cleanTargetSession]
+    )).rows[0];
+    const targetSessionLabel = String(targetSessRow?.session_name || cleanTargetSession).trim();
+
+    const targetProfile = (await client.query(
+      `SELECT store_id FROM session_ai_profiles WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+      [normalizedTenantId, cleanTargetSession]
+    )).rows[0];
+    resolvedStoreId = targetProfile?.store_id || null;
+
+    if (copyStore) {
+      let sourceStoreId = null;
+      const sourcePrimarySession = Array.isArray(source.sessionIds) && source.sessionIds[0] ? source.sessionIds[0] : null;
+      if (sourcePrimarySession) {
+        const srcProf = (await client.query(
+          `SELECT store_id FROM session_ai_profiles WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+          [normalizedTenantId, sourcePrimarySession]
+        )).rows[0];
+        sourceStoreId = srcProf?.store_id || null;
+      }
+      sourceStoreId = sourceStoreId || source.storeId || null;
+
+      if (sourceStoreId) {
+        const clonedStoreId = await cloneStoreAndProducts(client, normalizedTenantId, sourceStoreId, targetSessionLabel);
+        if (clonedStoreId) resolvedStoreId = clonedStoreId;
+      }
+    }
+
+    const crypto = require('crypto');
+    const actorName = String(actor?.username || actor?.name || 'system').slice(0, 120);
+    const nextKey = crypto.randomUUID();
+    const cloned = normalizeAgent({
+      ...source,
+      key: nextKey,
+      name: `${source.name} – ${targetSessionLabel}`.slice(0, 100),
+      sessionIds: [cleanTargetSession],
+      storeId: resolvedStoreId,
+      active: true,
+      status: 'active',
+      isPlatformAssistant: false,
+      systemPromptVersion: 1,
+      updatedBy: actorName,
+    });
+
+    await preserveSessionOwnership(agents, cloned, cleanTargetSession, normalizedTenantId, client, true);
+    if (resolvedStoreId) {
+      await client.query(
+        `INSERT INTO session_ai_profiles (company_id, session_id, store_id, segment, service_type, evolution_mode)
+         VALUES ($1, $2, $3, $4, $5, 'limited')
+         ON CONFLICT (company_id, session_id) DO UPDATE SET store_id = EXCLUDED.store_id`,
+        [normalizedTenantId, cleanTargetSession, resolvedStoreId, cloned.segment || '', cloned.role || '']
+      );
+    }
+
+    agents.push(cloned);
+    const attendantRepo = require('../../../data/repositories/attendantRepository');
+    const attendant = await attendantRepo.upsertAttendant(normalizedTenantId, {
+      ...cloned,
+      avatar_url: cloned.avatar,
+      avatar_config: cloned.avatarConfig,
+    }, client);
+    if (resolvedStoreId) {
+      await attendantRepo.assignToStore(normalizedTenantId, resolvedStoreId, attendant.id, false, client);
+    }
+    await attendantRepo.assignToConnection(normalizedTenantId, cleanTargetSession, attendant.id, resolvedStoreId, true, client);
+    await client.query(
+      `UPDATE connection_attendant_assignments
+       SET ai_active = true, updated_at = NOW()
+       WHERE company_id = $1 AND session_id = $2 AND attendant_id = $3`,
+      [normalizedTenantId, cleanTargetSession, attendant.id]
+    );
+
+    return cloned;
+  }, 'template_clone', { actor });
+
+  const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+  const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+  if (!globalEnabled) {
+    await setAIEnabled(true, normalizedTenantId).catch(() => {});
+  }
+
+  const io = global.io;
+  if (io) {
+    io.emit('ai_agent:updated', { agent: clonedAgent, tenantId: normalizedTenantId });
+    io.emit('ai_agent:connection_status', {
+      tenantId: normalizedTenantId,
+      sessionId: cleanTargetSession,
+      active: true,
+      attendantKey: clonedAgent.key,
+    });
+  }
+
+  return { success: true, agent: clonedAgent, storeId: resolvedStoreId };
 }
 async function deleteAgent(agentKey,tenantId){
   return mutateAgents(tenantId,async(all,client)=>{
@@ -995,6 +1217,8 @@ const serviceExports = {
   equipAgentItem,
   unequipAgentItem,
   setAgentActive,
+  setAgentConnectionActive,
+  applyAgentTemplateToSession,
   updateAgent,
   listAgentVersions,
   restoreAgentVersion,

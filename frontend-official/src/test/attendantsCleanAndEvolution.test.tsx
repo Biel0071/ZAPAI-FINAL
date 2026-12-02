@@ -88,6 +88,13 @@ const apiMocks = vi.hoisted(() => ({
   }),
   createAIAgent: vi.fn().mockResolvedValue({ success: true, agent: { key: "nova-atendente", name: "Marina" } }),
   assignAttendantToConnection: vi.fn().mockResolvedValue({ success: true }),
+  getConnectionsOverview: vi.fn().mockResolvedValue({ success: true, connections: [] }),
+  setConnectionAIActive: vi.fn().mockResolvedValue({ success: true, sessionId: "default", active: false }),
+  setConnectionStore: vi.fn().mockResolvedValue({ success: true, sessionId: "default", storeId: "store-1" }),
+  applyAgentTemplateToConnection: vi.fn().mockResolvedValue({ success: true, agent: { key: "cloned", name: "Sofia – Wa 2" } }),
+  setConnectionOwner: vi.fn().mockResolvedValue({ success: true, sessionId: "default", ownerUserId: 10 }),
+  getAdminUsers: vi.fn().mockResolvedValue([{ id: 10, username: "operador", role: "user" }]),
+  getCompanyEntitlements: vi.fn().mockResolvedValue({ company: { id: "default", name: "Loja" }, numberLimit: null, modules: [], legacyAccess: true, license: null }),
   getAgentCapabilitiesMatrix: vi.fn().mockResolvedValue({ success: true, capabilities: [] }),
   getAgentFactoryTemplates: vi.fn().mockResolvedValue({ success: true, templates: [] }),
   getAgentVersions: vi.fn().mockResolvedValue({
@@ -217,13 +224,45 @@ import { NewAgentWizardModal } from "@/components/ai/NewAgentWizardModal";
 import { EvolutionQuestionsQueuePanel } from "@/components/ai/EvolutionQuestionsQueuePanel";
 import Memory from "@/pages/Memory";
 import Inbox from "@/pages/Inbox";
+import Connections from "@/pages/Connections";
 import { ActiveChatPane } from "@/pages/Inbox/components/ActiveChatPane";
 
 let root: Root;
 let container: HTMLDivElement;
 
+const OVERVIEW_FIXTURE = {
+  success: true,
+  connections: [
+    {
+      sessionId: "default",
+      name: "WhatsApp Loja",
+      phone: "+55 11 99999-0000",
+      status: "connected",
+      isOnline: true,
+      ownerUserId: 10,
+      ownerUsername: "operador",
+      store: { id: "store-1", name: "Loja Central" },
+      attendant: { key: "lucas", name: "Lucas", role: "Suporte Técnico" },
+      aiActive: true,
+    },
+    {
+      sessionId: "wa-2",
+      name: "WhatsApp Filial",
+      phone: "+55 11 88888-0000",
+      status: "disconnected",
+      isOnline: false,
+      ownerUserId: null,
+      ownerUsername: null,
+      store: null,
+      attendant: { key: "sofia", name: "Sofia", role: "Vendas & Atendimento" },
+      aiActive: false,
+    },
+  ],
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+  apiMocks.getConnectionsOverview.mockResolvedValue({ success: true, connections: [] });
   roleState.role = "user";
   roleState.isLoading = false;
   useAppStore.setState({ sessions: [], aiProgressByConversationId: {}, conversations: [] });
@@ -719,5 +758,148 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
 
     expect(document.querySelector('[data-testid="sandbox-timer-summary"]')?.textContent).toContain("320ms");
     expect(document.querySelector('[data-testid="sandbox-tokens-summary"]')?.textContent).toContain("120 tokens");
+  });
+
+  it("renders 1 row per WhatsApp without 'Todas as Lojas' and hides admin selectors for normal user", async () => {
+    apiMocks.getConnectionsOverview.mockResolvedValue(OVERVIEW_FIXTURE);
+    roleState.role = "user";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    expect(document.body.textContent).not.toContain("Todas as Lojas");
+    const list = document.querySelector('[data-testid="whatsapp-connections-list"]')!;
+    expect(list).not.toBeNull();
+    expect(list.querySelectorAll('[data-testid^="connection-row-"]').length).toBe(2);
+
+    // User cannot see admin attendant/store selects or Dados de IA scope select
+    expect(document.querySelector('select[aria-label="Escopo dos Dados de IA"]')).toBeNull();
+    expect(document.querySelector('select[aria-label^="Atendente do WhatsApp"]')).toBeNull();
+    expect(document.querySelector('select[aria-label^="Loja do WhatsApp"]')).toBeNull();
+  });
+
+  it("toggles per-WhatsApp AI active status and rolls back cleanly on API failure", async () => {
+    apiMocks.getConnectionsOverview.mockResolvedValue(OVERVIEW_FIXTURE);
+    roleState.role = "user";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    const toggleBtn = document.querySelector<HTMLButtonElement>('[data-testid="connection-ai-toggle-default"]')!;
+    expect(toggleBtn.textContent).toContain("Ativo");
+
+    apiMocks.setConnectionAIActive.mockRejectedValueOnce(new Error("Falha ao salvar"));
+    await act(async () => {
+      toggleBtn.click();
+    });
+    await flush();
+
+    expect(apiMocks.setConnectionAIActive).toHaveBeenCalledWith("default", false);
+    // Rolled back to "Ativo" on rejection
+    expect(document.querySelector('[data-testid="connection-ai-toggle-default"]')?.textContent).toContain("Ativo");
+
+    // Success flips state without error
+    apiMocks.setConnectionAIActive.mockResolvedValueOnce({ success: true, sessionId: "default", active: false });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="connection-ai-toggle-default"]')!.click();
+    });
+    await flush();
+    expect(apiMocks.setConnectionAIActive).toHaveBeenLastCalledWith("default", false);
+  });
+
+  it("shows Dados de IA scope selector and per-WhatsApp admin selectors for admin and passes sessionId/agentKey to getAIMetrics", async () => {
+    apiMocks.getConnectionsOverview.mockResolvedValue(OVERVIEW_FIXTURE);
+    roleState.role = "admin";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    expect(document.querySelector('select[aria-label^="Atendente do WhatsApp"]')).not.toBeNull();
+    expect(document.querySelector('select[aria-label^="Loja do WhatsApp"]')).not.toBeNull();
+
+    const scopeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Escopo dos Dados de IA"]')!;
+    expect(scopeSelect).not.toBeNull();
+
+    await act(async () => {
+      scopeSelect.value = "session:default";
+      scopeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(apiMocks.getAIMetrics).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "default", agentKey: undefined }),
+    );
+
+    await act(async () => {
+      scopeSelect.value = "agent:sofia";
+      scopeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(apiMocks.getAIMetrics).toHaveBeenLastCalledWith(
+      expect.objectContaining({ agentKey: "sofia", sessionId: undefined }),
+    );
+  });
+
+  it("shows 'Usar atendente como molde' on Connections only for admin", async () => {
+    apiMocks.getConnectionsOverview.mockResolvedValue(OVERVIEW_FIXTURE);
+    apiMocks.listSessions.mockResolvedValue([
+      { id: "default", sessionId: "default", name: "WhatsApp Loja", phone: "+55 11 99999-0000", status: "connected" },
+    ]);
+    useAppStore.setState({
+      sessions: [{ id: "default", name: "WhatsApp Loja", phone: "+55 11 99999-0000", status: "connected" }] as any,
+    });
+
+    roleState.role = "admin";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/connections"]}>
+          <TooltipProvider>
+            <Connections />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+    expect(document.body.textContent).toContain("Usar atendente como molde");
+    expect(document.querySelector('select[aria-label^="Dono do WhatsApp"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+
+    roleState.role = "user";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/connections"]}>
+          <TooltipProvider>
+            <Connections />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+    expect(document.body.textContent).not.toContain("Usar atendente como molde");
+    expect(document.querySelector('select[aria-label^="Dono do WhatsApp"]')).toBeNull();
   });
 });

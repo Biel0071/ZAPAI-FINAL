@@ -42,6 +42,7 @@ import { apiService, requestApiEndpoint, type SessionInfo } from "@/core/service
 import { notify } from "@/core/services/notifyService";
 import { reportFrontendIssue } from "@/core/runtime/services/frontendHealthService";
 import { useAppStore } from "@/state/stores/appStore";
+import { useUserRole } from "@/state/hooks/useUserRole";
 import { normalizeSession as backendNormalizeSession } from "@/core/services/normalizeSession";
 import { SafeRender } from "@/components/system/SafeRender";
 import { HistoryBootstrapPanel } from '@/components/evolution/HistoryBootstrapPanel';
@@ -165,6 +166,8 @@ function statusMeta(status: Session["status"]) {
 
 export default function Connections() {
   const navigate = useNavigate();
+  const { role } = useUserRole();
+  const isAdmin = role === "admin" || role === "master";
   const storeSessions = useAppStore((state) => state.sessions);
   const storeLastQr = useAppStore((state) => state.lastQr);
 
@@ -197,6 +200,14 @@ export default function Connections() {
   const sessionLoadInFlightRef = useRef(false);
 
   const [allAgents, setAllAgents] = useState<any[]>([]);
+  const [adminUsers, setAdminUsers] = useState<Array<{ id: number; username: string; role: string }>>([]);
+  const [overviewBySessionId, setOverviewBySessionId] = useState<Record<string, any>>({});
+  const [updatingOwnerSessionId, setUpdatingOwnerSessionId] = useState<string | null>(null);
+  const [templateModalSessionId, setTemplateModalSessionId] = useState<string | null>(null);
+  const [templateSourceKey, setTemplateSourceKey] = useState<string>("");
+  const [templateCopyStore, setTemplateCopyStore] = useState<boolean>(true);
+  const [isApplyingTemplate, setIsApplyingTemplate] = useState<boolean>(false);
+
   const fetchAgentsList = useCallback(async () => {
     try {
       const res = await apiService.getAIAgents();
@@ -206,9 +217,81 @@ export default function Connections() {
     } catch (_) { notify.error('Não foi possível carregar a lista de atendentes.'); }
   }, []);
 
+  const fetchAdminConnectionsMeta = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const [usersRes, overviewRes] = await Promise.all([
+        typeof apiService.getAdminUsers === "function" ? apiService.getAdminUsers() : Promise.resolve([]),
+        typeof apiService.getConnectionsOverview === "function"
+          ? apiService.getConnectionsOverview()
+          : Promise.resolve({ connections: [] }),
+      ]);
+      if (Array.isArray(usersRes)) {
+        setAdminUsers(usersRes.map((u: any) => ({ id: Number(u.id), username: String(u.username || u.email || u.id), role: String(u.role || "user") })));
+      }
+      const nextMap: Record<string, any> = {};
+      for (const row of overviewRes?.connections || []) {
+        if (row?.sessionId) nextMap[row.sessionId] = row;
+      }
+      setOverviewBySessionId(nextMap);
+    } catch (_) {
+      // silent background metadata load
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     fetchAgentsList();
   }, [fetchAgentsList]);
+
+  useEffect(() => {
+    void fetchAdminConnectionsMeta();
+  }, [fetchAdminConnectionsMeta]);
+
+  const handleChangeConnectionOwner = async (sessionId: string, rawUserId: string) => {
+    if (!isAdmin || updatingOwnerSessionId === sessionId || typeof apiService.setConnectionOwner !== "function") return;
+    const nextOwnerId = rawUserId ? Number(rawUserId) : null;
+    setUpdatingOwnerSessionId(sessionId);
+    try {
+      const res = await apiService.setConnectionOwner(sessionId, nextOwnerId);
+      if (res?.success === false) throw new Error("Não foi possível atualizar o dono deste WhatsApp.");
+      setOverviewBySessionId((prev) => ({
+        ...prev,
+        [sessionId]: { ...(prev[sessionId] || {}), ownerUserId: nextOwnerId },
+      }));
+      notify.success("Dono da conexão atualizado com sucesso.");
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao definir dono da conexão.");
+    } finally {
+      setUpdatingOwnerSessionId(null);
+    }
+  };
+
+  const handleOpenTemplateModal = (sessionId: string) => {
+    setTemplateModalSessionId(sessionId);
+    setTemplateSourceKey(allAgents[0]?.key || "");
+    setTemplateCopyStore(true);
+  };
+
+  const handleConfirmApplyTemplate = async () => {
+    if (!templateModalSessionId || !templateSourceKey || isApplyingTemplate) return;
+    if (typeof apiService.applyAgentTemplateToConnection !== "function") return;
+    setIsApplyingTemplate(true);
+    try {
+      const res = await apiService.applyAgentTemplateToConnection(
+        templateModalSessionId,
+        templateSourceKey,
+        templateCopyStore
+      );
+      if (res?.success === false) throw new Error("Não foi possível replicar o atendente molde.");
+      notify.success("Atendente e estrutura replicados para esta conexão!");
+      setTemplateModalSessionId(null);
+      await Promise.all([fetchAgentsList(), fetchAdminConnectionsMeta()]);
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao aplicar molde no WhatsApp.");
+    } finally {
+      setIsApplyingTemplate(false);
+    }
+  };
 
   const handleOpenSwitchAttendant = (session: Session) => {
     navigate(`/attendants?sessionId=${encodeURIComponent(session.id)}`);
@@ -960,6 +1043,44 @@ export default function Connections() {
                           )}
                         </div>
 
+                        {isAdmin && (
+                          <div
+                            className="p-2.5 rounded-xl border border-border/50 bg-background/40 space-y-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                                Dono
+                              </span>
+                              <select
+                                aria-label={`Dono do WhatsApp ${session.name || session.id}`}
+                                value={overviewBySessionId[session.id]?.ownerUserId ?? ""}
+                                disabled={updatingOwnerSessionId === session.id}
+                                onChange={(e) => void handleChangeConnectionOwner(session.id, e.target.value)}
+                                className="h-7 flex-1 min-w-0 rounded-lg border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                              >
+                                <option value="">Sem dono definido</option>
+                                {adminUsers.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.username} ({u.role})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={allAgents.length === 0}
+                              onClick={() => handleOpenTemplateModal(session.id)}
+                              className="w-full h-7 rounded-lg text-[11px] gap-1.5 border-emerald-500/30 text-emerald-300 bg-emerald-500/5 hover:bg-emerald-500/15"
+                            >
+                              <ArrowsLeftRight className="h-3.5 w-3.5" />
+                              <span>Usar atendente como molde</span>
+                            </Button>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           <Button 
                             variant="default" 
@@ -1495,6 +1616,77 @@ export default function Connections() {
             requestedMode={historyModalMode}
             onClose={() => setIsHistoryModalOpen(false)}
           />
+        </DialogContent>
+      </Dialog>
+
+      {/* ============ MODAL: USAR ATENDENTE COMO MOLDE ============ */}
+      <Dialog
+        open={Boolean(templateModalSessionId)}
+        onOpenChange={(open) => {
+          if (!open) setTemplateModalSessionId(null);
+        }}
+      >
+        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-display text-base">Usar atendente como molde</DialogTitle>
+            <DialogDescription className="text-xs">
+              Cria uma cópia independente do atendente escolhido para este WhatsApp.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="template-source-agent" className="text-xs font-semibold">
+                Atendente molde
+              </Label>
+              <select
+                id="template-source-agent"
+                value={templateSourceKey}
+                onChange={(e) => setTemplateSourceKey(e.target.value)}
+                className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+              >
+                {allAgents.map((ag: any) => (
+                  <option key={ag.key} value={ag.key}>
+                    {ag.name} {ag.role ? `(${ag.role})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-border/60 bg-background/40 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={templateCopyStore}
+                onChange={(e) => setTemplateCopyStore(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-border text-emerald-500 focus:ring-emerald-500 cursor-pointer"
+              />
+              <span className="text-xs space-y-0.5">
+                <span className="font-semibold text-foreground block">Copiar loja também</span>
+                <span className="text-[11px] text-muted-foreground block">
+                  Clona a loja vinculada ao molde e todos os seus produtos para este novo WhatsApp.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setTemplateModalSessionId(null)}
+              className="rounded-xl text-xs"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={!templateSourceKey || isApplyingTemplate}
+              onClick={() => void handleConfirmApplyTemplate()}
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+            >
+              {isApplyingTemplate ? "Aplicando molde..." : "Replicar para este WhatsApp"}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
