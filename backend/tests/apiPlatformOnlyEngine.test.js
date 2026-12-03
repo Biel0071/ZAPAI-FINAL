@@ -146,8 +146,10 @@ test('API Platform only: chat, STT, and TTS call API Platform endpoints with x-a
   const zaiUsagePath = '../services/zaiUsageService';
   const axiosPath = require.resolve('axios');
   const prevAxios = require.cache[axiosPath];
+  const prevChatModel = process.env.API_PLATFORM_CHAT_MODEL;
 
   try {
+    process.env.API_PLATFORM_CHAT_MODEL = 'qwen2.5:0.5b';
     require.cache[axiosPath] = { id: axiosPath, filename: axiosPath, loaded: true, exports: axiosMock };
     await withMockedModules(
       {
@@ -189,6 +191,7 @@ test('API Platform only: chat, STT, and TTS call API Platform endpoints with x-a
         assert.equal(chatRes.reply, 'Resposta via API Platform!');
         const chatCall = calls.find((c) => c.method === 'POST' && c.url.endsWith('/v1/chat/completions'));
         assert.ok(chatCall);
+        assert.equal(chatCall.body.model, 'qwen2.5:0.5b');
         assert.equal(chatCall.headers['x-api-key'], 'ap_test_secret_123456');
 
         const sttText = await aiService.transcribeAudio({
@@ -217,6 +220,8 @@ test('API Platform only: chat, STT, and TTS call API Platform endpoints with x-a
       }
     );
   } finally {
+    if (prevChatModel !== undefined) process.env.API_PLATFORM_CHAT_MODEL = prevChatModel;
+    else delete process.env.API_PLATFORM_CHAT_MODEL;
     if (prevAxios) require.cache[axiosPath] = prevAxios;
     else delete require.cache[axiosPath];
   }

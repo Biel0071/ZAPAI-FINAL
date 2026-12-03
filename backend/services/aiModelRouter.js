@@ -538,12 +538,14 @@ async function selectExecutionCandidates({
   const resolvedModel = (!requestedModel || requestedModel === 'auto')
     ? (cred.defaultModel || 'auto')
     : requestedModel;
+  const pinnedModel = String(process.env.API_PLATFORM_CHAT_MODEL || '').trim();
+  const finalModel = pinnedModel || resolvedModel;
 
-  const meta = getModelMeta(resolvedModel, 'zai');
+  const meta = getModelMeta(finalModel, 'zai');
   return [
     {
       providerId: 'zai',
-      modelId: resolvedModel,
+      modelId: finalModel,
       apiKey: cred.apiKey,
       credentialId: cred.credentialId || null,
       credentialScope: cred.scope || 'company',
