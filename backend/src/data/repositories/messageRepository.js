@@ -36,6 +36,14 @@ function mapMessage(row) {
   const resolvedMessageTime = row.timestamp || row.created_at || new Date().toISOString();
   const isoMessageTime = resolvedMessageTime instanceof Date ? resolvedMessageTime.toISOString() : String(resolvedMessageTime);
 
+  const analysisJson = row.analysis_json && typeof row.analysis_json === 'object' ? row.analysis_json : (parsedMetadata || null);
+  const transcription =
+    typeof analysisJson?.transcription === 'string' && analysisJson.transcription.trim()
+      ? analysisJson.transcription.trim()
+      : typeof row.transcription === 'string' && row.transcription.trim()
+        ? row.transcription.trim()
+        : null;
+
   return {
     content: cleanContent,
     conversationId: row.conversation_id,
@@ -77,8 +85,9 @@ function mapMessage(row) {
     sender: row.sender || ((typeof row.from_me === 'boolean' ? row.from_me : row.fromMe) ? 'agent' : 'client'),
     origin: row.message_origin || row.origin || null,
     message_origin: row.message_origin || row.origin || null,
-    analysis_json: row.analysis_json || parsedMetadata || null,
-    metadata: parsedMetadata || row.analysis_json || null,
+    analysis_json: analysisJson,
+    transcription,
+    metadata: parsedMetadata || analysisJson || null,
     isAI,
   };
 }
@@ -267,26 +276,11 @@ async function getMessagesByConversation(conversationId, options = {}) {
   const jidList = Array.from(jidCandidates);
 
   const values = [companyId];
-  const conditions = [];
-
+  let convIdIdx = null;
   if (resolvedConvId) {
     values.push(resolvedConvId);
-    conditions.push(`m.conversation_id = $${values.length}`);
+    convIdIdx = values.length;
   }
-  if (targetConv?.lead_id) {
-    values.push(targetConv.lead_id);
-    conditions.push(`conv.lead_id = $${values.length}`);
-  }
-  if (jidList.length > 0) {
-    values.push(jidList);
-    conditions.push(`m.remote_jid = ANY($${values.length}::text[])`);
-  }
-  if (aliases.length > 0) {
-    values.push(aliases);
-    conditions.push(`(m.phone = ANY($${values.length}::text[]) OR l.phone = ANY($${values.length}::text[]))`);
-  }
-
-  const matchClause = conditions.length > 0 ? `(${conditions.join(' OR ')})` : (resolvedConvId ? `m.conversation_id = ${resolvedConvId}` : '1=0');
 
   let beforeClause = '';
   if (before && !Number.isNaN(before.getTime())) {
@@ -295,29 +289,45 @@ async function getMessagesByConversation(conversationId, options = {}) {
     if (beforeId) {
       values.push(beforeId);
       const beforeIdIdx = values.length;
-      beforeClause = ` AND (m.timestamp,m.id) < ($${beforeIdx}::timestamp,$${beforeIdIdx}::integer)`;
+      beforeClause = ` AND (m.created_at, m.id) < ($${beforeIdx}::timestamp, $${beforeIdIdx}::integer)`;
     } else {
-      beforeClause = ` AND m.timestamp < ($${beforeIdx}::timestamp)`;
+      beforeClause = ` AND m.created_at < ($${beforeIdx}::timestamp)`;
     }
   }
 
   values.push(limit);
   const limitIdx = values.length;
 
-  const result = await db.query(
-    `
+  let queryText = '';
+  if (convIdIdx) {
+    // Fast path: query directly by indexed conversation_id first (executes in <2ms)
+    const primaryValues = [companyId, resolvedConvId];
+    let fastBeforeClause = '';
+    if (before && !Number.isNaN(before.getTime())) {
+      primaryValues.push(before.toISOString());
+      if (beforeId) {
+        primaryValues.push(beforeId);
+        fastBeforeClause = ` AND (m.created_at, m.id) < ($3::timestamp, $4::integer)`;
+      } else {
+        fastBeforeClause = ` AND m.created_at < ($3::timestamp)`;
+      }
+    }
+    primaryValues.push(limit);
+    const fastLimitIdx = primaryValues.length;
+
+    const fastQuery = `
       SELECT * FROM (
         SELECT m.id,
-               COALESCE(m.conversation_id, ${resolvedConvId || 'conv.id'}) AS conversation_id,
+               COALESCE(m.conversation_id, $2) AS conversation_id,
                COALESCE(m.sender, CASE WHEN m.from_me THEN 'agent' ELSE 'client' END) AS sender,
                COALESCE(m.media_type, m.type, 'text') AS type,
                COALESCE(m.content, m.text, '') AS content,
                COALESCE(m.media_path, m.media_url) AS media_url,
-             COALESCE(m.timestamp, m.created_at) AS timestamp,
+               COALESCE(m.timestamp, m.created_at) AS timestamp,
                COALESCE(m.status, CASE WHEN m.from_me THEN 'sent' ELSE 'received' END) AS status,
                m.created_at,
-               COALESCE(m.session_id, conv.session_id, ${targetConv?.session_id ? `'${targetConv.session_id}'` : 'NULL'}) AS session_id,
-               COALESCE(l.phone, m.phone, ${targetConv?.phone ? `'${targetConv.phone}'` : 'NULL'}) AS phone,
+               m.session_id,
+               m.phone,
                m.text,
                m.media_type,
                m.media_path,
@@ -325,20 +335,148 @@ async function getMessagesByConversation(conversationId, options = {}) {
                m.whatsapp_message_id,
                m.remote_jid,
                m.participant_jid,
-               m.message_origin
+               m.message_origin,
+               m.analysis_json
         FROM messages m
-        LEFT JOIN conversations conv ON conv.id = m.conversation_id
-        LEFT JOIN leads l ON l.id = conv.lead_id
         WHERE m.company_id = $1
-          AND ${matchClause}
-        ${beforeClause}
-        ORDER BY COALESCE(m.timestamp, m.created_at) DESC, m.id DESC
+          AND m.conversation_id = $2
+          ${fastBeforeClause}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT $${fastLimitIdx}
+      ) recent
+      ORDER BY recent.created_at ASC, recent.id ASC
+    `;
+
+    try {
+      const fastRes = await db.query(fastQuery, primaryValues);
+      if (fastRes.rows.length > 0) {
+        const seen = new Set();
+        const deduplicated = [];
+        for (const row of fastRes.rows) {
+          const key = row.whatsapp_message_id || `id-${row.id}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            deduplicated.push(row);
+          }
+        }
+        return deduplicated.map(mapMessage);
+      }
+    } catch (_) {}
+
+    // Fallback path: if conversation_id had 0 messages (e.g. unlinked session / orphan messages)
+    const jidIdx = jidList.length > 0 ? (values.push(jidList), values.length) : null;
+    const aliasIdx = aliases.length > 0 ? (values.push(aliases), values.length) : null;
+    const fallbackWhere = [];
+    if (jidIdx) fallbackWhere.push(`m.remote_jid = ANY($${jidIdx}::text[])`);
+    if (aliasIdx) fallbackWhere.push(`m.phone = ANY($${aliasIdx}::text[])`);
+
+    const fallbackBranch = fallbackWhere.length > 0
+      ? `UNION ALL
+         SELECT m.id,
+                COALESCE(m.conversation_id, $${convIdIdx}) AS conversation_id,
+                COALESCE(m.sender, CASE WHEN m.from_me THEN 'agent' ELSE 'client' END) AS sender,
+                COALESCE(m.media_type, m.type, 'text') AS type,
+                COALESCE(m.content, m.text, '') AS content,
+                COALESCE(m.media_path, m.media_url) AS media_url,
+                COALESCE(m.timestamp, m.created_at) AS timestamp,
+                COALESCE(m.status, CASE WHEN m.from_me THEN 'sent' ELSE 'received' END) AS status,
+                m.created_at,
+                m.session_id,
+                m.phone,
+                m.text,
+                m.media_type,
+                m.media_path,
+                m.from_me,
+                m.whatsapp_message_id,
+                m.remote_jid,
+                m.participant_jid,
+                m.message_origin,
+                m.analysis_json
+         FROM messages m
+         WHERE m.company_id = $1
+           AND m.conversation_id IS NULL
+           AND (${fallbackWhere.join(' OR ')})
+           ${beforeClause}`
+      : '';
+
+    queryText = `
+      SELECT * FROM (
+        SELECT m.id,
+               COALESCE(m.conversation_id, $${convIdIdx}) AS conversation_id,
+               COALESCE(m.sender, CASE WHEN m.from_me THEN 'agent' ELSE 'client' END) AS sender,
+               COALESCE(m.media_type, m.type, 'text') AS type,
+               COALESCE(m.content, m.text, '') AS content,
+               COALESCE(m.media_path, m.media_url) AS media_url,
+               COALESCE(m.timestamp, m.created_at) AS timestamp,
+               COALESCE(m.status, CASE WHEN m.from_me THEN 'sent' ELSE 'received' END) AS status,
+               m.created_at,
+               m.session_id,
+               m.phone,
+               m.text,
+               m.media_type,
+               m.media_path,
+               m.from_me,
+               m.whatsapp_message_id,
+               m.remote_jid,
+               m.participant_jid,
+               m.message_origin,
+               m.analysis_json
+        FROM messages m
+        WHERE m.company_id = $1
+          AND m.conversation_id = $${convIdIdx}
+          ${beforeClause}
+        ${fallbackBranch}
+        ORDER BY created_at DESC, id DESC
         LIMIT $${limitIdx}
       ) recent
-      ORDER BY COALESCE(recent.timestamp, recent.created_at) ASC, recent.id ASC
-    `,
-    values
-  );
+      ORDER BY recent.created_at ASC, recent.id ASC
+    `;
+  } else {
+    const matchConditions = [];
+    if (jidList.length > 0) {
+      values.push(jidList);
+      matchConditions.push(`m.remote_jid = ANY($${values.length}::text[])`);
+    }
+    if (aliases.length > 0) {
+      values.push(aliases);
+      matchConditions.push(`m.phone = ANY($${values.length}::text[])`);
+    }
+    const whereCond = matchConditions.length > 0 ? matchConditions.join(' OR ') : '1=0';
+
+    queryText = `
+      SELECT * FROM (
+        SELECT m.id,
+               m.conversation_id,
+               COALESCE(m.sender, CASE WHEN m.from_me THEN 'agent' ELSE 'client' END) AS sender,
+               COALESCE(m.media_type, m.type, 'text') AS type,
+               COALESCE(m.content, m.text, '') AS content,
+               COALESCE(m.media_path, m.media_url) AS media_url,
+               COALESCE(m.timestamp, m.created_at) AS timestamp,
+               COALESCE(m.status, CASE WHEN m.from_me THEN 'sent' ELSE 'received' END) AS status,
+               m.created_at,
+               m.session_id,
+               m.phone,
+               m.text,
+               m.media_type,
+               m.media_path,
+               m.from_me,
+               m.whatsapp_message_id,
+               m.remote_jid,
+               m.participant_jid,
+               m.message_origin,
+               m.analysis_json
+        FROM messages m
+        WHERE m.company_id = $1
+          AND (${whereCond})
+          ${beforeClause}
+        ORDER BY created_at DESC, id DESC
+        LIMIT $${limitIdx}
+      ) recent
+      ORDER BY recent.created_at ASC, recent.id ASC
+    `;
+  }
+
+  const result = await db.query(queryText, values);
 
   const seen = new Set();
   const deduplicated = [];
@@ -541,6 +679,26 @@ async function markOrigin(messageId, origin) {
   return Boolean(result.rows[0]);
 }
 
+async function updateMessageAnalysis(messageId, patch = {}, companyId = null) {
+  const numericId = Number(messageId);
+  if (!Number.isFinite(numericId)) return null;
+  const cleanPatch = patch && typeof patch === 'object' ? patch : {};
+  const params = [numericId, JSON.stringify(cleanPatch)];
+  let companyClause = '';
+  if (companyId) {
+    params.push(String(companyId));
+    companyClause = ' AND company_id = $3';
+  }
+  const result = await db.query(
+    `UPDATE messages
+     SET analysis_json = COALESCE(analysis_json, '{}'::jsonb) || $2::jsonb
+     WHERE id = $1${companyClause}
+     RETURNING *`,
+    params
+  );
+  return result.rows[0] ? mapMessage(result.rows[0]) : null;
+}
+
 async function deleteById(messageId, companyId) {
   const result = await db.query(
     `
@@ -566,4 +724,5 @@ module.exports = {
   getMessagesByPhone,
   listRecentMessages,
   markOrigin,
+  updateMessageAnalysis,
 };

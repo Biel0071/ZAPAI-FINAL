@@ -129,7 +129,7 @@ export default function Analytics() {
                 <span className="text-xs font-bold text-muted-foreground uppercase">Receita Estimada no Mês</span>
                 <p className="text-3xl font-black text-emerald-400">—</p>
                 <span className="text-[11px] text-muted-foreground font-semibold flex items-center gap-1">
-                  Módulo de vendas em desenvolvimento
+                  Sem vendas fechadas registradas no período
                 </span>
               </Card>
 
@@ -139,7 +139,7 @@ export default function Analytics() {
                   {metrics?.averageTicket ? `R$ ${Number(metrics.averageTicket).toFixed(2)}` : "—"}
                 </p>
                 <span className="text-[11px] text-muted-foreground">
-                  {metrics?.closedPurchases ? `Calculado com base em ${metrics.closedPurchases} compras fechadas` : "Módulo de vendas em desenvolvimento"}
+                  {metrics?.closedPurchases ? `Calculado com base em ${metrics.closedPurchases} compras fechadas` : "Sem compras fechadas registradas no período"}
                 </span>
               </Card>
 

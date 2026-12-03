@@ -12,6 +12,7 @@ router.get('/ai/executive-insights', aiController.getExecutiveInsights);
 router.get('/ai/usage/zai', aiController.getZaiUsage);
 router.post('/ai/usage/zai/recharge', aiController.rechargeZaiUsage);
 router.post('/ai/test', aiController.testReply);
+router.post('/ai/test/compare', aiController.compareBehaviorReplies);
 router.post('/ai/refine-prompt', aiController.refinePrompt);
 router.post('/ai/transcribe', aiController.transcribe);
 router.post('/ai/providers/test', aiController.testProviders);
@@ -60,16 +61,30 @@ router.get('/ai/error-logs', aiController.getFrontendErrorLogs);
 router.post('/ai/voices/test', aiController.testVoice);
 router.post('/ai/analyze-media', aiController.analyzeUploadedMedia);
 router.post('/ai/generate-followup-prompt', aiController.generateFollowUpPrompt);
-router.post('/ai/agent-evolve', aiController.evolveAgent);
+function requireCompanyAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return res.status(403).json({ success: false, error: 'Acesso administrativo da empresa obrigatório.' });
+  }
+  return next();
+}
+
+router.post('/ai/agent-evolve', requireCompanyAdmin, aiController.evolveAgent);
 router.get('/ai/agent-evolution/:key', aiController.getAgentEvolution);
-router.post('/ai/agent-detect-gaps/:key', aiController.detectAgentGaps);
+router.post('/ai/agent-detect-gaps/:key', requireCompanyAdmin, aiController.detectAgentGaps);
 router.get('/ai/agent-learning/:key', aiController.getAgentLearning);
 router.post('/ai/agent-learning/:id/answer', aiController.answerLearningEvent);
 router.post('/ai/agent-learning/:id/apply', aiController.applyLearningAnswer);
 router.post('/ai/agent-learning/:id/ignore', aiController.ignoreLearningEvent);
-router.post('/ai/agent-evolve/sync-manual', async (req, res) => {
+router.post('/ai/agent-evolve/sync-manual', requireCompanyAdmin, async (req, res) => {
   try {
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.authTenantId || 'default';
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });
     const humanAttendanceLearner = require('../../ai/evolutionary/humanAttendanceLearner');
     const result = await humanAttendanceLearner.mineAndEvolveFromManualAttendance({ companyId, limit: Number(req.body?.limit) || 300 });
     res.json({ success: result.ok, ...result });
@@ -77,9 +92,10 @@ router.post('/ai/agent-evolve/sync-manual', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-router.get('/ai/agent-evolve/learned-patterns', async (req, res) => {
+router.get('/ai/agent-evolve/learned-patterns', requireCompanyAdmin, async (req, res) => {
   try {
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.authTenantId || 'default';
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });
     const humanAttendanceLearner = require('../../ai/evolutionary/humanAttendanceLearner');
     const patterns = await humanAttendanceLearner.getLearnedPatterns({ companyId });
     res.json({ success: true, data: patterns });

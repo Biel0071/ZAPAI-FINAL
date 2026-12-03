@@ -19,6 +19,10 @@ import {
   ArrowClockwise,
 } from "@phosphor-icons/react";
 import { Header } from "@/components/layout/Header";
+import { EvolutionQuestionsQueuePanel } from "@/components/ai/EvolutionQuestionsQueuePanel";
+import { Badge } from "@/components/ui/badge";
+import { HelpCircle } from "lucide-react";
+import { cn } from "@/core/lib/utils";
 import InboxView from "@/pages/lovable/pages/InboxPageView";
 import { createInboxLovableViewModel } from "@/core/adapters/lovable/inboxAdapter";
 import { getInboxUnreadTotal, publishInboxUnreadTotal } from "@/core/lib/inboxUnread";
@@ -68,6 +72,32 @@ export default function Inbox() {
   const [showGroups, setShowGroups] = useState(false);
   const [showCustomCategoryInput, setShowCustomCategoryInput] = useState(false);
   const [funnelFilter, setFunnelFilter] = useState<ConversationFunnelState>("all");
+  const [isEvolutionQueueSheetOpen, setIsEvolutionQueueSheetOpen] = useState(false);
+  const [pendingLearningCount, setPendingLearningCount] = useState(0);
+  const [learningRefreshTick, setLearningRefreshTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const loadCount = () => {
+      if (typeof apiService.getAgentLearning !== "function") return;
+      apiService
+        .getAgentLearning("all")
+        .then((res) => {
+          if (active) {
+            setPendingLearningCount(Array.isArray(res?.pending) ? res.pending.length : 0);
+          }
+        })
+        .catch(() => {});
+    };
+    loadCount();
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadCount();
+    }, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [learningRefreshTick]);
 
   const allCategories = useMemo(() => {
     const cats = new Set<string>();
@@ -225,11 +255,8 @@ export default function Inbox() {
       onSelect: (id: string) => {
         const normalizedId = String(id);
         state.setSelectedConversationId(normalizedId);
-        void state.loadConversationMessages(normalizedId, { force: true }).finally(() => {
-          state.scrollToLatestMessage("auto");
-          window.setTimeout(() => state.scrollToLatestMessage("auto"), 120);
-          window.setTimeout(() => state.scrollToLatestMessage("auto"), 320);
-        });
+        state.scrollToLatestMessage("auto");
+        window.setTimeout(() => state.scrollToLatestMessage("auto"), 80);
         if (state.isMobile) {
           state.setMobileScreen("chat");
           useAppStore.getState().setIsMobileChatOpen(true);
@@ -237,9 +264,16 @@ export default function Inbox() {
         window.requestAnimationFrame(() => {
           if (state.messageInputRef.current) {
             state.messageInputRef.current.style.height = "auto";
-            state.messageInputRef.current.focus();
+            if (!state.messageInputRef.current.disabled) {
+              state.messageInputRef.current.focus({ preventScroll: true });
+            }
           }
         });
+        window.setTimeout(() => {
+          if (state.messageInputRef.current && !state.messageInputRef.current.disabled) {
+            state.messageInputRef.current.focus({ preventScroll: true });
+          }
+        }, 60);
         state.setConversations((prev) =>
           prev.map((conversation) =>
             String(conversation.id) === normalizedId
@@ -452,7 +486,14 @@ export default function Inbox() {
   // Sidebar props mapped
   const sidebarProps = {
     selectedConversation: state.selectedConversation,
-    isCustomerOnline: Boolean(state.isTyping || state.selectedConversation?.status === "online"),
+    isCustomerOnline: Boolean(
+      state.isTyping ||
+      state.selectedConversation?.status === "online" ||
+      (state.selectedConversation as any)?.status === "available" ||
+      (state.selectedConversation as any)?.presence === "online" ||
+      (state.selectedConversation as any)?.presence === "available" ||
+      (state.selectedConversation as any)?.isOnline === true
+    ),
     lastSeenLabel: state.selectedConversation
       ? formatConversationTimestamp(
           (state.selectedConversation as any).lastMessageAt ||
@@ -691,15 +732,65 @@ export default function Inbox() {
       {(!state.isMobile || state.mobileScreen !== "chat") && (
         <Header 
           title="Inbox" 
-          subtitle={state.isWhatsappConnected === false ? `${filteredConversations.length} conversas (WhatsApp offline)` : `${filteredConversations.length} conversas ativas`} 
+          subtitle={state.isWhatsappConnected === false ? `${filteredConversations.length} conversas (WhatsApp offline)` : `${filteredConversations.length} conversas ativas`}
+          actions={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="inbox-evolution-questions-trigger"
+              onClick={() => setIsEvolutionQueueSheetOpen(true)}
+              className={cn(
+                "h-8 rounded-xl text-xs gap-1.5 font-semibold cursor-pointer transition-colors",
+                pendingLearningCount > 0
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                  : "border-border/70 bg-card/70 text-muted-foreground hover:text-foreground",
+              )}
+              title="Abrir fila diária de perguntas sem resposta da IA"
+            >
+              <HelpCircle className={cn("h-3.5 w-3.5 shrink-0", pendingLearningCount > 0 ? "text-amber-400" : "text-emerald-400")} />
+              <span>Dúvidas IA</span>
+              <Badge
+                variant="outline"
+                className={cn(
+                  "text-[10px] px-1.5 py-0 font-mono",
+                  pendingLearningCount > 0
+                    ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                    : "border-border/60 text-muted-foreground",
+                )}
+              >
+                {pendingLearningCount}
+              </Badge>
+            </Button>
+          }
         />
       )}
+
+      <Sheet open={isEvolutionQueueSheetOpen} onOpenChange={setIsEvolutionQueueSheetOpen}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-lg overflow-y-auto bg-card/95 backdrop-blur-xl border-l border-border/80 p-4 sm:p-5"
+        >
+          <SheetHeader className="pb-3 border-b border-border/40 mb-4">
+            <SheetTitle className="text-base font-bold font-display flex items-center gap-2">
+              <HelpCircle className="h-4 w-4 text-amber-400" />
+              <span>Dúvidas IA — Fila Diária</span>
+            </SheetTitle>
+          </SheetHeader>
+          <EvolutionQuestionsQueuePanel
+            agentKey="all"
+            refreshSignal={learningRefreshTick}
+            onPendingCountChange={setPendingLearningCount}
+            onEventResolved={() => setLearningRefreshTick((t) => t + 1)}
+          />
+        </SheetContent>
+      </Sheet>
 
       <InboxView
           isMobile={state.isMobile}
           mobileScreen={state.mobileScreen}
           leftPanelCollapsed={state.leftPanelCollapsed}
-          onLeftPanelCollapsedChange={state.setLeftPanelCollapsed}
+          onLeftPanelCollapsedChange={state.handleLeftPanelCollapsedChange}
           rightPanelCollapsed={state.rightPanelCollapsed}
           onRightPanelCollapsedChange={state.setRightPanelCollapsed}
           leftPanel={
@@ -713,7 +804,7 @@ export default function Inbox() {
               filter={state.filter}
               setFilter={state.setFilter}
               funnelFilter={funnelFilter}
-              setFunnelFilter={setFunnelFilter}
+              setFunnelFilter={(val: any) => setFunnelFilter(val)}
               filteredConversations={filteredConversations}
               allConversations={state.conversations}
               conversationCounts={state.conversationCounts}
@@ -736,6 +827,36 @@ export default function Inbox() {
               setShowGroups={setShowGroups}
               isCollapsed={state.leftPanelCollapsed}
               onToggleCollapse={state.toggleLeftPanelCollapsed}
+              mobileUtilitySlot={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="inbox-evolution-questions-trigger-mobile"
+                  onClick={() => setIsEvolutionQueueSheetOpen(true)}
+                  className={cn(
+                    "h-9 rounded-lg px-2 text-[11px] gap-1 font-semibold cursor-pointer transition-colors",
+                    pendingLearningCount > 0
+                      ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                      : "border-border/70 bg-card/70 text-muted-foreground",
+                  )}
+                  title="Dúvidas IA — Fila Diária"
+                >
+                  <HelpCircle className={cn("h-3.5 w-3.5 shrink-0", pendingLearningCount > 0 ? "text-amber-400" : "text-emerald-400")} />
+                  <span>IA</span>
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[10px] px-1 py-0 font-mono",
+                      pendingLearningCount > 0
+                        ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                        : "border-border/60 text-muted-foreground",
+                    )}
+                  >
+                    {pendingLearningCount}
+                  </Badge>
+                </Button>
+              }
             />
           }
           centerPanel={<ActiveChatPane {...activeChatPaneProps} />}

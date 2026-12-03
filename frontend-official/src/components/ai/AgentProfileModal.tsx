@@ -37,7 +37,8 @@ import {
 import { useToast } from "@/state/hooks/use-toast";
 import { apiService } from "@/core/services/apiService";
 import { cn } from "@/core/lib/utils";
-import { getAgentStatusBadge, getEmployeeAvatar } from "./DigitalTeamView";
+import { getAgentStatusBadge } from "./DigitalTeamView";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 
 interface AgentProfileModalProps {
   open: boolean;
@@ -179,10 +180,11 @@ export function AgentProfileModal({
         {/* HEADER DO AGENTE */}
         <div className="p-6 border-b border-border/60 bg-muted/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <img
-              src={getEmployeeAvatar(agent)}
-              alt={agent.name}
-              className="h-16 w-16 rounded-2xl object-cover border border-border/80 bg-black/40 shadow-sm"
+            <AgentAvatarPortrait
+              avatarConfig={agent.avatarConfig}
+              name={agent.name || "Atendente"}
+              state={isActive ? "WORKING" : "IDLE"}
+              className="h-16 w-16 rounded-2xl border border-border/80 bg-black/40 shadow-sm"
             />
             <div>
               <div className="flex items-center gap-2.5">

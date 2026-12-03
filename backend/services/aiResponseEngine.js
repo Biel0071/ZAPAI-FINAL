@@ -76,6 +76,10 @@ async function generateAIResponse({
       companyId: conversation?.company_id || store?.activeCompanyId || 'default'
     });
 
+    if (result && (result.action === 'error' || result.requiresApiKey)) {
+      return result;
+    }
+
     if (result && (result.response || result.circuitBreakerTriggered)) {
       return result;
     }
@@ -83,53 +87,17 @@ async function generateAIResponse({
     console.error('[AI RESPONSE ENGINE] Evolutionary orchestrator error:', err.message);
   }
 
-  // Fallback if orchestrator fails completely
-  const openai = getClient();
-
-  if (!openai) {
-    return buildFallbackResponse(resolvedAgent, leadAnalysis, salesStrategy, { conversationHistory, customerMessage });
-  }
-
-  const personalityPrompt = buildPersonalityPrompt(resolvedAgent);
-
-  try {
-    const result = await processEvent(
-      {
-        type: 'incoming_message',
-        conversationId: conversation?.id,
-        message: customerMessage,
-        agent: resolvedAgent,
-        context: {
-          conversationId: conversation?.id,
-          phone: conversation?.phone,
-          funnelStage: conversation?.funnel_stage || 'new_lead',
-          leadAnalysis: leadAnalysis || {},
-          salesStrategy: salesStrategy || {},
-          activePrompt: personalityPrompt,
-          personalityPrompt,
-          conversationHistory: buildConversationHistory(conversationHistory),
-        },
-      },
-      {
-        openaiClient: openai,
-        model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-      }
-    );
-
-    return {
-      response: result?.response || buildFallbackResponse(resolvedAgent, leadAnalysis, salesStrategy),
-      provider: 'openai',
-      model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-      agentName: resolvedAgent?.name,
-    };
-  } catch {
-    return {
-      response: buildFallbackResponse(resolvedAgent, leadAnalysis, salesStrategy),
-      provider: 'fallback',
-      model: 'local',
-      agentName: resolvedAgent?.name,
-    };
-  }
+  return {
+    ok: false,
+    action: 'error',
+    errorCode: 'API_PLATFORM_KEY_REQUIRED',
+    requiresApiKey: true,
+    error: 'Chave da API Platform não configurada ou motor indisponível.',
+    response: '',
+    provider: 'api_platform',
+    model: 'auto',
+    agentName: resolvedAgent?.name,
+  };
 }
 
 module.exports = {

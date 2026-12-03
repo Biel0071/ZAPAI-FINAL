@@ -2,16 +2,29 @@ const express = require('express');
 const router = express.Router();
 const aiConfigController = require('../controllers/aiConfigController');
 
+function requireCompanyAdmin(req, res, next) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  const companyAdmin = role === 'admin';
+  const scopedMaster = ['master', 'master_admin'].includes(role)
+    && String(req.adminCompanyContext || '').trim() === companyId;
+  if (!companyAdmin && !scopedMaster) {
+    return res.status(403).json({ success: false, error: 'Acesso administrativo da empresa obrigatório.' });
+  }
+  return next();
+}
+
 router.post('/ai/improve', aiConfigController.improve);
 router.get('/ai/memory', aiConfigController.getMemory);
-router.post('/ai/memory', aiConfigController.saveMemory);
-router.get('/ai/memory/analytics', aiConfigController.getMemoryAnalytics);
-router.get('/ai/analytics', aiConfigController.getMemoryAnalytics); // alias used by Memory.tsx
-router.get('/ai/memory/search', aiConfigController.searchMemory);
-router.get('/ai/memory/graph', aiConfigController.getMemoryGraph);
-router.get('/ai/memory/media', aiConfigController.getMemoryMedia);
-router.get('/ai/evolution/media', aiConfigController.getMemoryMedia);
-router.post('/ai/memory/flush', aiConfigController.flushMemory);
+router.post('/ai/memory', requireCompanyAdmin, aiConfigController.saveMemory);
+router.get('/ai/memory/analytics', requireCompanyAdmin, aiConfigController.getMemoryAnalytics);
+router.get('/ai/analytics', requireCompanyAdmin, aiConfigController.getMemoryAnalytics); // alias used by Memory.tsx
+router.get('/ai/memory/search', requireCompanyAdmin, aiConfigController.searchMemory);
+router.get('/ai/memory/graph', requireCompanyAdmin, aiConfigController.getMemoryGraph);
+router.get('/ai/memory/media', requireCompanyAdmin, aiConfigController.getMemoryMedia);
+router.get('/ai/evolution/media', requireCompanyAdmin, aiConfigController.getMemoryMedia);
+router.post('/ai/memory/flush', requireCompanyAdmin, aiConfigController.flushMemory);
 
 /**
  * POST /ai/compose/**
@@ -29,6 +42,7 @@ router.post('/ai/compose', async (req, res) => {
       currentDraft,
       action,
       recentMessages,
+      prewarm,
     } = req.body || {};
 
     const companyId = req.authTenantId;
@@ -155,7 +169,10 @@ Gere a versão final da mensagem para o atendente enviar ao cliente:`;
     const agents = await agentService.listAgents(companyId);
     const agent = agents.find(item => item.key === conversation.agent_name || item.name === conversation.agent_name)
       || (!conversation.agent_name ? agents.find(item => item.active !== false && item.sessionIds?.includes(conversation.session_id)) : null);
-    if (!agent) return res.status(409).json({ success: false, error: 'Selecione um agente para esta conversa.' });
+    if (!agent) {
+      if (prewarm) return res.status(200).json({ success: true, message: '', detectedContext, suggestions, reason: 'NO_AGENT' });
+      return res.status(409).json({ success: false, error: 'Selecione um agente para esta conversa.' });
+    }
     const result = await testAIConnection({ store: req.app.locals.store, companyId, sessionId: conversation.session_id, agentKey: agent.key, message: userMessage, prompt: (agent.personality || '') + '\n\n' + COMPOSE_SYSTEM_PROMPT, history: Array.isArray(recentMessages) ? recentMessages.map(item => ({ role: item.role === 'assistant' ? 'assistant' : 'user', content: item.content || '' })) : [] });
 
     const generatedMessage = result?.response || '';
@@ -235,14 +252,17 @@ router.post('/ai/learning/feedback', async (req, res) => {
 });
 
 router.get('/config/business-hours', aiConfigController.getBusinessHours);
-router.post('/config/business-hours', aiConfigController.saveBusinessHours);
+router.post('/config/business-hours', requireCompanyAdmin, aiConfigController.saveBusinessHours);
 router.get('/config/absence-message', aiConfigController.getAbsenceMessage);
-router.post('/config/absence-message', aiConfigController.saveAbsenceMessage);
-router.get('/config/advanced-ai', aiConfigController.getAdvancedAI);
-router.post('/config/advanced-ai', aiConfigController.saveAdvancedAI);
+router.post('/config/absence-message', requireCompanyAdmin, aiConfigController.saveAbsenceMessage);
+router.get('/config/advanced-ai', requireCompanyAdmin, aiConfigController.getAdvancedAI);
+router.post('/config/advanced-ai', requireCompanyAdmin, aiConfigController.saveAdvancedAI);
+router.get('/config/ai-agents/behavior-catalog', aiConfigController.getAgentBehaviorCatalog);
 router.get('/config/ai-agents', aiConfigController.getAIAgents);
 router.post('/config/ai-agents', aiConfigController.createAIAgent);
 router.put('/config/ai-agents/:key', aiConfigController.updateAIAgent);
+router.get('/config/ai-agents/:key/versions', aiConfigController.getAgentVersions);
+router.post('/config/ai-agents/:key/versions/:versionId/rollback', aiConfigController.rollbackAgentVersion);
 router.patch('/config/ai-agents/:key/active', aiConfigController.toggleAIAgent);
 router.delete('/config/ai-agents/:key', aiConfigController.deleteAIAgent);
 router.post('/config/ai-agents/:key/clone', aiConfigController.cloneAIAgent);
@@ -250,11 +270,17 @@ router.put('/config/ai-agents/:key/avatar', aiConfigController.updateAIAgentAvat
 router.post('/config/ai-agents/:key/equip', aiConfigController.equipAIAgentItem);
 router.post('/config/ai-agents/:key/unequip', aiConfigController.unequipAIAgentItem);
 router.get('/config/ai/evolution', aiConfigController.getAIEvolution);
-router.get('/ai/evolution/overview', aiConfigController.getAIEvolution);
+router.get('/ai/evolution/overview', requireCompanyAdmin, aiConfigController.getAIEvolution);
 router.get('/config/ai/pipeline-logs', aiConfigController.getPipelineLogs);
 
 router.get('/config/user-providers', aiConfigController.getUserProviders);
 router.post('/config/user-providers', aiConfigController.saveUserProvider);
+router.get('/config/ai-providers/available', aiConfigController.getAvailableAIProviders);
+router.get('/config/ai-credentials', aiConfigController.getAICredentials);
+router.post('/config/ai-credentials', aiConfigController.saveAICredential);
+router.delete('/config/ai-credentials/:id', aiConfigController.revokeAICredential);
+router.post('/config/ai-credentials/test', aiConfigController.testAICredential);
+router.put('/config/ai-router/policy', aiConfigController.updateAIRouterPolicy);
 
 router.post('/config/ai/restart', async (req, res) => {
   try {

@@ -11,6 +11,14 @@ function resolveTenantHeader(req) {
 }
 
 function resolveTenantIdFromRequest(req) {
+  const isMaster = req?.auth?.role === 'master_admin' || req?.auth?.role === 'master';
+  if (isMaster) {
+    const override = resolveTenantHeader(req) || req.query?.companyId || req.query?.tenantId || req.body?.companyId || req.body?.tenantId;
+    if (override) {
+      return String(override).trim();
+    }
+  }
+
   const authTenant = req?.authTenantId || req?.auth?.tenantId || req?.auth?.companyId;
   // Security shield: if request has authenticated JWT tenant, enforce it strictly.
   // Attackers in Burp cannot spoof another tenant by injecting headers or query/body params.
@@ -93,8 +101,14 @@ function tenantContextMiddleware(req, res, next) {
 
 function getCompanyId(req, fallback) {
   return String(
-    req?.tenantId || req?.companyId || fallback ||
-    process.env.DEFAULT_COMPANY_ID || 'default'
+    req?.tenantId ||
+    req?.companyId ||
+    req?.authTenantId ||
+    req?.auth?.tenantId ||
+    req?.auth?.companyId ||
+    fallback ||
+    process.env.DEFAULT_COMPANY_ID ||
+    'default'
   ).trim();
 }
 

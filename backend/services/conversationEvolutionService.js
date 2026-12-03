@@ -29,6 +29,12 @@ const XP_MILESTONES = {
   ATTENDANCE_QUALITY: 15,
 };
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para consultar ou atualizar a evolução.');
+  return cleanCompany;
+}
+
 let tablesEnsured = false;
 
 /**
@@ -338,9 +344,9 @@ function evaluateConversationMilestones(conversation = {}, messages = [], option
 /**
  * Score a single conversation by ID and persist the result into PostgreSQL
  */
-async function scoreConversationAndPersist(conversationId, companyId = 'default', options = {}) {
+async function scoreConversationAndPersist(conversationId, companyId, options = {}) {
+  const cleanCompany = requireCompanyContext(companyId);
   await ensureTables();
-  const cleanCompany = String(companyId || 'default').trim();
   const numId = Number(conversationId);
   if (!numId || isNaN(numId)) return null;
 
@@ -466,63 +472,52 @@ async function scoreConversationAndPersist(conversationId, companyId = 'default'
       await extractAndPersistConversationLearning(conv, messages, evaluation, cleanCompany, agentKey);
     } catch (_) {}
 
-    // 6b. Persist or update in ai_experience_events (Layer 4 Experience Tracker)
+    // 6b. Enrich the actual AI experience event with the independent score.
+    // XP and a customer reply are not explicit positive feedback.
     try {
       const lastClientMsg = messages.slice().reverse().find(m => m && !m.from_me && !m.fromMe);
       const lastBotMsg = messages.slice().reverse().find(m => m && (m.from_me || m.fromMe));
-      const customerUtterance = String(lastClientMsg?.text || lastClientMsg?.content || conv.last_message || '');
-      const aiReply = String(lastBotMsg?.text || lastBotMsg?.content || '');
+      const messageTime = (message) => {
+        const value = message?.created_at || message?.timestamp;
+        const parsed = value ? new Date(value).getTime() : NaN;
+        return Number.isFinite(parsed) ? parsed : null;
+      };
+      const clientTime = messageTime(lastClientMsg);
+      const botTime = messageTime(lastBotMsg);
+      const customerRepliedAfterAgent = clientTime !== null && botTime !== null && clientTime > botTime;
+      const scopedAgentKey = String(options.agentKey || '').trim();
+      const scopedSessionId = String(conv.session_id || '').trim();
 
-      const expRes = await query(
-        `SELECT id FROM ai_experience_events WHERE conversation_id = $1 AND company_id = $2 ORDER BY id DESC LIMIT 1`,
-        [String(numId), cleanCompany]
-      );
+      if (scopedAgentKey && scopedSessionId) {
+        const expRes = await query(
+          `SELECT id FROM ai_experience_events
+           WHERE conversation_id = $1 AND company_id = $2
+             AND metadata->>'agentKey' = $3 AND metadata->>'sessionId' = $4
+           ORDER BY id DESC LIMIT 1`,
+          [String(numId), cleanCompany, scopedAgentKey, scopedSessionId]
+        );
 
-      if (expRes.rows.length > 0) {
-        await query(
-          `UPDATE ai_experience_events
-           SET strategy_applied = $1,
-               feedback_rating = $2,
-               metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb
-           WHERE id = $4`,
-          [
-            evaluation.algorithm.code,
-            evaluation.totalXp >= 100 ? 5 : (evaluation.totalXp >= 40 ? 4 : 3),
-            JSON.stringify({
-              realScoreXp: evaluation.totalXp,
-              milestones: evaluation.breakdown,
-              algorithm: evaluation.algorithm,
-              evaluatedAt: evaluation.evaluatedAt,
-            }),
-            expRes.rows[0].id,
-          ]
-        );
-      } else if (customerUtterance || aiReply) {
-        await query(
-          `INSERT INTO ai_experience_events (
-            conversation_id, lead_id, company_id, customer_utterance,
-            intent_detected, strategy_applied, ai_reply, customer_replied,
-            feedback_rating, metadata, created_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, NOW())`,
-          [
-            String(numId),
-            conv.lead_id || null,
-            cleanCompany,
-            customerUtterance,
-            evaluation.funnelStage,
-            evaluation.algorithm.code,
-            aiReply,
-            Boolean(lastClientMsg),
-            evaluation.totalXp >= 100 ? 5 : (evaluation.totalXp >= 40 ? 4 : 3),
-            JSON.stringify({
-              realScoreXp: evaluation.totalXp,
-              milestones: evaluation.breakdown,
-              algorithm: evaluation.algorithm,
-              evaluatedAt: evaluation.evaluatedAt,
-              source: 'conversation_evolution_scorer',
-            }),
-          ]
-        );
+        if (expRes.rows.length > 0) {
+          await query(
+            `UPDATE ai_experience_events
+             SET customer_replied = customer_replied OR $1,
+                 metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb
+             WHERE id = $3 AND company_id = $4`,
+            [
+              customerRepliedAfterAgent,
+              JSON.stringify({
+                agentKey: scopedAgentKey,
+                sessionId: scopedSessionId,
+                realScoreXp: evaluation.totalXp,
+                milestones: evaluation.breakdown,
+                algorithm: evaluation.algorithm,
+                evaluatedAt: evaluation.evaluatedAt,
+              }),
+              expRes.rows[0].id,
+              cleanCompany,
+            ]
+          );
+        }
       }
     } catch (expErr) {
       console.warn('[ConversationEvolution] ai_experience_events update warning:', expErr.message);
@@ -560,7 +555,8 @@ async function scoreConversationAndPersist(conversationId, companyId = 'default'
 /**
  * Update agent_metrics summary table
  */
-async function updateAggregatedMetrics(companyId = 'default', agentKey = 'camila') {
+async function updateAggregatedMetrics(companyId, agentKey = 'camila') {
+  const cleanCompany = requireCompanyContext(companyId);
   try {
     const aggRes = await query(
       `SELECT
@@ -572,7 +568,7 @@ async function updateAggregatedMetrics(companyId = 'default', agentKey = 'camila
          COUNT(*) FILTER (WHERE quality_xp = 15)::int as perfect_quality
        FROM conversation_evolution_scores
        WHERE company_id = $1 AND agent_key = $2`,
-      [companyId, agentKey]
+      [cleanCompany, agentKey]
     );
 
     const agg = aggRes.rows[0] || {};
@@ -591,7 +587,7 @@ async function updateAggregatedMetrics(companyId = 'default', agentKey = 'camila
          ON CONFLICT (company_id, agent_key, metric_type) DO UPDATE SET
            metric_value = EXCLUDED.metric_value,
            updated_at = NOW()`,
-        [companyId, agentKey, m.type, m.val]
+        [cleanCompany, agentKey, m.type, m.val]
       );
     }
   } catch (err) {
@@ -602,9 +598,9 @@ async function updateAggregatedMetrics(companyId = 'default', agentKey = 'camila
 /**
  * Sweeps all recent conversations and ensures they are scored
  */
-async function sweepRecentConversations({ companyId = 'default', agentKey = 'camila', limit = 100 } = {}) {
+async function sweepRecentConversations({ companyId, agentKey = 'camila', limit = 100 } = {}) {
+  const cleanCompany = requireCompanyContext(companyId);
   await ensureTables();
-  const cleanCompany = String(companyId || 'default').trim();
 
   try {
     const convsRes = await query(
@@ -635,7 +631,7 @@ async function sweepRecentConversations({ companyId = 'default', agentKey = 'cam
  * Get itemized conversation scores for API endpoints and UI
  */
 async function getConversationScores({
-  companyId = 'default',
+  companyId,
   agentKey = 'camila',
   limit = 50,
   offset = 0,
@@ -643,8 +639,8 @@ async function getConversationScores({
   algorithm = '',
   minXp = null,
 } = {}) {
+  const cleanCompany = requireCompanyContext(companyId);
   await ensureTables();
-  const cleanCompany = String(companyId || 'default').trim();
 
   // If table is completely empty, run a quick auto-sweep so user sees real data immediately
   const countCheck = await query(
@@ -656,9 +652,9 @@ async function getConversationScores({
     await sweepRecentConversations({ companyId: cleanCompany, agentKey, limit: 30 });
   }
 
-  const conditions = ['s.company_id = $1'];
-  const params = [cleanCompany];
-  let paramIndex = 2;
+  const conditions = ['s.company_id = $1', 's.agent_key = $2'];
+  const params = [cleanCompany, agentKey];
+  let paramIndex = 3;
 
   if (algorithm && algorithm !== 'todos') {
     conditions.push(`s.algorithm_code = $${paramIndex}`);
@@ -689,8 +685,8 @@ async function getConversationScores({
        COUNT(*) FILTER (WHERE conversion_xp > 0)::int as total_conversions,
        COUNT(*) FILTER (WHERE sheet_xp > 0)::int as total_sheets
      FROM conversation_evolution_scores s
-     WHERE s.company_id = $1`,
-    [cleanCompany]
+     WHERE s.company_id = $1 AND s.agent_key = $2`,
+    [cleanCompany, agentKey]
   );
   const summaryStats = statsRes.rows[0] || {};
 
@@ -698,10 +694,10 @@ async function getConversationScores({
   const algoDistRes = await query(
     `SELECT algorithm_code, COUNT(*)::int as count, COALESCE(SUM(total_xp), 0)::int as total_xp
      FROM conversation_evolution_scores
-     WHERE company_id = $1
+     WHERE company_id = $1 AND agent_key = $2
      GROUP BY algorithm_code
      ORDER BY count DESC`,
-    [cleanCompany]
+    [cleanCompany, agentKey]
   );
 
   // Paginated scores
@@ -762,9 +758,9 @@ async function getConversationScores({
 /**
  * Extrai aprendizados práticos de uma conversa real e persiste na memória cognitiva e logs
  */
-async function extractAndPersistConversationLearning(conv, messages, evaluation, companyId = 'default', agentKey = 'camila') {
+async function extractAndPersistConversationLearning(conv, messages, evaluation, companyId, agentKey = null) {
+  const cleanCompany = requireCompanyContext(companyId);
   try {
-    const cleanCompany = String(companyId || 'default').trim();
     const safeMessages = Array.isArray(messages) ? messages : [];
     const allTexts = safeMessages.map(m => String(m.text || m.content || '')).join(' ');
     const lowerTexts = allTexts.toLowerCase();
@@ -833,8 +829,8 @@ async function extractAndPersistConversationLearning(conv, messages, evaluation,
       });
     }
 
+    const aiMemoryEvolutionService = require('./aiMemoryEvolutionService');
     for (const item of insights) {
-      // Registrar no log de evolução
       await query(
         `INSERT INTO agent_evolution_log (
           agent_key, company_id, change_type, source_description, fields_changed, applied_by, created_at
@@ -842,7 +838,7 @@ async function extractAndPersistConversationLearning(conv, messages, evaluation,
         [
           agentKey,
           cleanCompany,
-          `Aprendizado em Atendimento #${numId} (${clientName}): ${item.title} (+${item.xp} XP)`,
+          `Sinal observado no Atendimento #${numId} (${clientName}): ${item.title} (+${item.xp} XP)`,
           JSON.stringify({
             conversationId: numId,
             contactName: clientName,
@@ -854,33 +850,19 @@ async function extractAndPersistConversationLearning(conv, messages, evaluation,
         ]
       ).catch(() => {});
 
-      // Upsert no agent_memory_nodes
-      const crypto = require('crypto');
-      const nodeKey = `insight:${crypto.createHash('md5').update(item.title).digest('hex').slice(0, 16)}`;
-      await query(
-        `INSERT INTO agent_memory_nodes (
-          company_id, agent_key, node_key, node_type, label, content, searchable_text, properties, weight, created_at, last_seen_at
-        ) VALUES ($1, $2, $3, 'evolution_insight', $4, $5, $6, $7::jsonb, 1, NOW(), NOW())
-        ON CONFLICT (company_id, agent_key, node_key) DO UPDATE SET
-          weight = agent_memory_nodes.weight + 1,
-          last_seen_at = NOW(),
-          content = EXCLUDED.content,
-          properties = agent_memory_nodes.properties || EXCLUDED.properties`,
-        [
-          cleanCompany,
-          agentKey,
-          nodeKey,
-          item.title,
-          item.content,
-          `${item.title} ${item.content} ${item.category}`,
-          JSON.stringify({
-            category: item.category,
-            lastConversationId: numId,
-            lastClientName: clientName,
-            xp: item.xp,
-          }),
-        ]
-      ).catch(() => {});
+      await aiMemoryEvolutionService.proposeEvolutionLearning({
+        companyId: cleanCompany,
+        agentKey,
+        sessionId: conv.session_id || null,
+        patternType: item.category,
+        title: item.title,
+        beforeBehavior: 'Sem diretriz padronizada registrada para este padrão de atendimento',
+        afterBehavior: item.content,
+        evidenceItems: [{ conversationId: numId, contactName: clientName, excerpt: String(item.content || '').slice(0, 180) }],
+        impactMetrics: { xpObserved: item.xp },
+        sourceRole: 'evolution_engine',
+        minConfirmationsForApproval: 3,
+      }).catch(() => {});
     }
   } catch (err) {
     console.warn('[ConversationEvolution] extractAndPersistConversationLearning warning:', err.message);
@@ -890,9 +872,10 @@ async function extractAndPersistConversationLearning(conv, messages, evaluation,
 /**
  * Retorna o perfil completo e gamificado de evolução do atendente
  */
-async function getAgentEvolutionProfile(agentKey = 'camila', companyId = 'default') {
+async function getAgentEvolutionProfile(agentKey = 'camila', companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para consultar a evolução do atendente.');
   await ensureTables();
-  const cleanCompany = String(companyId || 'default').trim();
 
   // 1. Métricas do human attendance learner
   const humanAttendanceLearner = require('../src/ai/evolutionary/humanAttendanceLearner');
@@ -933,8 +916,8 @@ async function getAgentEvolutionProfile(agentKey = 'camila', companyId = 'defaul
   const badges = [
     {
       id: 'objection_master',
-      title: 'Mestre em Objeções de Entrega',
-      description: 'Supera com segurança dúvidas sobre pagamento na entrega com motorista',
+      title: 'Mestre em Objeções',
+      description: 'Responde dúvidas de pagamento, frete e prazo sem perder o cliente',
       icon: 'ShieldCheck',
       category: 'objections',
       unlocked: objections >= 1 || totalXp >= 1500,
@@ -943,7 +926,7 @@ async function getAgentEvolutionProfile(agentKey = 'camila', companyId = 'defaul
     {
       id: 'pix_card_closer',
       title: 'Fechamento Rápido PIX & Cartão',
-      description: 'Apresenta com precisão desconto de 5% no PIX ou em até 10x sem juros',
+      description: 'Apresenta as condições de pagamento cadastradas pela loja e conduz ao fechamento',
       icon: 'Zap',
       category: 'closing',
       unlocked: conversions >= 1 || totalXp >= 3000,
@@ -961,7 +944,7 @@ async function getAgentEvolutionProfile(agentKey = 'camila', companyId = 'defaul
     {
       id: 'logistics_router',
       title: 'Roteamento Logístico & Frete',
-      description: 'Capta bairro e cidade para entrega ágil no mesmo dia ou em até 2 horas',
+      description: 'Coleta bairro e cidade para calcular entrega com os dados da loja',
       icon: 'MapPin',
       category: 'logistics',
       unlocked: scoredCount >= 3 || totalXp >= 2000,
@@ -969,8 +952,8 @@ async function getAgentEvolutionProfile(agentKey = 'camila', companyId = 'defaul
     },
     {
       id: 'catalog_expert',
-      title: 'Especialista em Catálogo de Construção',
-      description: 'Domina medidas de churrasqueiras pré-moldadas e volume de cimento por lote',
+      title: 'Especialista em Catálogo',
+      description: 'Responde medidas, modelos e quantidades a partir do catálogo da loja',
       icon: 'Layers',
       category: 'catalog',
       unlocked: totalXp >= 4000,

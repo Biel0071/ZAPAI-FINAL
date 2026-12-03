@@ -27,6 +27,7 @@ import {
 import { cn } from "@/core/lib/utils";
 import { useToast } from "@/state/hooks/use-toast";
 import { apiService } from "@/core/services/apiService";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 
 export function getAgentStatusBadge(agent: any) {
   const isFemale =
@@ -34,7 +35,7 @@ export function getAgentStatusBadge(agent: any) {
     agent.gender === "female" ||
     (typeof agent.name === "string" && agent.name.toLowerCase().endsWith("a"));
 
-  const rawStatus = String(agent.status || (agent.active === false ? "paused" : "active")).toLowerCase();
+  const rawStatus = String(agent.status || (agent.active === true ? "active" : agent.active === false ? "paused" : "unknown")).toLowerCase();
 
   switch (rawStatus) {
     case "active":
@@ -99,35 +100,11 @@ export function getAgentStatusBadge(agent: any) {
       };
     default:
       return {
-        label: isFemale ? "● Ativa" : "● Ativo",
-        className: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
-        isOnline: agent.active !== false,
+        label: "Status indisponível",
+        className: "bg-muted text-muted-foreground border-border/60",
+        isOnline: false,
       };
   }
-}
-
-export function getEmployeeAvatar(agent: any): string {
-  if (agent?.key === "zaibot" || agent?.isPlatformAssistant) {
-    return "/assets/mascot/zaibot_avatar.png";
-  }
-  if (agent?.avatar && !agent.avatar.includes("/assets/mascot/")) {
-    return agent.avatar;
-  }
-  const key = String(agent?.key || "").toLowerCase();
-  const name = String(agent?.name || "").toLowerCase();
-
-  if (key === "camila" || name.includes("camila")) return "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png";
-  if (key === "joao" || name.includes("joao") || name.includes("joão")) return "/assets/avatar_factory/catalog/sprite_r1_c1_clean.png";
-  if (key === "marina" || name.includes("marina")) return "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png";
-  if (key === "carlos" || name.includes("carlos")) return "/assets/avatar_factory/catalog/sprite_r1_c1_clean.png";
-  if (key === "ana" || name.includes("ana")) return "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png";
-
-  const isFemale =
-    agent?.character?.gender === "female" ||
-    agent?.gender === "female" ||
-    name.endsWith("a");
-
-  return isFemale ? "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png" : "/assets/avatar_factory/catalog/sprite_r1_c1_clean.png";
 }
 
 interface DigitalTeamViewProps {
@@ -155,29 +132,16 @@ export function DigitalTeamView({
   // Filter out platform-only assistants (like ZAIBOT) from the human digital employees list
   const companyEmployees = agents.filter((a) => !a.isPlatformAssistant && a.key !== "zaibot");
 
-  // Fallback showing only primary store attendant if list is empty
-  const displayEmployees = companyEmployees.length > 0 ? companyEmployees : [
-    {
-      key: "camila",
-      name: "Camila",
-      role: "Vendas",
-      active: true,
-      status: "active",
-      channels: ["whatsapp", "inbox"],
-      avatar: "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png",
-      personalityType: "comercial",
-      character: { gender: "female", outfit: "uniforme_vendas", theme: "emerald" },
-      stats: { chatsToday: 127, slaPercent: 94, satisfactionCsat: 98, avgResponseTime: "18s" },
-      recentActivity: [{ time: "10:42", action: "Respondeu cliente sobre produtos e orçamentos" }],
-    },
-  ];
-
-  const activeCount = displayEmployees.filter((a) => a.active !== false).length;
-  const totalChats = displayEmployees.reduce((acc, a) => acc + (a.stats?.chatsToday || (a.key === "camila" ? 127 : 35)), 0);
+  const displayEmployees = companyEmployees;
+  const activeCount = displayEmployees.filter((agent) => getAgentStatusBadge(agent).isOnline).length;
+  const hasCompleteChatCounts = displayEmployees.length > 0 && displayEmployees.every((agent) => Number.isFinite(agent.stats?.chatsToday));
+  const totalChats = hasCompleteChatCounts
+    ? displayEmployees.reduce((acc, agent) => acc + Number(agent.stats.chatsToday), 0)
+    : null;
 
   const handleToggle = async (e: React.MouseEvent, agent: any) => {
     e.stopPropagation();
-    const nextState = agent.active === false;
+    const nextState = !getAgentStatusBadge(agent).isOnline;
     setTogglingKey(agent.key);
     try {
       await apiService.toggleAIAgent(agent.key, nextState);
@@ -277,39 +241,39 @@ export function DigitalTeamView({
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Agentes Ativos</span>
             <div className="text-xl font-bold text-foreground mt-0.5">
-              {activeCount} <span className="text-xs font-normal text-muted-foreground">/ {displayEmployees.length}</span>
+              {displayEmployees.length ? activeCount : "—"} <span className="text-xs font-normal text-muted-foreground">/ {displayEmployees.length || "—"}</span>
             </div>
-            <span className="text-[10px] text-emerald-400 font-medium">Equipe pronta</span>
+            <span className="text-[10px] text-muted-foreground font-medium">Status informado pelos atendentes</span>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Atendimentos Hoje</span>
-            <div className="text-xl font-bold text-foreground mt-0.5">{totalChats}</div>
-            <span className="text-[10px] text-emerald-400 font-medium">100% no SLA</span>
+            <div className="text-xl font-bold text-foreground mt-0.5">{totalChats ?? "—"}</div>
+            <span className="text-[10px] text-muted-foreground font-medium">{totalChats === null ? "Sem dados completos" : "Total informado pelos atendentes"}</span>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Conversas Ativas</span>
-            <div className="text-xl font-bold text-foreground mt-0.5">38</div>
-            <span className="text-[10px] text-muted-foreground">Em andamento</span>
+            <div className="text-xl font-bold text-foreground mt-0.5">—</div>
+            <span className="text-[10px] text-muted-foreground">Sem métrica disponível</span>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Tempo Médio</span>
-            <div className="text-xl font-bold text-foreground mt-0.5">18s</div>
-            <span className="text-[10px] text-emerald-400 font-medium">Imediato</span>
+            <div className="text-xl font-bold text-foreground mt-0.5">—</div>
+            <span className="text-[10px] text-muted-foreground">Sem métrica disponível</span>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Satisfação (CSAT)</span>
-            <div className="text-xl font-bold text-emerald-400 mt-0.5">98%</div>
-            <span className="text-[10px] text-emerald-400 font-medium">Excelente</span>
+            <div className="text-xl font-bold text-foreground mt-0.5">—</div>
+            <span className="text-[10px] text-muted-foreground">Sem avaliações registradas</span>
           </div>
 
           <div className="p-3 rounded-xl bg-muted/20 border border-border/60">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold">Conversões</span>
-            <div className="text-xl font-bold text-foreground mt-0.5">24</div>
-            <span className="text-[10px] text-emerald-400 font-medium">Oportunidades</span>
+            <div className="text-xl font-bold text-foreground mt-0.5">—</div>
+            <span className="text-[10px] text-muted-foreground">Sem métrica disponível</span>
           </div>
         </div>
       </div>
@@ -325,19 +289,24 @@ export function DigitalTeamView({
           </span>
         </div>
 
+        {displayEmployees.length === 0 && (
+          <div className="rounded-xl border border-dashed border-border/80 p-6 text-center text-sm text-muted-foreground">
+            Nenhum atendente digital cadastrado nesta empresa.
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {displayEmployees.map((agent, index) => {
-            const isOnline = agent.active !== false;
-            const channels = Array.isArray(agent.channels) && agent.channels.length > 0 ? agent.channels : ["whatsapp"];
-            const chats = agent.stats?.chatsToday ?? (agent.key === "camila" ? 127 : 35);
-            const sla = agent.stats?.slaPercent ?? (agent.key === "camila" ? 94 : 98);
-            const latestAct = agent.recentActivity?.[0]?.action || "Atendimento comercial ativo";
+            const channels = Array.isArray(agent.channels) ? agent.channels : [];
+            const chats = Number.isFinite(agent.stats?.chatsToday) ? agent.stats.chatsToday : null;
+            const sla = Number.isFinite(agent.stats?.slaPercent) ? agent.stats.slaPercent : null;
+            const latestAct = agent.recentActivity?.[0]?.action || "Sem atividade registrada";
             const agentKey = agent.key || agent.id || `agent-${index}`;
             const isSelected = selectedAgentKey
               ? agent.key === selectedAgentKey || agent.id === selectedAgentKey
-              : agent.key === "camila" || index === 0;
+              : false;
 
             const statusInfo = getAgentStatusBadge(agent);
+            const isOnline = statusInfo.isOnline;
 
             return (
               <div
@@ -358,10 +327,11 @@ export function DigitalTeamView({
                 {/* TOP INFO */}
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <img
-                      src={getEmployeeAvatar(agent)}
-                      alt={agent.name}
-                      className="h-12 w-12 rounded-xl object-cover border border-border/80 bg-black/30 shrink-0"
+                    <AgentAvatarPortrait
+                      avatarConfig={agent.avatarConfig}
+                      name={agent.name || "Atendente"}
+                      state={isOnline ? "WORKING" : "IDLE"}
+                      className="h-12 w-12 rounded-xl border border-border/80 bg-black/30"
                     />
                     <div>
                       <div className="flex items-center gap-2">
@@ -383,7 +353,7 @@ export function DigitalTeamView({
                         )}
                       </div>
                       <p className="text-xs font-semibold text-muted-foreground mt-0.5">
-                        {agent.role || agent.sector || "Vendas"}
+                        {agent.role || agent.sector || "Função não definida"}
                       </p>
                     </div>
                   </div>
@@ -457,24 +427,24 @@ export function DigitalTeamView({
                       {latestAct}
                     </span>
                     <span className="font-mono text-[10px] text-emerald-400 font-semibold shrink-0">
-                      SLA {sla}%
+                      {sla === null ? "SLA —" : `SLA ${sla}%`}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between pt-1">
                     <div className="flex items-center gap-1.5">
-                      {channels.map((c: string, cIdx: number) => (
+                      {channels.length ? channels.map((c: string, cIdx: number) => (
                         <span
                           key={`${c}-${cIdx}`}
                           className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase bg-muted/60 text-foreground/80 border border-border/50"
                         >
                           {c}
                         </span>
-                      ))}
+                      )) : <span className="text-[10px] text-muted-foreground">Sem canal vinculado</span>}
                     </div>
 
                     <span className="text-[11px] font-bold text-foreground">
-                      {chats} atendimentos
+                      {chats === null ? "— atendimentos" : `${chats} atendimentos`}
                     </span>
                   </div>
                 </div>

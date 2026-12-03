@@ -50,6 +50,7 @@ import {
   DDD_METADATA,
   isLeadClosed,
   isLeadInDecision,
+  normalizePhoneDdd,
   type DashboardLovableViewModel,
   type DashboardMapScope,
   type DashboardMapRow,
@@ -111,12 +112,20 @@ function toneClasses(tone: "online" | "offline" | "warning" | "syncing") {
   return "border-border/70 bg-background/60 text-muted-foreground";
 }
 
-function healthTone(hasRows: boolean) {
-  return hasRows ? "Saudável" : "Atenção";
+function healthTone(status: "healthy" | "reconnecting" | "attention") {
+  if (status === "healthy") return "Saudável";
+  if (status === "reconnecting") return "Reconectando";
+  return "Atenção";
 }
 
-function healthClass(hasRows: boolean) {
-  return hasRows ? "bg-success/15 text-success" : "bg-warning/15 text-warning";
+function healthClass(status: "healthy" | "reconnecting" | "attention") {
+  return status === "healthy" ? "bg-success/15 text-success" : "bg-warning/15 text-warning";
+}
+
+function formatTokensCompact(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return String(value);
 }
 
 const tooltipStyle = {
@@ -128,17 +137,52 @@ const tooltipStyle = {
 // React Leaflet view changer helper com transição suave flyTo
 function ChangeView({ center, zoom }: { center: [number, number]; zoom: number }) {
   const map = useMap();
+  const lat = center[0];
+  const lng = center[1];
   useEffect(() => {
-    map.flyTo(center, zoom, { animate: true, duration: 1.2 });
-  }, [center, zoom, map]);
+    if (typeof (map as any)?.invalidateSize === "function") {
+      (map as any).invalidateSize({ animate: false });
+    }
+    map.flyTo([lat, lng], zoom, { animate: true, duration: 1.2 });
+  }, [lat, lng, zoom, map]);
   return null;
 }
 
-const getPhoneDdd = (phone: string) => {
-  const digits = phone.replace(/\D/g, "");
-  const normalized = digits.startsWith("55") && digits.length >= 12 ? digits.slice(2) : digits;
-  return normalized.slice(0, 2);
-};
+// Mantém o Leaflet sincronizado ao alternar abas ou redimensionar desktop/mobile
+function MapResizeController({ activeTab }: { activeTab: string }) {
+  const map = useMap();
+
+  useEffect(() => {
+    const syncSize = () => {
+      if (typeof (map as any)?.invalidateSize === "function") {
+        (map as any).invalidateSize({ animate: false });
+      }
+    };
+
+    syncSize();
+    const rafId = typeof requestAnimationFrame === "function" ? requestAnimationFrame(syncSize) : 0;
+    const timerId = window.setTimeout(syncSize, 220);
+
+    let observer: ResizeObserver | null = null;
+    const container = typeof (map as any)?.getContainer === "function" ? (map as any).getContainer() : null;
+    if (container && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => syncSize());
+      observer.observe(container);
+    }
+    window.addEventListener("resize", syncSize);
+
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      observer?.disconnect();
+      window.removeEventListener("resize", syncSize);
+    };
+  }, [map, activeTab]);
+
+  return null;
+}
+
+const getPhoneDdd = (phone: string) => normalizePhoneDdd(phone) || "";
 
 type DashboardDateRange = "today" | "yesterday" | "7days" | "15days" | "30days" | "90days" | "week" | "month" | "year" | "hour" | "custom" | "all";
 
@@ -194,17 +238,24 @@ export function DashboardView({
   activeSessionName,
 }: DashboardViewProps) {
   const navigate = useNavigate();
-  const hasMappedRows = isSessionConnected && mapRows.length > 0;
+  const hasMappedRows = isSessionConnected && (mapRows.length > 0 || viewModel.map.leadPins.length > 0);
+  const runtimeToneValue = viewModel.overviewCards?.[1]?.tone ?? "offline";
+  const operationStatus: "healthy" | "reconnecting" | "attention" =
+    isSessionConnected && runtimeToneValue === "online"
+      ? "healthy"
+      : runtimeToneValue === "warning"
+        ? "reconnecting"
+        : "attention";
   const topRegions = viewModel.map.regionRows.slice(0, 3);
 
   const safeAnalyticsViewModel = useMemo(() => {
     if (!isSessionConnected) {
       return {
         kpis: [
-          { label: "Mensagens no período", value: "0", tone: "offline" as const, hint: "Total enviadas + recebidas" },
-          { label: "Fila Ativa", value: "0", tone: "offline" as const, hint: "Conversas aguardando atendimento" },
-          { label: "Participação da IA", value: "0%", tone: "offline" as const, hint: "Mensagens automáticas processadas" },
-          { label: "Conversas no período", value: "0", tone: "offline" as const, hint: "Contatos cadastrados no CRM" },
+          { label: "Mensagens no período", value: "0", tone: "default" as const, hint: "Total enviadas + recebidas" },
+          { label: "Fila Ativa", value: "0", tone: "default" as const, hint: "Conversas aguardando atendimento" },
+          { label: "Participação da IA", value: "0%", tone: "default" as const, hint: "Mensagens automáticas processadas" },
+          { label: "Conversas no período", value: "0", tone: "default" as const, hint: "Contatos cadastrados no CRM" },
         ],
         chartData: [],
         tempDistribution: [],
@@ -248,32 +299,77 @@ export function DashboardView({
         const matchAddress = pin.address.toLowerCase().includes(query);
         if (!matchName && !matchPhone && !matchAddress) return false;
       }
+      const ddd = pin.ddd || getPhoneDdd(pin.phone);
+      const meta = ddd ? DDD_METADATA[ddd] : undefined;
+      const region = pin.region || meta?.region;
+      const stateCode = pin.stateCode || meta?.stateCode;
       if (selectedGeoFilter.type === "region") {
-        const ddd = getPhoneDdd(pin.phone);
-        const meta = DDD_METADATA[ddd];
-        return meta && meta.region === selectedGeoFilter.value;
+        return region === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "state") {
-        const ddd = getPhoneDdd(pin.phone);
-        const meta = DDD_METADATA[ddd];
-        return meta && meta.stateCode === selectedGeoFilter.value;
+        return stateCode === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "ddd") {
-        const ddd = getPhoneDdd(pin.phone);
         return ddd === selectedGeoFilter.value;
       }
       return true;
     });
   }, [viewModel.map.leadPins, leadSearchQuery, selectedGeoFilter]);
 
-  // All conversations formatted for geographical intelligence
+  // Mapped conversations formatted for geographical intelligence (coords + valid DDDs, never Null Island [0,0])
   const allLeadsInPeriod = useMemo(() => {
-    if (viewModel.map.leadPins && viewModel.map.leadPins.length > 0) {
-      return viewModel.map.leadPins.map((pin) => {
+    const mapped: Array<{
+      id: string;
+      pinId: string;
+      name: string;
+      phone: string;
+      address: string;
+      ddd: string;
+      state: string;
+      stateName: string;
+      region: string;
+      funnelStage: string;
+      lat: number;
+      lng: number;
+      hasExactCoords: boolean;
+    }> = [];
+    const seenIds = new Set<string>();
+
+    if (Array.isArray(viewModel.map.mappedLeads)) {
+      for (const lead of viewModel.map.mappedLeads) {
+        const convId = String(lead.id);
+        seenIds.add(convId);
+        const rawMappedPhone = lead.mapped_phone && !String(lead.mapped_phone).toLowerCase().includes("@lid")
+          ? lead.mapped_phone
+          : "";
+        const displayPhone = rawMappedPhone || lead.phone || "";
+        const ddd = lead.ddd || getPhoneDdd(displayPhone);
+        const meta = ddd ? DDD_METADATA[ddd] : null;
+        mapped.push({
+          id: convId,
+          pinId: `lead-pin-${convId}`,
+          name: lead.name || displayPhone || "Lead",
+          phone: displayPhone,
+          address: lead.address || (meta ? `${meta.stateName} (DDD ${ddd})` : "Brasil"),
+          ddd: ddd || "—",
+          state: lead.stateCode || meta?.stateCode || "—",
+          stateName: lead.stateName || meta?.stateName || "Brasil",
+          region: lead.region || meta?.region || "—",
+          funnelStage: lead.funnel_stage || "new_lead",
+          lat: Number(lead.lat ?? meta?.lat ?? 0),
+          lng: Number(lead.lng ?? meta?.lng ?? 0),
+          hasExactCoords: Boolean(lead.hasExactCoords),
+        });
+      }
+
+      for (const pin of viewModel.map.leadPins || []) {
+        const convId = pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", "");
+        if (seenIds.has(convId)) continue;
+        seenIds.add(convId);
         const ddd = pin.ddd || getPhoneDdd(pin.phone || "");
         const meta = ddd ? DDD_METADATA[ddd] : null;
-        return {
-          id: pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", ""),
+        mapped.push({
+          id: convId,
           pinId: pin.id,
           name: pin.name,
           phone: pin.phone,
@@ -286,12 +382,41 @@ export function DashboardView({
           lat: pin.lat,
           lng: pin.lng,
           hasExactCoords: pin.hasExactCoords ?? false,
-        };
+        });
+      }
+
+      return mapped;
+    }
+
+    for (const pin of viewModel.map.leadPins || []) {
+      const convId = pin.conversationId ? String(pin.conversationId) : pin.id.replace("lead-pin-", "");
+      seenIds.add(convId);
+      const ddd = pin.ddd || getPhoneDdd(pin.phone || "");
+      const meta = ddd ? DDD_METADATA[ddd] : null;
+      mapped.push({
+        id: convId,
+        pinId: pin.id,
+        name: pin.name,
+        phone: pin.phone,
+        address: pin.address,
+        ddd: ddd || "—",
+        state: pin.stateCode || meta?.stateCode || "—",
+        stateName: pin.stateName || meta?.stateName || "Brasil",
+        region: pin.region || meta?.region || "—",
+        funnelStage: pin.funnelStage,
+        lat: pin.lat,
+        lng: pin.lng,
+        hasExactCoords: pin.hasExactCoords ?? false,
       });
     }
 
-    return (viewModel.conversations || []).map((c) => {
-      const ddd = getPhoneDdd(c.phone || "");
+    for (const c of viewModel.conversations || []) {
+      const convId = String(c.id);
+      if (seenIds.has(convId)) continue;
+      const rawPhone = c.phone || "";
+      const mappedPhone = (c as any).mapped_phone || (c as any).mappedPhone || "";
+      const effectivePhone = getPhoneDdd(rawPhone) ? rawPhone : (mappedPhone || rawPhone);
+      const ddd = getPhoneDdd(effectivePhone);
       const meta = ddd ? DDD_METADATA[ddd] : null;
       let lat = 0;
       let lng = 0;
@@ -308,23 +433,27 @@ export function DashboardView({
           // ignore
         }
       }
-      return {
-        id: String(c.id),
+      if (!hasCoords && !meta) continue;
+      seenIds.add(convId);
+      mapped.push({
+        id: convId,
         pinId: `lead-pin-${c.id}`,
-        name: c.contactName || c.phone || "Lead",
-        phone: c.phone || "",
+        name: c.contactName || effectivePhone || "Lead",
+        phone: effectivePhone,
         address: c.notes?.match(/Endereço de Entrega:\s*(.+)/i)?.[1]?.trim() || (meta ? `${meta.stateName} (DDD ${ddd})` : "Brasil"),
         ddd: ddd || "—",
         state: meta?.stateCode || "—",
         stateName: meta?.stateName || "Brasil",
         region: meta?.region || "—",
         funnelStage: c.funnel_stage || "new_lead",
-        lat: hasCoords ? lat : (meta?.lat || 0),
-        lng: hasCoords ? lng : (meta?.lng || 0),
+        lat: hasCoords ? lat : (meta?.lat ?? 0),
+        lng: hasCoords ? lng : (meta?.lng ?? 0),
         hasExactCoords: hasCoords,
-      };
-    });
-  }, [viewModel.map.leadPins, viewModel.conversations]);
+      });
+    }
+
+    return mapped;
+  }, [viewModel.map.mappedLeads, viewModel.map.leadPins, viewModel.conversations]);
 
   const filteredRegionalLeads = useMemo(() => {
     return allLeadsInPeriod.filter((lead) => {
@@ -485,24 +614,29 @@ export function DashboardView({
     return "Nenhum ativo";
   }, [aiStatus, viewModel.conversations]);
 
-  const tokensPeriodFormatted = useMemo(() => {
+  const rawTokensToday = useMemo(() => {
     const rawTokens = aiMetrics?.tokensToday ?? (
       (Number(aiMetrics?.promptTokensToday) || 0) + (Number(aiMetrics?.completionTokensToday) || 0)
     );
-    if (rawTokens === undefined || rawTokens === null || rawTokens === 0) {
-      if (viewModel.rawMetrics?.tokensToday !== undefined && viewModel.rawMetrics?.tokensToday !== null) {
-        const val = Number(viewModel.rawMetrics.tokensToday);
-        return val >= 1000000 ? `${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `${(val / 1000).toFixed(1)}K` : String(val);
-      }
-      return "0";
+    if (rawTokens && rawTokens > 0) return Number(rawTokens) || 0;
+    if (viewModel.rawMetrics?.tokensToday !== undefined && viewModel.rawMetrics?.tokensToday !== null) {
+      return Number(viewModel.rawMetrics.tokensToday) || 0;
     }
-    const tokens = Number(rawTokens) || 0;
-    return tokens >= 1000000
-      ? `${(tokens / 1000000).toFixed(1)}M`
-      : tokens >= 1000
-      ? `${(tokens / 1000).toFixed(1)}K`
-      : String(tokens);
+    return 0;
   }, [aiMetrics, viewModel.rawMetrics]);
+
+  const tokensPeriodFormatted = useMemo(
+    () => formatTokensCompact(rawTokensToday),
+    [rawTokensToday],
+  );
+
+  const tokensSubtitle = useMemo(() => {
+    const cumulative = Number(aiMetrics?.tokens30d || aiMetrics?.tokensTotal || 0);
+    if (rawTokensToday === 0 && cumulative > 0) {
+      return `acumulado: ${formatTokensCompact(cumulative)}`;
+    }
+    return "consumo em tempo real";
+  }, [aiMetrics, rawTokensToday]);
 
   const memoryFactsCount = useMemo(() => {
     const raw = aiMetrics?.memoryFacts ?? aiMetrics?.aiMemories ?? viewModel.rawMetrics?.aiMemories ?? 0;
@@ -521,11 +655,21 @@ export function DashboardView({
     : "—";
 
   const closingLeads = useMemo(() => {
+    if (Array.isArray(viewModel.commercialMetrics?.topDeals)) {
+      return viewModel.commercialMetrics.topDeals.slice(0, 10).map((deal) => ({
+        id: String(deal.id),
+        contactName: deal.name || deal.phone,
+        phone: deal.phone || "",
+        funnel_stage: deal.funnel_stage,
+        lead_temperature: deal.lead_temperature,
+        status: deal.status,
+      })) as any[];
+    }
     return (viewModel.conversations || [])
       .filter((c) => isLeadClosed(c) || isLeadInDecision(c))
       .sort((a, b) => (isLeadClosed(a) ? -1 : 1))
       .slice(0, 10);
-  }, [viewModel.conversations]);
+  }, [viewModel.commercialMetrics?.topDeals, viewModel.conversations]);
 
   return (
     <div className="space-y-6">
@@ -650,9 +794,9 @@ export function DashboardView({
             )}
           </div>
 
-          <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${healthClass(hasMappedRows)}`}>
+          <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium ${healthClass(operationStatus)}`}>
             <ShieldCheck className="h-4 w-4" weight="duotone" />
-            Operação: {healthTone(hasMappedRows)}
+            Operação: {healthTone(operationStatus)}
           </div>
         </div>
       </div>
@@ -864,7 +1008,15 @@ export function DashboardView({
                         }}
                       >
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                        <XAxis dataKey="block" stroke="hsl(var(--muted-foreground))" fontSize={9} axisLine={false} tickLine={false} />
+                        <XAxis
+                          dataKey="block"
+                          interval={0}
+                          tickFormatter={(value: string) => String(value || "").replace(/\s*\(.*/, "")}
+                          stroke="hsl(var(--muted-foreground))"
+                          fontSize={9}
+                          axisLine={false}
+                          tickLine={false}
+                        />
                         <YAxis stroke="hsl(var(--muted-foreground))" fontSize={9} axisLine={false} tickLine={false} />
                         <RechartsTooltip cursor={{ fill: "hsl(var(--muted)/0.25)" }} contentStyle={tooltipStyle} />
                         <Bar
@@ -909,8 +1061,8 @@ export function DashboardView({
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${isLeadClosed(lead) ? 'bg-success/10 text-success border-success/20' : 'bg-warning/10 text-warning border-warning/20'}`}>
-                              {isLeadClosed(lead) ? 'Fechado' : 'Negociação'}
+                            <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${(isLeadClosed(lead) || ["closed", "won"].includes(String(lead.status || "").toLowerCase())) ? 'bg-success/10 text-success border-success/20' : 'bg-warning/10 text-warning border-warning/20'}`}>
+                              {(isLeadClosed(lead) || ["closed", "won"].includes(String(lead.status || "").toLowerCase())) ? 'Fechado' : 'Negociação'}
                             </Badge>
                             <Button size="sm" variant="secondary" className="h-6 text-[9px] px-2 rounded-md" onClick={() => navigate(`/inbox?chatId=${lead.phone}`)}>
                               Abrir
@@ -929,7 +1081,7 @@ export function DashboardView({
               {/* Temperature Donut — Horizontal Executive Split (Zero Clipping) */}
               <Card className="glass-card rounded-2xl border-border/70 hover-lift h-[245px] sm:h-[255px] flex flex-col">
                 {(() => {
-                  const total = safeAnalyticsViewModel.tempDistribution.reduce(
+                  const total = (safeAnalyticsViewModel.tempDistribution as any[]).reduce(
                     (acc: number, cur: any) => acc + (cur.value || 0),
                     0
                   );
@@ -1090,7 +1242,7 @@ export function DashboardView({
                     <div className="p-2.5 rounded-xl bg-secondary/40 border border-border/40 flex flex-col justify-between">
                       <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">Tokens Hoje</p>
                       <p className="text-xl sm:text-2xl font-black font-display text-foreground mt-0.5">{tokensPeriodFormatted}</p>
-                      <p className="text-[9px] text-muted-foreground truncate">consumo em tempo real</p>
+                      <p className="text-[9px] text-muted-foreground truncate">{tokensSubtitle}</p>
                     </div>
                     <div className="p-2.5 rounded-xl bg-secondary/40 border border-border/40 flex flex-col justify-between">
                       <p className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">Memória Operacional</p>
@@ -1174,148 +1326,173 @@ export function DashboardView({
             </Card>
           </div>
 
-          {/* Main Interactive Map & Lateral Intelligence Panel (Single Screen Height) */}
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.7fr)_390px] h-[calc(100vh-235px)] min-h-[460px] max-h-[580px]">
+          {/* Main Interactive Map & Lateral Intelligence Panel (Responsive Desktop & Mobile) */}
+          <div
+            data-testid="dashboard-map-grid"
+            className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.7fr)_390px] xl:items-stretch xl:h-[clamp(540px,calc(100vh-235px),680px)]"
+          >
             {/* Map Column */}
-            <Card className="glass-card overflow-hidden rounded-2xl border-border/70 bg-card/85 flex flex-col h-full">
-              <CardHeader className="flex flex-col gap-2 border-b border-border/70 md:flex-row md:items-center md:justify-between py-2.5 px-3.5 shrink-0">
-                <div>
-                  <CardTitle className="font-display flex items-center gap-1.5 text-base font-bold">
-                    <MapPin className="h-4 w-4 text-primary" weight="duotone" />
-                    {viewModel.map.title}
+            <Card className="glass-card overflow-hidden rounded-2xl border-border/70 bg-card/85 flex flex-col xl:h-full xl:min-h-0">
+              <CardHeader className="flex flex-col gap-2 border-b border-border/70 lg:flex-row lg:items-center lg:justify-between py-2.5 px-3.5 shrink-0">
+                <div className="min-w-0">
+                  <CardTitle className="font-display flex items-center gap-1.5 text-sm sm:text-base font-bold">
+                    <MapPin className="h-4 w-4 text-primary shrink-0" weight="duotone" />
+                    <span className="truncate">{viewModel.map.title}</span>
                   </CardTitle>
                   <p className="text-[11px] text-muted-foreground">{viewModel.map.description}</p>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={handleResetFilters}>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={handleResetFilters}>
                     <ArrowClockwise className="h-3 w-3" />
                     Resetar Filtros
                   </Button>
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={handleCenterBrazil}>
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={handleCenterBrazil}>
                     <MapPin className="h-3 w-3" />
                     Centralizar Brasil
                   </Button>
-                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5" onClick={onExportMap}>
+                  <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={onExportMap}>
                     <Export className="h-3 w-3" />
                     CSV
                   </Button>
                 </div>
               </CardHeader>
-              <CardContent className="p-0 flex-1 relative min-h-0">
-                {hasMappedRows ? (
-                  <div className="h-full w-full relative">
-                    <LeafletMapContainer center={mapCenter} zoom={mapZoom} minZoom={3} className="h-full w-full bg-background" worldCopyJump>
-                      <LeafletTileLayer
-                        url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
-                        attribution='&copy; <a href="https://www.google.com/maps">Google Maps</a>'
-                        className="google-map-tiles"
-                      />
-                      <ChangeView center={mapCenter} zoom={mapZoom} />
+              <CardContent className="p-0 relative flex-1 min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] xl:min-h-0">
+                <div data-testid="dashboard-map-viewport" className="absolute inset-0 h-full w-full isolate z-0">
+                  <LeafletMapContainer center={mapCenter} zoom={mapZoom} minZoom={3} className="h-full w-full bg-background" worldCopyJump>
+                    <LeafletTileLayer
+                      url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
+                      attribution='&copy; <a href="https://www.google.com/maps">Google Maps</a>'
+                      className="google-map-tiles"
+                    />
+                    <ChangeView center={mapCenter} zoom={mapZoom} />
+                    <MapResizeController activeTab={activeTab} />
 
-                      {viewModel.map.points.map((point) => (
-                        <LeafletCircle
-                          key={`heat-${point.id}`}
-                          center={[point.lat, point.lng]}
-                          radius={Math.max(45000, Math.min(point.count * 7000, 180000))}
-                          pathOptions={{
-                            color: "#06b6d4",
-                            fillColor: "#00ff88",
-                            fillOpacity: 0.28,
-                            weight: 2,
-                            dashArray: "4 6",
+                    {hasMappedRows && viewModel.map.points.map((point) => (
+                      <LeafletCircle
+                        key={`heat-${point.id}`}
+                        center={[point.lat, point.lng]}
+                        radius={Math.max(45000, Math.min(point.count * 7000, 180000))}
+                        pathOptions={{
+                          color: "#06b6d4",
+                          fillColor: "#00ff88",
+                          fillOpacity: 0.28,
+                          weight: 2,
+                          dashArray: "4 6",
+                        }}
+                      >
+                        <Popup>
+                          <div className="space-y-0.5 p-1 text-xs">
+                            <p className="font-bold">{point.label}</p>
+                            <p className="text-[11px] text-muted-foreground">
+                              {point.count} {point.count === 1 ? "lead mapeado" : "leads mapeados"}
+                            </p>
+                          </div>
+                        </Popup>
+                      </LeafletCircle>
+                    ))}
+
+                    {hasMappedRows && filteredLeadPins.map((pin) => {
+                      const isSelected = selectedLead?.id === pin.id || (selectedLead?.phone && selectedLead.phone === pin.phone);
+                      return (
+                        <LeafletMarker
+                          key={pin.id}
+                          position={[pin.lat, pin.lng]}
+                          icon={leadMarkerIcon(pin.funnelStage, isSelected)}
+                          zIndexOffset={isSelected ? 1000 : 0}
+                          eventHandlers={{
+                            click: () => {
+                              handleLeadSelect(pin);
+                            },
                           }}
-                        />
-                      ))}
-
-                      {filteredLeadPins.map((pin) => {
-                        const isSelected = selectedLead?.id === pin.id || (selectedLead?.phone && selectedLead.phone === pin.phone);
-                        return (
-                          <LeafletMarker
-                            key={pin.id}
-                            position={[pin.lat, pin.lng]}
-                            icon={leadMarkerIcon(pin.funnelStage, isSelected)}
-                            zIndexOffset={isSelected ? 1000 : 0}
-                            eventHandlers={{
-                              click: () => {
-                                handleLeadSelect(pin);
-                              },
-                            }}
-                          >
-                            <Popup>
-                              <div className="space-y-1 p-1 text-xs">
-                                <p className="font-bold">{pin.name}</p>
-                                <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
-                                <p className="text-[10px] truncate max-w-[150px]">{pin.address}</p>
-                                <span className="inline-block mt-1 text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
-                                  {pin.funnelStage}
-                                </span>
-                              </div>
-                            </Popup>
-                          </LeafletMarker>
-                        );
-                      })}
-                    </LeafletMapContainer>
-
-                    {/* Interactive Lead Detail Drawer (Overlay inside the map container) */}
-                    {selectedLead && (
-                      <div className="absolute bottom-3 left-3 right-3 z-[1000] rounded-2xl border border-emerald-500/40 bg-card/95 p-3.5 shadow-2xl backdrop-blur-md animate-in slide-in-from-bottom duration-300 md:left-3 md:right-auto md:w-[340px]">
-                        <div className="flex items-start justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#00ff88]"></span>
-                            <p className="font-display font-bold text-foreground text-sm">{selectedLead.name}</p>
-                          </div>
-                          <button onClick={() => setSelectedLead(null)} className="text-muted-foreground hover:text-foreground">
-                            <X className="h-4 w-4" />
-                          </button>
-                        </div>
-                        <p className="text-[10px] text-muted-foreground font-mono">{selectedLead.phone}</p>
-
-                        <div className="mt-2.5 space-y-1.5 text-xs">
-                          <div className="rounded-xl bg-background/55 border border-border/40 p-2">
-                            <span className="font-bold text-muted-foreground uppercase text-[9px] block tracking-wide">Endereço:</span>
-                            <span className="text-foreground mt-0.5 block">{selectedLead.address}</span>
-                          </div>
-                          <div className="rounded-xl bg-background/55 border border-border/40 p-2 space-y-0.5">
-                            <span className="font-bold text-muted-foreground uppercase text-[9px] block tracking-wide">Origem Geográfica:</span>
-                            <div className="text-foreground/90 italic flex gap-1.5 items-start">
-                              <MapPin className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" weight="duotone" />
-                              <span className="text-[10px] leading-relaxed">
-                                {selectedLead.address}
+                        >
+                          <Popup>
+                            <div className="space-y-1 p-1 text-xs">
+                              <p className="font-bold">{pin.name}</p>
+                              <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
+                              <p className="text-[10px] truncate max-w-[150px]">{pin.address}</p>
+                              <span className="inline-block mt-1 text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
+                                {pin.funnelStage}
                               </span>
                             </div>
+                          </Popup>
+                        </LeafletMarker>
+                      );
+                    })}
+                  </LeafletMapContainer>
+
+                  {!hasMappedRows && (
+                    <div className="pointer-events-none absolute inset-0 z-[900] flex items-center justify-center p-4">
+                      <div className="pointer-events-auto max-w-md rounded-2xl border border-border/70 bg-card/90 px-5 py-4 text-center shadow-xl backdrop-blur-md">
+                        <WarningCircle className="mx-auto mb-2 h-7 w-7 text-amber-400" weight="duotone" />
+                        <p className="text-sm font-bold text-foreground">{viewModel.map.emptyTitle}</p>
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{viewModel.map.emptyDescription}</p>
+                        {dateRange !== "all" && (
+                          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                            {dateRange !== "30days" && (
+                              <Button size="sm" variant="outline" className="h-7 rounded-lg text-xs" onClick={() => onDateRangeChange("30days" as any)}>
+                                Ver últimos 30 dias
+                              </Button>
+                            )}
+                            <Button size="sm" className="h-7 rounded-lg text-xs" onClick={() => onDateRangeChange("all" as any)}>
+                              Ver período Geral
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive Lead Detail Drawer (Overlay inside the map container) */}
+                  {hasMappedRows && selectedLead && (
+                    <div className="absolute bottom-3 left-3 right-3 z-[1000] max-h-[220px] overflow-y-auto md:max-h-none rounded-2xl border border-emerald-500/40 bg-card/95 p-3.5 shadow-2xl backdrop-blur-md animate-in slide-in-from-bottom duration-300 md:left-3 md:right-auto md:w-[340px]">
+                      <div className="flex items-start justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#00ff88]"></span>
+                          <p className="font-display font-bold text-foreground text-sm">{selectedLead.name}</p>
+                        </div>
+                        <button onClick={() => setSelectedLead(null)} className="text-muted-foreground hover:text-foreground">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-muted-foreground font-mono">{selectedLead.phone}</p>
+
+                      <div className="mt-2.5 space-y-1.5 text-xs">
+                        <div className="rounded-xl bg-background/55 border border-border/40 p-2">
+                          <span className="font-bold text-muted-foreground uppercase text-[9px] block tracking-wide">Endereço:</span>
+                          <span className="text-foreground mt-0.5 block">{selectedLead.address}</span>
+                        </div>
+                        <div className="rounded-xl bg-background/55 border border-border/40 p-2 space-y-0.5">
+                          <span className="font-bold text-muted-foreground uppercase text-[9px] block tracking-wide">Origem Geográfica:</span>
+                          <div className="text-foreground/90 italic flex gap-1.5 items-start">
+                            <MapPin className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" weight="duotone" />
+                            <span className="text-[10px] leading-relaxed">
+                              {selectedLead.address}
+                            </span>
                           </div>
                         </div>
-
-                        <div className="mt-3 flex items-center justify-between gap-2 pt-2.5 border-t border-border/20">
-                          <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-primary/10 text-primary capitalize">
-                            Funil: {selectedLead.funnelStage}
-                          </span>
-                          <Button
-                            size="sm"
-                            className="gap-1.5 rounded-xl text-xs h-7 px-3 bg-emerald-600 hover:bg-emerald-500 text-white"
-                            onClick={() => navigate(`/inbox?chatId=${selectedLead.phone}`)}
-                          >
-                            <Chat className="h-3.5 w-3.5" />
-                            Ver no Inbox
-                          </Button>
-                        </div>
                       </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex min-h-[320px] flex-col items-center justify-center gap-2 p-6 text-center">
-                    <WarningCircle className="h-8 w-8 text-muted-foreground/50" weight="duotone" />
-                    <div>
-                      <p className="text-base font-semibold">{viewModel.map.emptyTitle}</p>
-                      <p className="mt-1 max-w-md text-xs text-muted-foreground">{viewModel.map.emptyDescription}</p>
+
+                      <div className="mt-3 flex items-center justify-between gap-2 pt-2.5 border-t border-border/20">
+                        <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-primary/10 text-primary capitalize">
+                          Funil: {selectedLead.funnelStage}
+                        </span>
+                        <Button
+                          size="sm"
+                          className="gap-1.5 rounded-xl text-xs h-7 px-3 bg-emerald-600 hover:bg-emerald-500 text-white"
+                          onClick={() => navigate(`/inbox?chatId=${selectedLead.phone}`)}
+                        >
+                          <Chat className="h-3.5 w-3.5" />
+                          Ver no Inbox
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </CardContent>
             </Card>
 
             {/* Sidebar Column (Leads list or geography lists) */}
-            <div className="space-y-2.5 flex flex-col h-full min-h-0">
+            <div className="space-y-2.5 flex flex-col xl:h-full xl:min-h-0">
               {/* Tab Selector inside Sidebar */}
               <Card className="glass-card rounded-xl border-border/70 hover-lift p-1 shrink-0">
                 <div className="grid grid-cols-2 gap-1 rounded-lg bg-background/40 p-0.5">
@@ -1381,7 +1558,7 @@ export function DashboardView({
                     </div>
                   </Card>
 
-                  <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 overflow-y-auto max-h-[calc(100vh-340px)] min-h-[300px] scrollbar-thin">
+                  <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 overflow-y-auto max-h-[360px] min-h-[220px] xl:max-h-none xl:min-h-0 scrollbar-thin">
                     <CardContent className="space-y-1.5 p-2.5">
                       {mapRows.length === 0 ? (
                         <p className="text-xs text-muted-foreground py-6 text-center">Sem dados para o escopo atual.</p>
@@ -1399,7 +1576,7 @@ export function DashboardView({
                                 <p className="text-[10px] text-muted-foreground">{row.meta}</p>
                               </div>
                               <div className="text-right">
-                                <p className="font-semibold text-foreground">{row.count} leads</p>
+                                <p className="font-semibold text-foreground">{row.count} {row.count === 1 ? "lead" : "leads"}</p>
                                 <p className="text-[10px] text-muted-foreground">{row.share}%</p>
                               </div>
                             </div>
@@ -1416,7 +1593,7 @@ export function DashboardView({
 
               {/* Regional Leads Panel */}
               {rightPanelTab === "leads" && (
-                <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 flex flex-col overflow-hidden max-h-[calc(100vh-340px)] min-h-[300px]">
+                <Card className="glass-card rounded-2xl border-border/70 hover-lift flex-1 flex flex-col overflow-hidden max-h-[380px] min-h-[240px] xl:max-h-none xl:min-h-0">
                   <div className="p-2.5 border-b border-border/50 shrink-0">
                     <div className="relative">
                       <Input

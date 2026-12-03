@@ -3,12 +3,15 @@ import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import Dashboard from "@/pages/Dashboard";
-import { createDashboardLovableViewModel } from "@/core/adapters/lovable/dashboardAdapter";
-import type { Conversation } from "@/core/services/apiService";
+import { createDashboardLovableViewModel, normalizePhoneDdd } from "@/core/adapters/lovable/dashboardAdapter";
+import { createAnalyticsLovableViewModel } from "@/core/adapters/lovable/analyticsAdapter";
+import type { Conversation, DashboardSummaryResponse } from "@/core/services/apiService";
 
 vi.mock("next-themes", () => ({ useTheme: () => ({ theme: "dark", setTheme: vi.fn() }) }));
 vi.mock("@/state/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/core/services/notifyService", () => ({ notify: { success: vi.fn(), error: vi.fn() } }));
+
+const mockInvalidateSize = vi.fn();
 
 vi.mock("react-leaflet", () => ({
   MapContainer: ({ children }: any) => <div data-testid="map-container">{children}</div>,
@@ -19,6 +22,8 @@ vi.mock("react-leaflet", () => ({
   useMap: () => ({
     setView: vi.fn(),
     flyTo: vi.fn(),
+    invalidateSize: mockInvalidateSize,
+    getContainer: () => document.createElement("div"),
   }),
 }));
 
@@ -72,9 +77,11 @@ const hoisted = vi.hoisted(() => {
   const state = {
     sessions: [{ id: "sess-1", status: "connected", phone: "5511999990000" }],
     conversations,
+    setActiveSessionId: vi.fn(),
     updateApiHealth: vi.fn(),
   };
-  return { conversations, state };
+  const forceRefresh = vi.fn().mockResolvedValue(undefined);
+  return { conversations, state, forceRefresh };
 });
 
 const mockConversations = hoisted.conversations as unknown as Conversation[];
@@ -87,7 +94,7 @@ vi.mock("@/state/stores/appStore", () => {
 
 vi.mock("@/state/providers/RuntimeProvider", () => ({
   useRuntime: () => ({
-    forceRefresh: vi.fn(),
+    forceRefresh: hoisted.forceRefresh,
     status: "online",
   }),
 }));
@@ -117,6 +124,7 @@ vi.mock("@/core/services/apiService", () => ({
       score: 95,
       summary: "Operação estável",
     }),
+    getDashboardSummary: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -339,6 +347,261 @@ describe("Dashboard 2 Grand Hubs Unification", () => {
     } finally {
       hoisted.state.conversations = originalConversations;
     }
+  });
+
+  it("ignores WhatsApp @lid and @g.us identifiers in DDD parsing while aggregating valid DDD-only leads without inventing coordinates", () => {
+    expect(normalizePhoneDdd("34682011959520@lid")).toBeNull();
+    expect(normalizePhoneDdd("120363419754695036@g.us")).toBeNull();
+    expect(normalizePhoneDdd("5531999991111")).toBe("31");
+    expect(normalizePhoneDdd("31999991111")).toBe("31");
+
+    const vm = createDashboardLovableViewModel({
+      conversations: [
+        {
+          id: "lid-conv",
+          phone: "34682011959520@lid",
+          contactName: "LID Lead",
+          updatedAt: new Date().toISOString(),
+        } as any,
+        {
+          id: "ddd-only-conv",
+          phone: "5531988887777",
+          contactName: "Lead BH DDD",
+          updatedAt: new Date().toISOString(),
+        } as any,
+      ],
+      metrics: null,
+      sessions: [{ id: "main", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+    });
+
+    expect(vm.map.dddRows.map((r) => r.label)).toEqual(["DDD 31"]);
+    expect(vm.map.points).toHaveLength(1);
+    expect(vm.map.leadPins).toHaveLength(0);
+  });
+
+  it("keeps the interactive map rendered and shows Operação: Saudável when Hoje is empty but WhatsApp is online", async () => {
+    const originalConversations = [...hoisted.state.conversations];
+    hoisted.state.conversations = [];
+
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={["/dashboard?tab=map"]}>
+            <Dashboard />
+          </MemoryRouter>
+        );
+      });
+
+      const todayBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Hoje"
+      );
+      await act(async () => {
+        todayBtn?.click();
+      });
+
+      expect(container.querySelector('[data-testid="map-container"]')).not.toBeNull();
+      expect(container.textContent || "").toContain("Operação: Saudável");
+      expect(container.textContent || "").toContain("Nenhum lead com geografia válida");
+    } finally {
+      hoisted.state.conversations = originalConversations;
+    }
+  });
+
+  it("keeps responsive desktop/mobile map viewport sizing and excludes unmapped @lid chats from Leads na Região", async () => {
+    const originalConversations = [...hoisted.state.conversations];
+    hoisted.state.conversations = [
+      {
+        id: "conv-ddd",
+        phone: "5531999990001",
+        contactName: "Lead BH Mapeado",
+        updatedAt: new Date().toISOString(),
+        lastMessageAt: new Date().toISOString(),
+      } as any,
+      {
+        id: "conv-lid",
+        phone: "54567727317053@lid",
+        contactName: "Contato Sem DDD LID",
+        updatedAt: new Date().toISOString(),
+        lastMessageAt: new Date().toISOString(),
+      } as any,
+    ];
+    mockInvalidateSize.mockClear();
+
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={["/dashboard?tab=map"]}>
+            <Dashboard />
+          </MemoryRouter>
+        );
+      });
+
+      const grid = container.querySelector('[data-testid="dashboard-map-grid"]');
+      const viewport = container.querySelector('[data-testid="dashboard-map-viewport"]');
+      expect(grid?.className).not.toContain("max-h-[580px]");
+      expect(grid?.className).toContain("xl:grid-cols-[minmax(0,1.7fr)_390px]");
+      expect(viewport?.className).toContain("inset-0");
+      expect(viewport?.parentElement?.className).toContain("min-h-[340px]");
+      expect(mockInvalidateSize).toHaveBeenCalled();
+
+      expect(container.textContent || "").toContain("Leads na Região (1)");
+      expect(container.textContent || "").not.toContain("Leads na Região (2)");
+    } finally {
+      hoisted.state.conversations = originalConversations;
+    }
+  });
+
+  it("uses mapped_phone fallback in buildAggregates when phone is @lid or null", () => {
+    const vm = createDashboardLovableViewModel({
+      conversations: [
+        {
+          id: "lid-mapped-1",
+          phone: "54567727317053@lid",
+          mapped_phone: "5511988887777",
+          contactName: "Lead Mapeado SP",
+          notes: "Coordenadas: -23.5505, -46.6333",
+          updatedAt: new Date().toISOString(),
+        } as any,
+      ],
+      metrics: null,
+      sessions: [{ id: "main", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+    });
+
+    expect(vm.map.summaryCards[0].value).toBe("1");
+    expect(vm.map.dddRows[0].label).toBe("DDD 11");
+    expect(vm.map.leadPins[0].phone).toBe("5511988887777");
+  });
+
+  it("integrates full PostgreSQL dashboardSummary across Hub 1 and Hub 2 Map", async () => {
+    const summaryPayload: DashboardSummaryResponse = {
+      sessionId: "material",
+      dateRange: "all",
+      summary: {
+        totalConversations: 420,
+        activeQueue: 37,
+        contactsCount: 410,
+        hotLeadsCount: 28,
+        closedLeadsCount: 84,
+        temperatures: { hot: 112, warm: 180, cold: 128 },
+        hourlyData: [
+          { block: "00h-06h", label: "Madrugada (00-06)", volume: 20 },
+          { block: "06h-12h", label: "Manhã (06-12)", volume: 140 },
+          { block: "12h-18h", label: "Tarde (12-18)", volume: 190 },
+          { block: "18h-24h", label: "Noite (18-24)", volume: 70 },
+        ],
+        topDeals: [
+          {
+            id: 901,
+            name: "Construtora Horizonte",
+            phone: "5531999998888",
+            funnel_stage: "closed",
+            lead_temperature: "hot",
+            status: "closed",
+            lastMessageAt: "2026-11-30T14:00:00.000Z",
+          },
+        ],
+      },
+      map: {
+        totalMapped: 350,
+        activeStates: 4,
+        identifiedDdds: 6,
+        topRegionLabel: "Sudeste (78%)",
+        regionRows: [{ id: "region-Sudeste", label: "Sudeste", meta: "2 estados ativos", count: 273, share: 78, lat: -21.2, lng: -44.5 }],
+        stateRows: [{ id: "state-MG", label: "Minas Gerais", meta: "MG • Sudeste • 2 DDDs", count: 200, share: 57, lat: -19.92, lng: -43.94 }],
+        dddRows: [{ id: "ddd-31", label: "DDD 31", meta: "MG • Sudeste", count: 200, share: 57, lat: -19.92, lng: -43.94 }],
+        points: [{ id: "state-MG", label: "Minas Gerais", count: 200, lat: -19.92, lng: -43.94 }],
+        leadPins: [],
+        mappedLeads: [
+          {
+            id: 901,
+            name: "Construtora Horizonte",
+            phone: "54567727317053@lid",
+            mapped_phone: "5531999998888",
+            address: "Belo Horizonte, MG",
+            ddd: "31",
+            stateCode: "MG",
+            stateName: "Minas Gerais",
+            region: "Sudeste",
+            funnel_stage: "closed",
+            lat: -19.92,
+            lng: -43.94,
+            hasExactCoords: false,
+          },
+        ],
+      },
+    };
+
+    const vm = createDashboardLovableViewModel({
+      conversations: [],
+      metrics: null,
+      sessions: [{ id: "material", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+      dashboardSummary: summaryPayload,
+    });
+    const analyticsVm = createAnalyticsLovableViewModel({
+      metrics: null,
+      conversationCount: 0,
+      conversations: [],
+      dashboardSummary: summaryPayload,
+    });
+
+    expect(vm.commercialMetrics.conversationsCount).toBe(420);
+    expect(vm.commercialMetrics.hotLeadsCount).toBe(28);
+    expect(vm.commercialMetrics.closedLeadsCount).toBe(84);
+    expect(vm.map.summaryCards[0].value).toBe("350");
+    expect(vm.map.summaryCards[1].value).toBe("4");
+    expect(vm.map.summaryCards[2].value).toBe("6");
+    expect(vm.map.topRegionLabel).toBe("Sudeste (78%)");
+    expect(analyticsVm.kpis[1].value).toBe("37");
+    expect(analyticsVm.kpis[3].value).toBe("420");
+    expect(analyticsVm.tempDistribution.map((t) => t.value)).toEqual([112, 180, 128]);
+
+    const { apiService } = await import("@/core/services/apiService");
+    vi.mocked(apiService.getDashboardSummary).mockResolvedValueOnce(summaryPayload).mockResolvedValueOnce(summaryPayload);
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/dashboard?tab=map"]}>
+          <Dashboard />
+        </MemoryRouter>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const mapText = container.textContent || "";
+    expect(mapText).toContain("350");
+    expect(mapText).toContain("Sudeste (78%)");
+    expect(mapText).toContain("Leads na Região (1)");
+
+    // Verify Dashboard STATUS_POLL_MS / initial status load passes { skipConversations: true } to forceRefresh
+    expect(hoisted.forceRefresh).toHaveBeenCalledWith({ skipConversations: true });
+  });
+
+  it("renders exact-coords pins on map even when DDD/region rows are empty", () => {
+    const vm = createDashboardLovableViewModel({
+      conversations: [
+        {
+          id: "gps-only-1",
+          phone: "54567727317053@lid",
+          contactName: "Lead GPS Sem DDD",
+          notes: "Coordenadas: -19.92, -43.94\nEndereço de Entrega: Av. Afonso Pena, BH",
+          updatedAt: new Date().toISOString(),
+        } as any,
+      ],
+      metrics: null,
+      sessions: [{ id: "main", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+    });
+
+    expect(vm.map.leadPins).toHaveLength(1);
+    expect(vm.map.summaryCards[0].value).toBe("1");
   });
 });
 

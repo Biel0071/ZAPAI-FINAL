@@ -123,7 +123,8 @@ describe('Evolutionary AI — 5-Layer System Tests (Real PostgreSQL)', () => {
       customerUtterance: 'Qual o valor do frete?',
       intentDetected: 'freight_inquiry',
       strategyApplied: 'pb_teste_frete',
-      aiReply: 'Olá! Nosso frete é grátis acima de R$ 500. Qual o seu bairro?'
+      aiReply: 'Olá! Nosso frete é grátis acima de R$ 500. Qual o seu bairro?',
+      metadata: { agentKey: 'camila', sessionId: 'test-wa' }
     });
 
     assert.ok(eventId, 'Event ID should be returned');
@@ -132,6 +133,7 @@ describe('Evolutionary AI — 5-Layer System Tests (Real PostgreSQL)', () => {
     await experienceEngine.registerCustomerReaction({
       conversationId: testConvId,
       companyId: 'test_tenant',
+      sessionId: 'test-wa',
       responseTimeSeconds: 15
     });
 
@@ -148,6 +150,7 @@ describe('Evolutionary AI — 5-Layer System Tests (Real PostgreSQL)', () => {
     await experienceEngine.registerHumanIntervention({
       conversationId: testConvId,
       companyId: 'test_tenant',
+      sessionId: 'test-wa',
       humanText: 'Olá! O frete para o Taquaral sai R$ 45,00.',
       reason: 'manual_phone_takeover'
     });

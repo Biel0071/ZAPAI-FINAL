@@ -11,6 +11,12 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '..
 const connectionString = process.env.DATABASE_URL || 'postgresql://zapai:zapai_password@localhost:5432/zapai_crm';
 const pool = new Pool({ connectionString });
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para consultar o conhecimento oficial.');
+  return cleanCompany;
+}
+
 class KnowledgeEngine {
   constructor(dbPool = pool) {
     this.pool = dbPool;
@@ -19,9 +25,9 @@ class KnowledgeEngine {
   /**
    * Search official knowledge using text matching and full-text search
    */
-  async searchOfficialKnowledge(companyId = 'default', queryText = '', category = null, limit = 5) {
+  async searchOfficialKnowledge(companyId, queryText = '', category = null, limit = 5) {
+    const cleanCompany = requireCompanyContext(companyId);
     try {
-      const cleanCompany = String(companyId || 'default');
       const cleanQuery = String(queryText || '').trim();
 
       if (!cleanQuery) {
@@ -82,33 +88,35 @@ class KnowledgeEngine {
       return [];
     } catch (err) {
       console.error('[KnowledgeEngine] searchOfficialKnowledge error:', err.message);
-      return [];
+      throw err;
     }
   }
 
   /**
    * Get all official catalog products
    */
-  async getOfficialCatalog(companyId = 'default') {
+  async getOfficialCatalog(companyId) {
+    const cleanCompany = requireCompanyContext(companyId);
     try {
       const res = await this.pool.query(
         `SELECT key, title, content, raw_text, tags
          FROM company_official_knowledge
          WHERE company_id = $1 AND (category = 'products' OR category = 'catalog') AND is_active = TRUE
          ORDER BY title ASC`,
-        [String(companyId || 'default')]
+        [cleanCompany]
       );
       return res.rows;
     } catch (err) {
       console.error('[KnowledgeEngine] getOfficialCatalog error:', err.message);
-      return [];
+      throw err;
     }
   }
 
   /**
    * Validate price or critical rules in generated text against official tables
    */
-  async validateAgainstOfficialRules(companyId = 'default', text = '') {
+  async validateAgainstOfficialRules(companyId, text = '') {
+    requireCompanyContext(companyId);
     const issues = [];
     const products = await this.getOfficialCatalog(companyId);
 
@@ -156,16 +164,15 @@ class KnowledgeEngine {
   /**
    * Compiles the Layer 1 authoritative prompt section
    */
-  async compileOfficialKnowledgePrompt(companyId = 'default', queryText = '') {
+  async compileOfficialKnowledgePrompt(companyId, queryText = '') {
+    requireCompanyContext(companyId);
     const knowledgeItems = await this.searchOfficialKnowledge(companyId, queryText, null, 4);
 
     if (!knowledgeItems || knowledgeItems.length === 0) {
-      // Return baseline knowledge
+      // Never substitute invented prices, shipping limits or payment terms.
       return `### [CAMADA 1: VERDADE OFICIAL DA LOJA - AUTORIDADE MÁXIMA]
-- Política Geral: Atendimento profissional de materiais de construção.
-- Pagamento: 5% de desconto no PIX ou até 10x sem juros no cartão de crédito.
-- Frete: Grátis acima de R$ 500,00 até 15km; demais regiões calculadas por bairro e quantidade.
-- REGRA DE OURO: NUNCA invente preços nem altere regras fiscais ou de entrega.\n`;
+- Nenhum item oficial cadastrado para esta empresa.
+- Não invente preços, formas de pagamento, prazos, estoque ou condições comerciais; solicite a informação oficial ou encaminhe para um atendente humano.\n`;
     }
 
     let prompt = `### [CAMADA 1: VERDADE OFICIAL DA LOJA - AUTORIDADE MÁXIMA]

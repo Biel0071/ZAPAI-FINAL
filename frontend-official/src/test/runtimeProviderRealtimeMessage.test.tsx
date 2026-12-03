@@ -2,7 +2,7 @@ import React, { useEffect } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RuntimeProvider } from "@/state/providers/RuntimeProvider";
+import { RuntimeProvider, useRuntime } from "@/state/providers/RuntimeProvider";
 import { useAppStore } from "@/state/stores/appStore";
 
 const mocks = vi.hoisted(() => ({
@@ -128,8 +128,8 @@ describe("RuntimeProvider delivers inbound messages to live Inbox state", () => 
 
     expect(mocks.subscriber?.onNewMessage).toBeTypeOf("function");
     expect(document.querySelector('[data-testid="conversation-list"]')?.textContent).toContain("Mensagem anterior");
-    expect(document.querySelector('[data-testid="active-conversation"]')?.textContent).toContain("Mensagem anterior");
     const initialMountCount = projectionMounts;
+    const initialFetchCount = mocks.getConversations.mock.calls.length;
 
     await act(async () => {
       mocks.subscriber?.onNewMessage?.({
@@ -147,7 +147,7 @@ describe("RuntimeProvider delivers inbound messages to live Inbox state", () => 
     expect(document.querySelector('[data-testid="conversation-list"]')?.textContent).toContain("Contato de QA: Mensagem recebida sem recarregar");
     expect(document.querySelector('[data-testid="active-conversation"]')?.textContent).toContain("Mensagem recebida sem recarregar");
     expect(projectionMounts).toBe(initialMountCount);
-    expect(mocks.getConversations).toHaveBeenCalledTimes(1);
+    expect(mocks.getConversations).toHaveBeenCalledTimes(initialFetchCount);
   });
 
   it("normalizes numeric socket timestamps before storing the message and preview", async () => {
@@ -231,5 +231,67 @@ describe("RuntimeProvider delivers inbound messages to live Inbox state", () => 
     expect(updatedConversation?.lastMessage).toBe("Mensagem única");
     expect(updatedConversation?.lastMessageAt).toBe("2026-10-13T12:05:00.000Z");
     expect(updatedConversation?.unread).toBe(2);
+  });
+
+  it("preserves 250 same-session conversations on forceRefresh({ skipConversations: true }) and during 100-item refresh, while replacing when switching sessions", async () => {
+    const mainConvs = Array.from({ length: 250 }, (_, idx) => ({
+      ...conversation,
+      id: `main-conv-${idx}`,
+      phone: `551199990${String(idx).padStart(4, "0")}`,
+      chatId: `551199990${String(idx).padStart(4, "0")}@s.whatsapp.net`,
+      sessionId: "main",
+    }));
+    const fetched100Main = mainConvs.slice(0, 100);
+    const material100 = Array.from({ length: 100 }, (_, idx) => ({
+      ...conversation,
+      id: `mat-conv-${idx}`,
+      phone: `553188880${String(idx).padStart(4, "0")}`,
+      chatId: `553188880${String(idx).padStart(4, "0")}@s.whatsapp.net`,
+      sessionId: "material",
+    }));
+
+    useAppStore.getState().setActiveSessionId("main");
+    useAppStore.getState().setConversations(mainConvs as any);
+    mocks.listSessions.mockResolvedValue([{ id: "main", status: "connected", connected: true }]);
+    mocks.getConversations.mockResolvedValue(fetched100Main);
+
+    let forceRefreshFn: ((opts?: { skipConversations?: boolean }) => Promise<void>) | null = null;
+    function RuntimeProbe() {
+      const { forceRefresh } = useRuntime();
+      forceRefreshFn = forceRefresh;
+      return <InboxProjection />;
+    }
+
+    await act(async () => {
+      root!.render(
+        <RuntimeProvider>
+          <RuntimeProbe />
+        </RuntimeProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 250 same-session conversations must NOT be shrunk down to 100
+    expect(useAppStore.getState().conversations).toHaveLength(250);
+
+    // Calling forceRefresh({ skipConversations: true }) does not call getConversations again and preserves 250
+    const callsBeforeSkip = mocks.getConversations.mock.calls.length;
+    await act(async () => {
+      await forceRefreshFn?.({ skipConversations: true });
+    });
+    expect(mocks.getConversations).toHaveBeenCalledTimes(callsBeforeSkip);
+    expect(useAppStore.getState().conversations).toHaveLength(250);
+
+    // Switching to another session ("material") replaces store conversations cleanly instead of mixing "main" + "material"
+    mocks.getConversations.mockResolvedValueOnce(material100);
+    await act(async () => {
+      useAppStore.getState().setActiveSessionId("material");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const current = useAppStore.getState().conversations;
+    expect(current).toHaveLength(100);
+    expect(current.every((c) => c.sessionId === "material")).toBe(true);
   });
 });

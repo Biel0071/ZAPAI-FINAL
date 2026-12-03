@@ -10,6 +10,7 @@ import {
 import { createAnalyticsLovableViewModel } from "@/core/adapters/lovable/analyticsAdapter";
 import {
   apiService,
+  type DashboardSummaryResponse,
   type MetricsSummary,
   type RuntimeHealthState,
   type AIStatusResponse,
@@ -63,7 +64,7 @@ export default function Dashboard() {
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => normalizeTab(searchParams.get("tab")));
   const [activeMapScope, setActiveMapScope] = useState<DashboardMapScope>("regions");
-  const [dateRange, setDateRange] = useState<DashboardDateRange>("today");
+  const [dateRange, setDateRange] = useState<DashboardDateRange>("30days");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [timeStart, setTimeStart] = useState("");
@@ -72,6 +73,8 @@ export default function Dashboard() {
   const [aiStatus, setAiStatus] = useState<AIStatusResponse | null>(null);
   const [aiMetrics, setAiMetrics] = useState<AIMetricsResponse | null>(null);
   const [databaseMetrics, setDatabaseMetrics] = useState<MetricsSummary | null>(null);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const summaryRequestSeqRef = useRef(0);
 
   const metricWindow = useMemo(() => {
     const now = new Date();
@@ -97,17 +100,49 @@ export default function Dashboard() {
 
   useEffect(() => {
     let active = true;
+    const seq = ++summaryRequestSeqRef.current;
     setDatabaseMetrics(null);
+    setDashboardSummary(null);
     if (!isSessionConnected) {
-      return;
+      return () => { active = false; };
     }
-    const load = () => apiService.getMetrics(effectiveSessionId, { ...metricWindow, end: !timeEnd && dateRange !== "yesterday" && !(dateRange === "custom" && customEnd) ? new Date().toISOString() : metricWindow.end })
-      .then((metrics) => { if (active) setDatabaseMetrics(metrics); })
-      .catch((error) => { if (active) setDatabaseMetrics(null); reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getMetrics', message: error instanceof Error ? error.message : 'Falha ao carregar métricas reais' }); });
+    const load = () => {
+      const metricsPromise = apiService.getMetrics(effectiveSessionId, {
+        ...metricWindow,
+        end: !timeEnd && dateRange !== "yesterday" && !(dateRange === "custom" && customEnd)
+          ? new Date().toISOString()
+          : metricWindow.end,
+      })
+        .then((metrics) => { if (active && seq === summaryRequestSeqRef.current) setDatabaseMetrics(metrics); })
+        .catch((error) => {
+          if (active && seq === summaryRequestSeqRef.current) setDatabaseMetrics(null);
+          reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getMetrics', message: error instanceof Error ? error.message : 'Falha ao carregar métricas reais' });
+        });
+
+      const summaryPromise = typeof apiService.getDashboardSummary === "function"
+        ? apiService.getDashboardSummary({
+            sessionId: effectiveSessionId,
+            dateRange,
+            startDate: customStart || undefined,
+            endDate: customEnd || undefined,
+            timeStart: timeStart || undefined,
+            timeEnd: timeEnd || undefined,
+          })
+            .then((summary) => {
+              if (active && seq === summaryRequestSeqRef.current) setDashboardSummary(summary);
+            })
+            .catch((error) => {
+              if (active && seq === summaryRequestSeqRef.current) setDashboardSummary(null);
+              reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getDashboardSummary', message: error instanceof Error ? error.message : 'Falha ao carregar resumo do dashboard' });
+            })
+        : Promise.resolve();
+
+      return Promise.all([metricsPromise, summaryPromise]);
+    };
     void load();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, HEAVY_REFRESH_MS);
     return () => { active = false; window.clearInterval(timer); };
-  }, [isSessionConnected, effectiveSessionId, metricWindow, timeEnd, dateRange, customEnd]);
+  }, [isSessionConnected, effectiveSessionId, metricWindow, timeStart, timeEnd, dateRange, customStart, customEnd]);
 
   const activeSessions = useMemo(
     () => (Array.isArray(sessions) ? sessions.filter((s) => s && s.status === "connected").length : 0),
@@ -118,10 +153,10 @@ export default function Dashboard() {
 
   const loadStatus = useCallback(async () => {
     try {
-      await forceRefresh();
+      await forceRefresh({ skipConversations: true });
       const [status, metrics] = await Promise.all([
         apiService.getAIStatus().catch(() => null),
-        apiService.getAIMetrics().catch(() => null),
+        apiService.getAIMetrics(effectiveSessionId).catch(() => null),
       ]);
       setAiStatus(status);
       setAiMetrics(metrics);
@@ -132,7 +167,7 @@ export default function Dashboard() {
         message: error instanceof Error ? error.message : "Falha ao carregar status do dashboard",
       });
     }
-  }, [forceRefresh]);
+  }, [forceRefresh, effectiveSessionId]);
 
   useEffect(() => {
     void loadStatus();
@@ -219,6 +254,7 @@ export default function Dashboard() {
   }, [conversations, customEnd, customStart, dateRange, timeEnd, timeStart, effectiveSessionId, isSessionConnected]);
 
   const filteredMetrics = isSessionConnected ? databaseMetrics : null;
+  const activeDashboardSummary = isSessionConnected ? dashboardSummary : null;
   const dashboardViewModel = useMemo(
     () =>
       createDashboardLovableViewModel({
@@ -229,8 +265,9 @@ export default function Dashboard() {
         sessionState: isSessionConnected ? sessionState : "offline",
         activeSessions: isSessionConnected ? activeSessions : 0,
         totalSessions,
+        dashboardSummary: activeDashboardSummary,
       }),
-    [filteredConversations, filteredMetrics, sessions, runtimeStatus, sessionState, activeSessions, totalSessions, isSessionConnected],
+    [filteredConversations, filteredMetrics, sessions, runtimeStatus, sessionState, activeSessions, totalSessions, isSessionConnected, activeDashboardSummary],
   );
 
   const analyticsViewModel = useMemo(
@@ -239,8 +276,9 @@ export default function Dashboard() {
         metrics: filteredMetrics,
         conversationCount: filteredConversations.length,
         conversations: filteredConversations,
+        dashboardSummary: activeDashboardSummary,
       }),
-    [filteredMetrics, filteredConversations],
+    [filteredMetrics, filteredConversations, activeDashboardSummary],
   );
 
   const currentMapRows = useMemo(

@@ -31,10 +31,33 @@ else {
       CREATE TABLE sessions(company_id TEXT,session_id TEXT PRIMARY KEY,session_name TEXT,status TEXT,created_at TIMESTAMPTZ DEFAULT NOW());
       CREATE TABLE messages(id BIGSERIAL PRIMARY KEY,company_id TEXT,session_id TEXT,phone TEXT,remote_jid TEXT,conversation_id TEXT,
         whatsapp_message_id TEXT,history_item_id TEXT,text TEXT,content TEXT,from_me BOOLEAN,media_type TEXT,message_origin TEXT,timestamp TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW());
+      CREATE TABLE ai_experience_events(id BIGSERIAL PRIMARY KEY,conversation_id TEXT NOT NULL,company_id TEXT NOT NULL,
+        human_correction_text TEXT,feedback_rating TEXT,feedback_category TEXT,metadata JSONB NOT NULL DEFAULT '{}'::jsonb);
       CREATE TABLE system_settings(key TEXT PRIMARY KEY,value TEXT,updated_at TIMESTAMPTZ DEFAULT NOW());
+      CREATE TABLE quick_replies(id BIGSERIAL PRIMARY KEY,company_id TEXT NOT NULL,title TEXT,content TEXT);
       INSERT INTO sessions(company_id,session_id,session_name) VALUES('a','1','Um'),('a','2','Dois'),('b','3','Três');`);
     const migration=require('../migrations/035_session_agent_memory');
     await migration.up(pool); await migration.up(pool);
+    const attendantsMigration=require('../migrations/053_create_attendants_multi_tenant_tables');
+    await attendantsMigration.up(pool); await attendantsMigration.up(pool);
+    await pool.query(`
+      ALTER TABLE digital_attendants
+        ADD COLUMN IF NOT EXISTS whatsapp_connection_id VARCHAR(120),
+        ADD COLUMN IF NOT EXISTS personality_preset VARCHAR(64) DEFAULT 'consultivo_amigavel',
+        ADD COLUMN IF NOT EXISTS objective VARCHAR(64) DEFAULT 'fechamento',
+        ADD COLUMN IF NOT EXISTS tone VARCHAR(64) DEFAULT 'acolhedor',
+        ADD COLUMN IF NOT EXISTS response_style VARCHAR(64) DEFAULT 'balanced',
+        ADD COLUMN IF NOT EXISTS max_tokens INTEGER DEFAULT 600,
+        ADD COLUMN IF NOT EXISTS routing_mode VARCHAR(32) DEFAULT 'AUTO',
+        ADD COLUMN IF NOT EXISTS system_prompt_version INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS knowledge_configuration JSONB DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS enabled_features JSONB DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS updated_by VARCHAR(120);
+      ALTER TABLE ai_agent_versions
+        ADD COLUMN IF NOT EXISTS version_number INTEGER DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS change_scope VARCHAR(32) DEFAULT 'configuration',
+        ADD COLUMN IF NOT EXISTS created_by VARCHAR(120);
+    `);
     await pool.query(`
       ALTER TABLE ai_stores 
         ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT '',
@@ -117,9 +140,14 @@ else {
   });
   test('automatic style is connection-specific, versioned and restorable; commercial fields cannot be applied',async()=>{
     const agent=(await agents.listAgents('a'))[0];
-    await pool.query(`INSERT INTO messages(company_id,session_id,phone,whatsapp_message_id,text,from_me,message_origin)
-      SELECT 'a','1','human','human-'||n,'Olá! Posso ajudar?',TRUE,'human' FROM generate_series(1,10) n`);
-    await engine.projectPending();await agents.evolveSessionStyles();
+    for (const [conversationId, sessionId] of [['style-1','1'],['style-2','1'],['style-3','1']]) {
+      await pool.query(`INSERT INTO ai_experience_events(company_id,conversation_id,human_correction_text,feedback_rating,feedback_category,metadata)
+        VALUES('a',$1,'Use um tom mais amigável.','corrected','tone',$2::jsonb)`,[
+        conversationId,
+        JSON.stringify({agentKey:agent.key,sessionId}),
+      ]);
+    }
+    await agents.evolveSessionStyles();
     const versions=(await pool.query("SELECT * FROM ai_agent_versions WHERE company_id=$1 AND session_id=$2 AND agent_key=$3 AND reason IN ('baseline','automatic_style') ORDER BY id",['a','1',agent.key])).rows;
     assert.equal(versions.length,2);assert.equal(versions[1].reason,'automatic_style');
     assert.deepEqual(agents.validateStyle({tone:'friendly',prices:'100',personality:'new rules',responseStyle:'evil'}),{tone:'friendly'});

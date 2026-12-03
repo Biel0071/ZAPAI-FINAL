@@ -35,11 +35,22 @@ function isGroupJid(jid) {
 }
 
 function buildContactEntry(raw = {}, sessionId = 'default', companyId = DEFAULT_COMPANY_ID) {
-  const phone = normalizePhone(raw.id || raw.jid || raw.phone || raw.remoteJid || '');
+  const idStr = String(raw.id || '').trim();
+  const preferredAddress =
+    (idStr && !idStr.toLowerCase().endsWith('@lid') ? idStr : null) ||
+    raw.pnJid ||
+    raw.jid ||
+    raw.phone ||
+    raw.remoteJid ||
+    idStr ||
+    '';
+  const phone = normalizePhone(preferredAddress);
   const name = String(raw.name || raw.notify || raw.pushName || raw.verifiedName || raw.contactName || phone || 'Contato').trim();
+  const rawLid = raw.lid || raw.lidJid || (idStr.toLowerCase().endsWith('@lid') ? idStr : null);
 
   return {
     phone,
+    lid: rawLid ? String(rawLid).trim() : null,
     name: name || phone,
     avatar: raw.imgUrl || raw.profilePicUrl || raw.avatar || null,
     isGroup: isGroupJid(raw.id || raw.jid || raw.phone || ''),
@@ -105,10 +116,12 @@ function syncContacts(baileysContacts = {}, sessionId = 'default', companyId = D
     // Check if anything meaningful changed
     const nameChanged = existing.name !== entry.name && entry.name !== entry.phone;
     const avatarChanged = existing.avatar !== entry.avatar && entry.avatar;
+    const lidChanged = !existing.lid && entry.lid;
 
-    if (nameChanged || avatarChanged) {
+    if (nameChanged || avatarChanged || lidChanged) {
       const merged = {
         ...existing,
+        lid: entry.lid || existing.lid || null,
         name: nameChanged ? entry.name : existing.name,
         avatar: avatarChanged ? entry.avatar : existing.avatar,
         updatedAt: entry.updatedAt,
@@ -215,6 +228,7 @@ function emitContactsLoaded(io, contacts = null) {
   socketServer.emit('contacts_loaded', {
     contacts: payload.map((c) => ({
       phone: c.phone,
+      lid: c.lid || null,
       name: c.name,
       avatar: c.avatar,
       isGroup: c.isGroup,

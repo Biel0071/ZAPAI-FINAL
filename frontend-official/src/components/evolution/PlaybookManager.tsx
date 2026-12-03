@@ -26,7 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/state/hooks/use-toast";
-import { API_ORIGIN } from "@/core/services/apiService";
+import { requestApiEndpoint } from "@/core/services/apiService";
 
 interface Playbook {
   id: number;
@@ -34,12 +34,33 @@ interface Playbook {
   slug: string;
   trigger_condition: string;
   goal: string;
-  steps: string[] | string;
+  steps: Array<string | { text?: string; action?: string; description?: string }> | string;
   recommended_cta: string;
   confidence: number;
   continuity_boost_pct: number;
   status: string;
   updated_at: string;
+}
+
+function formatStepText(step: unknown): string {
+  if (typeof step === "string") return step;
+  if (step && typeof step === "object") {
+    const obj = step as { text?: unknown; description?: unknown; title?: unknown; action?: unknown };
+    const main = String(obj.text ?? obj.description ?? obj.title ?? "").trim();
+    const action = String(obj.action ?? "").trim();
+    if (main && action && main !== action) return `${main} [${action}]`;
+    return main || action || JSON.stringify(step);
+  }
+  return String(step ?? "");
+}
+
+function parsePlaybookSteps(rawSteps: Playbook["steps"]): string[] {
+  try {
+    const arr = Array.isArray(rawSteps) ? rawSteps : typeof rawSteps === "string" ? JSON.parse(rawSteps || "[]") : [];
+    return Array.isArray(arr) ? arr.map(formatStepText).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function PlaybookManager() {
@@ -62,12 +83,12 @@ export function PlaybookManager() {
   const fetchPlaybooks = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/playbooks`, { credentials: "omit" });
-      const contentType = res.headers.get("content-type") || "";
-      if (res.ok && contentType.includes("application/json")) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data)) setPlaybooks(json.data);
-      }
+      const json = await requestApiEndpoint<Playbook[] | { success?: boolean; data?: Playbook[] }>(
+        "/api/ai/evolution/playbooks",
+        "GET",
+      );
+      const rows = Array.isArray(json) ? json : (json?.success && Array.isArray(json.data) ? json.data : null);
+      if (rows) setPlaybooks(rows);
     } catch (err: any) {
       console.warn("[PlaybookManager] fetch error:", err?.message || err);
     } finally {
@@ -94,7 +115,7 @@ export function PlaybookManager() {
     setFormName(pb.name);
     setFormTrigger(pb.trigger_condition);
     setFormGoal(pb.goal);
-    const parsedSteps = Array.isArray(pb.steps) ? pb.steps : (typeof pb.steps === "string" ? JSON.parse(pb.steps || "[]") : []);
+    const parsedSteps = parsePlaybookSteps(pb.steps);
     setFormSteps(parsedSteps.join("\n"));
     setFormCta(pb.recommended_cta || "");
     setModalOpen(true);
@@ -109,11 +130,10 @@ export function PlaybookManager() {
     try {
       setSaving(true);
       const stepsArray = formSteps.split("\n").map(s => s.trim()).filter(Boolean);
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/playbooks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({
+      const data = await requestApiEndpoint<Playbook | { success?: boolean; error?: string }>(
+        "/api/ai/evolution/playbooks",
+        "POST",
+        {
           id: editingPb?.id,
           name: formName,
           slug: editingPb?.slug || formName.toLowerCase().replace(/[^a-z0-9_]/g, "_"),
@@ -123,16 +143,15 @@ export function PlaybookManager() {
           recommended_cta: formCta,
           confidence: editingPb?.confidence || 0.90,
           status: editingPb?.status || "approved"
-        })
-      });
+        },
+      );
 
-      const data = await res.json();
-      if (data.success) {
+      if (data && !("error" in data && data.error)) {
         toast({ title: "Playbook salvo com sucesso!" });
         setModalOpen(false);
         fetchPlaybooks();
       } else {
-        toast({ title: "Erro ao salvar", description: data.error, variant: "destructive" });
+        toast({ title: "Erro ao salvar", description: (data as any)?.error, variant: "destructive" });
       }
     } catch (err: any) {
       toast({ title: "Erro de conexão", description: err.message, variant: "destructive" });
@@ -181,7 +200,7 @@ export function PlaybookManager() {
       ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {playbooks.map((pb) => {
-          const parsedSteps = Array.isArray(pb.steps) ? pb.steps : (typeof pb.steps === "string" ? JSON.parse(pb.steps || "[]") : []);
+          const parsedSteps = parsePlaybookSteps(pb.steps);
           return (
             <Card key={pb.id} className="border border-border/50 bg-card/60 hover:border-purple-500/30 transition-all shadow-sm flex flex-col justify-between">
               <div>

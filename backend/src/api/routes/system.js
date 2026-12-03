@@ -338,6 +338,7 @@ router.get('/resources', async (req, res) => {
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const usedMem = totalMem - freeMem;
+    const cpuCount = os.cpus()?.length || 1;
     const cpuPercent = getCpuPercentage();
 
     // Disk probe

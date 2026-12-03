@@ -1,4 +1,11 @@
-import type { Conversation, MetricsSummary, SessionInfo } from "@/core/services/apiService";
+import type {
+  Conversation,
+  DashboardSummaryDeal,
+  DashboardSummaryMappedLead,
+  DashboardSummaryResponse,
+  MetricsSummary,
+  SessionInfo,
+} from "@/core/services/apiService";
 
 export type DashboardMapScope = "regions" | "states" | "ddds";
 
@@ -65,6 +72,7 @@ export type DashboardLovableViewModel = {
     closedLeadsCount: number;
     avgResponseTimeSeconds: number | null;
     hourlyData: Array<{ block: string; volume: number; responseTime: string }>;
+    topDeals?: DashboardSummaryDeal[];
   };
   map: {
     title: string;
@@ -77,6 +85,7 @@ export type DashboardLovableViewModel = {
     dddRows: DashboardMapRow[];
     points: DashboardMapPoint[];
     leadPins: LeadPin[];
+    mappedLeads?: DashboardSummaryMappedLead[];
     summaryCards: DashboardMapSummaryCard[];
     topRegionLabel?: string;
     exportTitle: string;
@@ -193,25 +202,25 @@ function resolveRuntimeLabel(runtimeStatus: "online" | "offline" | "reconnecting
   return runtimeStatus === "online" ? "Online" : runtimeStatus === "reconnecting" ? "Reconectando" : "Offline";
 }
 
-function normalizePhoneDdd(phone: string | undefined): string | null {
-  const digits = String(phone ?? "").replace(/\D/g, "");
-  if (!digits) return null;
-  const normalized = digits.startsWith("55") && digits.length >= 12 ? digits.slice(2) : digits;
-  const ddd = normalized.slice(0, 2);
-  return DDD_METADATA[ddd] ? ddd : null;
-}
-
-function getDeterministicOffset(identifier: string | number, salt: number): [number, number] {
-  const str = String(identifier || salt);
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+export function normalizePhoneDdd(phone: string | undefined): string | null {
+  const raw = String(phone ?? "").trim().toLowerCase();
+  if (!raw || raw.includes("@lid") || raw.includes("@g.us") || raw.includes("@broadcast") || raw.includes("@newsletter")) {
+    return null;
   }
-  const positiveHash = Math.abs(hash) + salt * 37;
-  const angle = (positiveHash % 360) * (Math.PI / 180);
-  // Raio entre ~0.035 e ~0.15 graus (~3.5km a 16km em torno do polo regional do DDD)
-  const radius = 0.035 + ((positiveHash >> 3) % 115) * 0.001;
-  return [Math.sin(angle) * radius, Math.cos(angle) * radius];
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return null;
+
+  let local = "";
+  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
+    local = digits.slice(2);
+  } else if (!digits.startsWith("55") && (digits.length === 10 || digits.length === 11)) {
+    local = digits;
+  } else {
+    return null;
+  }
+
+  const ddd = local.slice(0, 2);
+  return DDD_METADATA[ddd] ? ddd : null;
 }
 
 function buildAggregates(conversations: Conversation[]) {
@@ -219,9 +228,13 @@ function buildAggregates(conversations: Conversation[]) {
   const stateMap = new Map<string, { count: number; meta: (typeof DDD_METADATA)[string]; ddds: Set<string> }>();
   const regionMap = new Map<string, { count: number; states: Set<string> }>();
   const leadPins: LeadPin[] = [];
+  let exactCoordsWithoutDddCount = 0;
 
-  conversations.forEach((conversation, index) => {
-    const ddd = normalizePhoneDdd(conversation.phone);
+  conversations.forEach((conversation) => {
+    const rawPhone = conversation.phone;
+    const mappedPhone = (conversation as any).mapped_phone || (conversation as any).mappedPhone;
+    const effectivePhone = normalizePhoneDdd(rawPhone) ? rawPhone : (mappedPhone || rawPhone);
+    const ddd = normalizePhoneDdd(effectivePhone);
     let lat = 0;
     let lng = 0;
     let hasCoords = false;
@@ -247,8 +260,8 @@ function buildAggregates(conversations: Conversation[]) {
     if (hasCoords) {
       leadPins.push({
         id: `lead-pin-${conversation.id}`,
-        name: conversation.contactName || conversation.phone || "Lead",
-        phone: conversation.phone || "",
+        name: conversation.contactName || effectivePhone || "Lead",
+        phone: effectivePhone || "",
         address: address || (ddd ? `${DDD_METADATA[ddd].stateName}, Brasil` : "Brasil"),
         lat,
         lng,
@@ -262,7 +275,10 @@ function buildAggregates(conversations: Conversation[]) {
       });
     }
 
-    if (!ddd) return;
+    if (!ddd) {
+      if (hasCoords) exactCoordsWithoutDddCount += 1;
+      return;
+    }
     const metadata = DDD_METADATA[ddd];
 
     const existingDdd = dddMap.get(ddd) ?? { count: 0, meta: metadata };
@@ -280,7 +296,8 @@ function buildAggregates(conversations: Conversation[]) {
     regionMap.set(metadata.region, existingRegion);
   });
 
-  const totalMapped = [...dddMap.values()].reduce((sum, entry) => sum + entry.count, 0);
+  const dddTotal = [...dddMap.values()].reduce((sum, entry) => sum + entry.count, 0);
+  const totalMapped = dddTotal + exactCoordsWithoutDddCount;
 
   const dddRows: DashboardMapRow[] = [...dddMap.entries()]
     .map(([ddd, entry], index) => ({
@@ -288,7 +305,7 @@ function buildAggregates(conversations: Conversation[]) {
       label: `DDD ${ddd}`,
       meta: `${entry.meta.stateCode} • ${entry.meta.region}`,
       count: entry.count,
-      share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
+      share: dddTotal > 0 ? Math.round((entry.count / dddTotal) * 100) : 0,
       lat: entry.meta.lat + ((index % 3) - 1) * 0.35,
       lng: entry.meta.lng + ((index % 4) - 1.5) * 0.35,
     }))
@@ -298,9 +315,9 @@ function buildAggregates(conversations: Conversation[]) {
     .map(([stateCode, entry]) => ({
       id: `state-${stateCode}`,
       label: entry.meta.stateName,
-      meta: `${stateCode} • ${entry.meta.region} • ${entry.ddds.size} DDDs`,
+      meta: `${stateCode} • ${entry.meta.region} • ${entry.ddds.size} ${entry.ddds.size === 1 ? "DDD" : "DDDs"}`,
       count: entry.count,
-      share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
+      share: dddTotal > 0 ? Math.round((entry.count / dddTotal) * 100) : 0,
       lat: entry.meta.lat,
       lng: entry.meta.lng,
     }))
@@ -310,9 +327,9 @@ function buildAggregates(conversations: Conversation[]) {
     .map(([region, entry]) => ({
       id: `region-${region}`,
       label: region,
-      meta: `${entry.states.size} estados ativos`,
+      meta: `${entry.states.size} ${entry.states.size === 1 ? "estado ativo" : "estados ativos"}`,
       count: entry.count,
-      share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
+      share: dddTotal > 0 ? Math.round((entry.count / dddTotal) * 100) : 0,
       lat: REGION_COORDINATES[region]?.lat,
       lng: REGION_COORDINATES[region]?.lng,
     }))
@@ -382,6 +399,7 @@ export function createDashboardLovableViewModel(params: {
   sessionState: "online" | "offline";
   activeSessions?: number;
   totalSessions?: number;
+  dashboardSummary?: DashboardSummaryResponse | null;
 }): DashboardLovableViewModel {
   const {
     conversations,
@@ -391,6 +409,7 @@ export function createDashboardLovableViewModel(params: {
     sessionState,
     activeSessions: providedActiveSessions,
     totalSessions: providedTotalSessions,
+    dashboardSummary,
   } = params;
 
   const safeSessions = Array.isArray(sessions) ? sessions : [];
@@ -398,37 +417,65 @@ export function createDashboardLovableViewModel(params: {
     ? providedActiveSessions
     : safeSessions.filter((session) => session && (session.connected || (session.status ?? "").toLowerCase() === "connected")).length;
   const totalSessions = typeof providedTotalSessions === "number" ? providedTotalSessions : safeSessions.length;
-  const activeChats = resolveMetricNumber(metrics, ["activeChats", "activeConversations", "totalConversations", "chats"]);
+  const activeChats = dashboardSummary
+    ? Number(dashboardSummary.summary?.activeQueue ?? 0)
+    : resolveMetricNumber(metrics, ["activeChats", "activeConversations", "totalConversations", "chats"]);
   const newLeads = resolveMetricNumber(metrics, ["newLeads", "leads"]);
-  const { totalMapped, regionRows, stateRows, dddRows, points, leadPins } = buildAggregates(conversations);
+  const localAggregates = buildAggregates(conversations);
+  const summaryMap = dashboardSummary?.map;
+  const totalMapped = summaryMap ? Number(summaryMap.totalMapped ?? 0) : localAggregates.totalMapped;
+  const regionRows = summaryMap ? summaryMap.regionRows : localAggregates.regionRows;
+  const stateRows = summaryMap ? summaryMap.stateRows : localAggregates.stateRows;
+  const dddRows = summaryMap ? summaryMap.dddRows : localAggregates.dddRows;
+  const points = summaryMap ? summaryMap.points : localAggregates.points;
+  const leadPins = summaryMap ? summaryMap.leadPins : localAggregates.leadPins;
+  const activeStatesCount = summaryMap ? Number(summaryMap.activeStates ?? stateRows.length) : stateRows.length;
+  const identifiedDddsCount = summaryMap ? Number(summaryMap.identifiedDdds ?? dddRows.length) : dddRows.length;
+  const topRegionLabel = summaryMap?.topRegionLabel || (regionRows[0] ? `${regionRows[0].label} (${regionRows[0].share}%)` : "—");
 
-  // Computando métricas comerciais baseadas em dados REAIS do sistema
-  const conversationsCount = conversations.length;
-  const contactsCount = conversations.filter((c) => c.phone || c.contactId).length;
-  const hotLeadsCount = conversations.filter(isLeadInDecision).length;
-  const closedLeadsCount = conversations.filter(isLeadClosed).length;
+  // Computando métricas comerciais baseadas em dados REAIS do sistema (preferindo PostgreSQL full-sync quando presente)
+  const conversationsCount = dashboardSummary
+    ? Number(dashboardSummary.summary?.totalConversations ?? 0)
+    : conversations.length;
+  const contactsCount = dashboardSummary
+    ? Number(dashboardSummary.summary?.contactsCount ?? 0)
+    : conversations.filter((c) => c.phone || (c as any).mapped_phone || (c as any).mappedPhone || c.contactId).length;
+  const hotLeadsCount = dashboardSummary
+    ? Number(dashboardSummary.summary?.hotLeadsCount ?? 0)
+    : conversations.filter(isLeadInDecision).length;
+  const closedLeadsCount = dashboardSummary
+    ? Number(dashboardSummary.summary?.closedLeadsCount ?? 0)
+    : conversations.filter(isLeadClosed).length;
 
   const hourCounts = new Array(24).fill(0);
 
-  conversations.forEach((c) => {
-    const timeStr = c.lastMessageAt || c.updatedAt || (c as any).updated_at || (c as any).createdAt || (c as any).created_at;
-    if (timeStr) {
-      const date = new Date(timeStr);
-      if (!isNaN(date.getTime())) {
-        const hour = date.getHours();
-        if (hour >= 0 && hour < 24) {
-          hourCounts[hour]++;
+  if (!dashboardSummary) {
+    conversations.forEach((c) => {
+      const timeStr = c.lastMessageAt || c.updatedAt || (c as any).updated_at || (c as any).createdAt || (c as any).created_at;
+      if (timeStr) {
+        const date = new Date(timeStr);
+        if (!isNaN(date.getTime())) {
+          const hour = date.getHours();
+          if (hour >= 0 && hour < 24) {
+            hourCounts[hour]++;
+          }
         }
       }
-    }
-  });
+    });
+  }
 
-  const hourlyData = [
-    { block: "Madrugada (00-06)", volume: hourCounts.slice(0, 6).reduce((a, b) => a + b, 0), responseTime: "—" },
-    { block: "Manhã (06-12)", volume: hourCounts.slice(6, 12).reduce((a, b) => a + b, 0), responseTime: "—" },
-    { block: "Tarde (12-18)", volume: hourCounts.slice(12, 18).reduce((a, b) => a + b, 0), responseTime: "—" },
-    { block: "Noite (18-24)", volume: hourCounts.slice(18, 24).reduce((a, b) => a + b, 0), responseTime: "—" },
-  ];
+  const hourlyData = dashboardSummary?.summary?.hourlyData?.length
+    ? dashboardSummary.summary.hourlyData.map((entry) => ({
+        block: entry.label || entry.block,
+        volume: Number(entry.volume) || 0,
+        responseTime: "—",
+      }))
+    : [
+        { block: "Madrugada (00-06)", volume: hourCounts.slice(0, 6).reduce((a, b) => a + b, 0), responseTime: "—" },
+        { block: "Manhã (06-12)", volume: hourCounts.slice(6, 12).reduce((a, b) => a + b, 0), responseTime: "—" },
+        { block: "Tarde (12-18)", volume: hourCounts.slice(12, 18).reduce((a, b) => a + b, 0), responseTime: "—" },
+        { block: "Noite (18-24)", volume: hourCounts.slice(18, 24).reduce((a, b) => a + b, 0), responseTime: "—" },
+      ];
 
   return {
     tabs: DASHBOARD_TABS,
@@ -470,13 +517,14 @@ export function createDashboardLovableViewModel(params: {
       dddRows,
       points,
       leadPins,
+      mappedLeads: summaryMap?.mappedLeads,
       summaryCards: [
         { label: "TOTAL MAPEADO", value: totalMapped.toLocaleString("pt-BR") },
-        { label: "ESTADOS ATIVOS", value: String(stateRows.length) },
-        { label: "DDDS IDENTIFICADOS", value: String(dddRows.length) },
+        { label: "ESTADOS ATIVOS", value: String(activeStatesCount) },
+        { label: "DDDS IDENTIFICADOS", value: String(identifiedDddsCount) },
         { label: "REGIÕES COBERTAS", value: `${regionRows.length}/5` },
       ],
-      topRegionLabel: regionRows[0] ? `${regionRows[0].label} (${regionRows[0].share}%)` : "—",
+      topRegionLabel,
       exportTitle: "Exportar Dados",
       exportDescription: "Baixe volumetria em CSV",
     },
@@ -488,6 +536,7 @@ export function createDashboardLovableViewModel(params: {
       closedLeadsCount,
       avgResponseTimeSeconds: null,
       hourlyData,
+      topDeals: dashboardSummary?.summary?.topDeals,
     },
   };
 }

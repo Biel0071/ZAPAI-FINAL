@@ -16,6 +16,7 @@ vi.mock("@/components/evolution/HistoryBootstrapPanel", () => ({ HistoryBootstra
 // Mock apiService
 vi.mock("@/core/services/apiService", () => ({
   apiService: {
+    getPromptTemplates: vi.fn().mockResolvedValue([]),
     getAIAgents: vi.fn().mockResolvedValue({
       success: true,
       agents: [
@@ -154,8 +155,9 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
   it("does not reload the four operation datasets when closing an unchanged instruction editor", async () => {
     await act(async () => root!.render(<MemoryRouter><TooltipProvider><AttendantsPage /></TooltipProvider></MemoryRouter>));
     const before = vi.mocked(apiService.getAIAgents).mock.calls.length;
-    await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent?.trim() === "Configurar IA")!.click());
-    await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(button => button.textContent?.trim() === "Fechar")!.click());
+    const camilaCard = document.querySelector('[data-attendant-card="camila"]')!;
+    await act(async () => Array.from(camilaCard.querySelectorAll("button")).find(button => button.textContent?.includes("Editar"))!.click());
+    await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Fechar edição"))!.click());
     expect(apiService.getAIAgents).toHaveBeenCalledTimes(before);
   });
   it("switches the responsible agent in the selected WhatsApp without toggling activation", async () => {
@@ -180,9 +182,11 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
       { id: "store-2", name: "Loja do WhatsApp", numbers: [{ sessionId: "default" }] },
     ] });
     await renderPage();
-    const card = document.querySelector('[data-agent-key="camila"]');
-    expect(card?.textContent).toContain("Loja do WhatsApp");
-    expect(card?.textContent).not.toContain("Loja antiga");
+    const storeBadge = document.querySelector('[data-testid="connection-store-default"]');
+    const storeSelect = document.querySelector<HTMLSelectElement>('[data-testid="connection-row-default"] select[aria-label^="Loja do WhatsApp"]');
+    expect(storeBadge?.textContent).toContain("Loja do WhatsApp");
+    expect(storeBadge?.textContent).not.toContain("Loja antiga");
+    expect(storeSelect?.value).toBe("store-2");
   });
 
   it("preserves zero metrics and never substitutes made-up statistics", async () => {
@@ -191,13 +195,12 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
       { key: "zero", name: "Métricas zero", active: false, sessionIds: [], stats: { chatsToday: 0, avgResponseTime: "0s", satisfactionCsat: 0 } },
     ] });
     await renderPage();
-    const empty = document.querySelector('[data-agent-key="empty"]');
-    expect(empty?.textContent).toContain("Sem loja vinculada");
+    const empty = document.querySelector('[data-attendant-card="empty"]');
+    expect(empty?.textContent).toContain("Sem WhatsApp");
     expect(empty?.textContent).not.toMatch(/127|18s|96%/);
-    expect(empty?.textContent).toContain("—");
-    const zero = document.querySelector('[data-agent-key="zero"]');
+    const zero = document.querySelector('[data-attendant-card="zero"]');
     expect(zero?.textContent).not.toMatch(/127|18s|96%|0s|0%/);
-    expect(zero?.textContent).toContain("WhatsApps0");
+    expect(document.querySelector('[data-testid="ai-metric-replies"]')?.textContent).toContain("0");
   });
 
   it("does not claim to operate when the assigned WhatsApp is disconnected", async () => {
@@ -213,9 +216,10 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
   it("keeps the current status when pausing fails", async () => {
     vi.mocked(apiService.toggleAIAgent).mockRejectedValueOnce(new Error("Falha ao pausar"));
     await renderPage();
-    const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent === "Pausar")!;
+    const button = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes("Pausar tudo"))!;
     await act(async () => { button.click(); });
-    expect(document.querySelector('[data-agent-key="camila"]')?.textContent).toContain("Pausar");
+    expect(Array.from(document.querySelectorAll('button')).some(b => b.textContent?.includes("Pausar tudo"))).toBe(true);
+    expect(document.querySelector('[data-attendant-card="camila"]')?.textContent).toContain("Ativo");
   });
 
   it("uses actual response progress and returns to waiting when it completes", async () => {
@@ -223,16 +227,17 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
     await act(async () => useAppStore.getState().updateAIResponseProgress("chat", {
       conversationId: "chat", sessionId: "default", agentName: "Camila", status: "typing", startedAt: new Date().toISOString(),
     }));
-    expect(document.querySelector('[data-agent-key="camila"]')?.textContent).toContain("Conversando");
+    expect(document.querySelector('[data-testid="connection-row-default"]')?.textContent).toContain("Conversando");
     await act(async () => useAppStore.getState().clearAIResponseProgress("chat"));
-    expect(document.querySelector('[data-agent-key="camila"]')?.textContent).toContain("Aguardando conversa");
+    expect(document.querySelector('[data-testid="connection-row-default"]')?.textContent).toContain("Aguardando conversa");
   });
 
   it("drops late sandbox replies after switching attendants", async () => {
     let resolveReply: (value: any) => void = () => {};
     vi.mocked(apiService.testAIMessage).mockReturnValueOnce(new Promise(resolve => { resolveReply = resolve; }));
     await renderPage();
-    const sandboxAccordion = document.querySelector<HTMLElement>('[aria-controls="chat-sandbox-content"]');
+    await act(async () => (document.querySelector('[data-attendant-card="camila"]') as HTMLElement).click());
+    const sandboxAccordion = document.querySelector<HTMLElement>('[aria-controls="training-sandbox-content"]');
     await act(async () => sandboxAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     const input = document.querySelector('input[placeholder^="Pergunte algo"]') as HTMLInputElement;
     await act(async () => {
@@ -241,25 +246,27 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
     });
     await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Enviar")!.click());
     expect(apiService.testAIMessage).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "camila", sessionId: "default" }));
-    await act(async () => (document.querySelector('[data-agent-key="carlos"]') as HTMLElement).click());
+    await act(async () => (document.querySelector('[data-attendant-card="carlos"]') as HTMLElement).click());
     await act(async () => resolveReply({ success: true, result: { ok: true, response: "Resposta exclusiva da Camila" } }));
     expect(document.body.textContent).not.toContain("Resposta exclusiva da Camila");
     expect(document.body.textContent).not.toContain("Carlos está digitando");
   });
 
-  it("removes every WhatsApp binding when leaving an attendant unassigned", async () => {
+  it("removes a WhatsApp binding when leaving that WhatsApp without an attendant", async () => {
     vi.mocked(apiService.getAIAgents).mockResolvedValueOnce({ success: true, agents: [
-      { key: "camila", name: "Camila", active: false, sessionIds: ["default", "second"] },
+      { key: "camila", name: "Camila", active: false, sessionIds: ["default"] },
     ] });
     await renderPage();
-    await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Trocar WhatsApp")!.click());
-    await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Nenhum número"))!.click());
-    await act(async () => Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Salvar Vínculo")!.click());
+    const row = document.querySelector('[data-testid="connection-row-default"]')!;
+    const select = row.querySelector<HTMLSelectElement>('select[aria-label^="Atendente do WhatsApp"]')!;
+    await act(async () => {
+      select.value = "";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     expect(apiService.assignAttendantToConnection).toHaveBeenCalledWith("default", null);
-    expect(apiService.assignAttendantToConnection).toHaveBeenCalledWith("second", null);
   });
 
-  it("includes an attendant in every linked store and previews that store's WhatsApp", async () => {
+  it("renders one independent WhatsApp row per linked store without mixing store names", async () => {
     vi.mocked(apiService.getAIAgents).mockResolvedValueOnce({ success: true, agents: [{ key: "camila", name: "Camila", active: true, sessionIds: ["default", "second"] }] });
     vi.mocked(apiService.getStores).mockResolvedValueOnce({ success: true, stores: [
       { id: "first", name: "Matriz", numbers: [{ sessionId: "default" }] },
@@ -270,13 +277,16 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
       { sessionId: "second", sessionName: "Número Filial", status: "connected" },
     ]);
     await renderPage();
-    const filial = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Filial"))!;
-    expect(filial.textContent).toContain("(1)");
-    await act(async () => filial.click());
-    const card = document.querySelector('[data-agent-key="camila"]');
-    expect(card?.textContent).toContain("Filial");
-    expect(card?.textContent).toContain("Número Filial");
-    expect(card?.textContent).not.toContain("Matriz");
+    const rowMatriz = document.querySelector('[data-testid="connection-row-default"]')!;
+    const rowFilial = document.querySelector('[data-testid="connection-row-second"]')!;
+    const storeMatriz = document.querySelector('[data-testid="connection-store-default"]');
+    const storeFilial = document.querySelector('[data-testid="connection-store-second"]');
+    expect(storeMatriz?.textContent).toContain("Matriz");
+    expect(rowMatriz?.textContent).toContain("Número Matriz");
+    expect(storeMatriz?.textContent).not.toContain("Filial");
+    expect(storeFilial?.textContent).toContain("Filial");
+    expect(rowFilial?.textContent).toContain("Número Filial");
+    expect(storeFilial?.textContent).not.toContain("Matriz");
   });
 
   it("renders unified tabs and attendant cards with Store and WhatsApp data", async () => {
@@ -311,22 +321,28 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
 
     const attendantSelector = document.querySelector<HTMLSelectElement>("#attendant-selector");
     expect(attendantSelector?.tagName).toBe("SELECT");
-    expect(attendantSelector?.value).toBe("camila");
+    expect(attendantSelector?.value).toBe("");
     expect(attendantSelector?.options.length).toBeGreaterThan(2);
     const managementDetails = Array.from(document.querySelectorAll("details")).find((details) =>
       details.querySelector("summary")?.textContent?.includes("Gerenciar vínculos")
     );
     expect(managementDetails?.open).toBe(false);
+
+    // Open Camila configuration via Editar button
+    const camilaCard = document.querySelector('[data-attendant-card="camila"]')!;
+    const camilaEditBtn = Array.from(camilaCard.querySelectorAll("button")).find((b) => b.textContent?.includes("Editar"))!;
+    await act(async () => camilaEditBtn.click());
+    expect(attendantSelector?.value).toBe("camila");
     expect(document.body.textContent).toContain("Avatar Studio 2.5D");
-    expect(document.querySelector('[class*="h-[300px]"]')).not.toBeNull();
     const selectorPanel = document.querySelector<HTMLElement>('[aria-label="Seleção de atendente"]');
     expect(selectorPanel?.className).toContain("md:grid-cols");
     const avatarAccordion = document.querySelector<HTMLElement>('[aria-controls="avatar-studio-content"]');
-    expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("true");
-    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector('[class*="h-[300px]"]')).not.toBeNull();
+    await act(async () => avatarAccordion?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true })));
+    expect(avatarAccordion?.getAttribute("aria-expanded")).toBe("false");
 
     // Workstation status
     expect(text).toContain("Aguardando conversa");

@@ -44,11 +44,18 @@ async function init() {
   }
 }
 
-async function saveMapping(lid, phone) {
+async function saveMapping(lid, phone, companyId = null) {
   if (!lid || !phone) return;
 
-  const cleanLid = String(lid).split('@')[0];
-  const cleanPhone = String(phone).split('@')[0];
+  const rawLidStr = String(lid).trim().toLowerCase();
+  const rawPhoneStr = String(phone).trim().toLowerCase();
+  if (rawPhoneStr.includes('@lid') || rawLidStr.includes('@s.whatsapp.net')) {
+    return;
+  }
+
+  const cleanLid = rawLidStr.split('@')[0].split(':')[0].replace(/\D/g, '');
+  const cleanPhone = rawPhoneStr.split('@')[0].split(':')[0].replace(/\D/g, '');
+  if (!cleanLid || !cleanPhone || cleanLid === cleanPhone) return;
 
   if (global.lidToPhoneMap && global.lidToPhoneMap.get(cleanLid) === cleanPhone) {
     return; // Already mapped correctly
@@ -60,6 +67,8 @@ async function saveMapping(lid, phone) {
   if (global.phoneToLidMap) {
     global.phoneToLidMap.set(cleanPhone, cleanLid);
   }
+
+  const scopedCompanyId = companyId ? String(companyId).trim() : (process.env.DEFAULT_COMPANY_ID || 'default');
 
   try {
     await query(`
@@ -75,7 +84,7 @@ async function saveMapping(lid, phone) {
 
     // Trigger run-time thread consolidation when a new mapping is discovered
     const { consolidateLidConversations } = require('../persistence/conversationMerger');
-    consolidateLidConversations(process.env.DEFAULT_COMPANY_ID || 'default').catch(err => {
+    consolidateLidConversations(scopedCompanyId).catch(err => {
       console.error('[CONSOLIDATION] Failed to consolidate conversations on new mapping:', err);
     });
   } catch (err) {

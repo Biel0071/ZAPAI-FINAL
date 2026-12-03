@@ -416,6 +416,29 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
   if (ai && ai.circuitBreakerTriggered) {
     console.log(`[AutomationEngine] Circuit breaker active for ${phone}: reason=${ai.circuitBreakerReason}`);
 
+    // 0. Immediately log unanswered customer question into agent_learning_events (idempotent)
+    if (
+      incomingText &&
+      String(incomingText).trim().length > 3 &&
+      ['unknown_answer', 'unknown_catalog_item', 'empty_reply'].includes(ai.circuitBreakerReason)
+    ) {
+      try {
+        const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
+        await agentLearningRepo.createLearningEventIdempotent({
+          agentKey: matchedAgent.key,
+          eventType: 'unanswered',
+          customerQuestion: String(incomingText).trim(),
+          aiResponse: ai.reply || 'Escalação automática por falta de informação no catálogo.',
+          contactPhone: phone,
+          contactName: conversation?.name || phone,
+          conversationId,
+          companyId,
+        });
+      } catch (learnErr) {
+        console.warn('[AutomationEngine] Failed to log circuit breaker learning event:', learnErr.message);
+      }
+    }
+
     // 1. Auto-deactivate AI in PostgreSQL for this conversation
     try {
       await conversationRepository.updateConversationAIEnabled(phone, false, companyId);
@@ -433,7 +456,7 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
         tags: mergedTags,
         status: 'pending_human',
         funnel_stage: 'intervencao_humana',
-      });
+      }, companyId);
     } catch (e) {
       console.warn('[AutomationEngine] Error updating conversation state:', e.message);
     }
@@ -493,7 +516,7 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
         aiEnabled: false,
         tags: mergedTags,
         status: 'pending_human',
-      });
+      }, companyId);
       const io = store?.io || global.io;
       io?.emit('conversation:update', {
         id: conversationId,
@@ -606,7 +629,7 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
   }
 
   // 8. CRM state was updated before generation so the prompt and UI share the same context.
-  void crmState;
+  void crmContext;
 
 function splitLongMessage(text) {
   if (!text || text.length <= 250) return [text];
@@ -646,12 +669,19 @@ function splitLongMessage(text) {
       /não disponho dessa informação/i,
       /preciso consultar/i
     ];
-    const hasUncertainty = uncertaintyPatterns.some(p => p.test(ai.reply));
+    let isChannelWithOfficialAnswer = false;
+    try {
+      const aiAntiRep = require('./aiAntiRepetitionService');
+      if (typeof aiAntiRep.isChannelOrStoreInfoWithOfficialAnswer === 'function') {
+        isChannelWithOfficialAnswer = aiAntiRep.isChannelOrStoreInfoWithOfficialAnswer(incomingText, ai.reply);
+      }
+    } catch (_) {}
+    const hasUncertainty = !isChannelWithOfficialAnswer && uncertaintyPatterns.some(p => p.test(ai.reply));
     
-    if (hasUncertainty) {
+    if (hasUncertainty && !ai.circuitBreakerTriggered) {
       try {
         const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
-        await agentLearningRepo.createLearningEvent({
+        await agentLearningRepo.createLearningEventIdempotent({
           agentKey: matchedAgent.key,
           eventType: 'unanswered',
           customerQuestion: incomingText,
@@ -682,6 +712,7 @@ function splitLongMessage(text) {
     message: 'Resposta pronta; aguardando o tempo humanizado para envio.',
   });
 
+  const chunkQueueItems = [];
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
     const responseDelayMs = i === 0
@@ -697,7 +728,7 @@ function splitLongMessage(text) {
     const inboundMsgId = payload?.externalMessageId || payload?.messageId || '';
     const correlationId = inboundMsgId ? `ai_reply_${inboundMsgId}_chunk_${i}` : undefined;
 
-    await outboundQueueService.enqueue({
+    chunkQueueItems.push({
       companyId,
       phone,
       sessionId,
@@ -709,7 +740,7 @@ function splitLongMessage(text) {
         systemTag: ai?.circuitBreakerTriggered ? 'circuit_breaker_handoff' : undefined,
         conversationId,
         source: 'ai',
-        agentName: matchedAgent?.name || conversation?.agent_name || 'Camila',
+        agentName: matchedAgent?.name || conversation?.agent_name || 'Atendente',
         provider: ai.provider,
         model: ai.model,
         responseTimeMs: ai.responseTimeMs,
@@ -724,6 +755,12 @@ function splitLongMessage(text) {
         progressStartedAt,
       }
     });
+  }
+
+  if (chunkQueueItems.length > 1) {
+    await outboundQueueService.enqueueBatch(chunkQueueItems);
+  } else if (chunkQueueItems.length === 1) {
+    await outboundQueueService.enqueue(chunkQueueItems[0]);
   }
 
   // 9. Dispatch Multimodal Media from Coupled Memory (Single Media or Triggered Quick Reply)
@@ -754,6 +791,7 @@ function splitLongMessage(text) {
         console.log(`[AutomationEngine] Triggering coupled quick reply "${targetQR.title}" (ID: ${targetQR.id}) for ${phone}`);
         const items = Array.isArray(targetQR.items) && targetQR.items.length > 0 ? targetQR.items : (targetQR.steps || []);
         let cumulativeDelay = 2500;
+        const qrQueueItems = [];
         for (const item of items) {
           const itemType = item.type || 'text';
           const stepDelay = Number(item.delay || item.delayMs || 2000);
@@ -763,7 +801,7 @@ function splitLongMessage(text) {
             const val = String(item.value || '').trim();
             // Evitar enviar texto duplicado se a IA já respondeu com algo muito similar
             if (val && !replyText.includes(val.substring(0, Math.min(val.length, 30)))) {
-              await outboundQueueService.enqueue({
+              qrQueueItems.push({
                 companyId,
                 phone,
                 sessionId,
@@ -771,14 +809,14 @@ function splitLongMessage(text) {
                 metadata: {
                   ai_response: true,
                   source: 'ai',
-                  agentName: matchedAgent?.name || 'Camila',
+                  agentName: matchedAgent?.name || 'Atendente',
                   quickReplyId: targetQR.id,
                   responseDelayMs: cumulativeDelay,
                 }
               });
             }
           } else if (itemType === 'image' || itemType === 'audio' || itemType === 'video' || itemType === 'document') {
-            await outboundQueueService.enqueue({
+            qrQueueItems.push({
               companyId,
               phone,
               sessionId,
@@ -788,7 +826,7 @@ function splitLongMessage(text) {
               metadata: {
                 ai_response: true,
                 source: 'ai',
-                agentName: matchedAgent?.name || 'Camila',
+                agentName: matchedAgent?.name || 'Atendente',
                 quickReplyId: targetQR.id,
                 ptt: itemType === 'audio',
                 responseDelayMs: cumulativeDelay,
@@ -796,6 +834,11 @@ function splitLongMessage(text) {
               }
             });
           }
+        }
+        if (qrQueueItems.length > 1) {
+          await outboundQueueService.enqueueBatch(qrQueueItems);
+        } else if (qrQueueItems.length === 1) {
+          await outboundQueueService.enqueue(qrQueueItems[0]);
         }
       }
     } catch (qrErr) {
@@ -813,7 +856,7 @@ function splitLongMessage(text) {
         metadata: {
           ai_response: true,
           source: 'ai',
-          agentName: matchedAgent?.name || 'Camila',
+          agentName: matchedAgent?.name || 'Atendente',
           ptt: m.type === 'audio',
           responseDelayMs: m.delayMs || 2000,
           typingDelayMs: m.type === 'audio' ? 2500 : 1200,

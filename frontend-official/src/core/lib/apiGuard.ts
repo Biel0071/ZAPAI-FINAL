@@ -27,13 +27,27 @@ async function readAccessToken(): Promise<{ token: string | null; tenantId: stri
   return { token: null, tenantId: DEFAULT_TENANT_ID };
 }
 
-export async function buildApiHeaders(): Promise<Record<string, string>> {
+export async function buildApiHeaders(endpoint?: string): Promise<Record<string, string>> {
   const { token, tenantId } = await readAccessToken();
+  const adminSession = loadAdminAuthSession();
+  let adminCompanyContext = "";
+  try { adminCompanyContext = window.localStorage.getItem("zai_admin_company_context") || ""; } catch { /* unavailable storage */ }
+  if (
+    !adminCompanyContext &&
+    endpoint &&
+    adminSession?.role === "master" &&
+    tenantId &&
+    tenantId !== "master-global" &&
+    !/^(\/api)?\/(admin|company)(\/|$)/i.test(endpoint.trim())
+  ) {
+    adminCompanyContext = tenantId;
+  }
 
   return {
     Accept: "application/json",
     "Content-Type": "application/json",
     "x-tenant-id": getCurrentTenantId(),
+    ...(adminCompanyContext ? { "x-admin-company-context": adminCompanyContext } : {}),
     "ngrok-skip-browser-warning": "true",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };

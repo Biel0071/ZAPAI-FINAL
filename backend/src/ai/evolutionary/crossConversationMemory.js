@@ -14,10 +14,13 @@ class CrossConversationMemory {
   }
 
   /**
-   * Recalls the most relevant golden attendance experiences from other past conversations.
+   * Recalls validated experiences from the same company, agent, and WhatsApp session.
    */
-  async recallCrossConversationExamples({ companyId = 'default', message = '', intent = null, limit = 2 }) {
-    const cleanCompany = String(companyId || 'default');
+  async recallCrossConversationExamples({ companyId, agentKey, sessionId, message = '', intent = null, limit = 2 }) {
+    const cleanCompany = String(companyId || '').trim();
+    const cleanAgentKey = String(agentKey || '').trim();
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanCompany || !cleanAgentKey || !cleanSessionId) return [];
     const cleanMsg = String(message || '').toLowerCase();
 
     try {
@@ -39,26 +42,40 @@ class CrossConversationMemory {
       let res;
       if (keywords.length > 0) {
         res = await this.pool.query(
-          `SELECT customer_utterance, ai_reply, intent_detected, metadata
+          `SELECT customer_utterance,
+                  CASE WHEN feedback_rating = 'corrected' THEN human_correction_text ELSE ai_reply END AS ai_reply,
+                  intent_detected, metadata
            FROM ai_experience_events
            WHERE company_id = $1
-             AND (intent_detected = ANY($2::varchar[]) OR intent_detected = $3)
-             AND (strategy_applied = 'human_operator_golden_sample' OR feedback_rating = 'positive')
-             AND length(ai_reply) > 5
+             AND metadata->>'agentKey' = $2
+             AND metadata->>'sessionId' = $3
+             AND COALESCE(metadata->>'provenance', '') <> 'manual_attendance'
+             AND (intent_detected = ANY($4::varchar[]) OR intent_detected = $5)
+             AND (feedback_rating = 'positive'
+               OR (feedback_rating = 'corrected' AND NULLIF(BTRIM(human_correction_text), '') IS NOT NULL)
+               OR funnel_outcome IN ('won', 'closed_won', 'converted', 'payment_confirmed', 'completed'))
+             AND length(CASE WHEN feedback_rating = 'corrected' THEN COALESCE(human_correction_text, '') ELSE COALESCE(ai_reply, '') END) > 5
            ORDER BY id DESC
-           LIMIT $4`,
-          [cleanCompany, keywords, intent || 'general', Number(limit) || 2]
+           LIMIT $6`,
+          [cleanCompany, cleanAgentKey, cleanSessionId, keywords, intent || 'general', Number(limit) || 2]
         );
       } else {
         res = await this.pool.query(
-          `SELECT customer_utterance, ai_reply, intent_detected, metadata
+          `SELECT customer_utterance,
+                  CASE WHEN feedback_rating = 'corrected' THEN human_correction_text ELSE ai_reply END AS ai_reply,
+                  intent_detected, metadata
            FROM ai_experience_events
            WHERE company_id = $1
-             AND (strategy_applied = 'human_operator_golden_sample' OR feedback_rating = 'positive')
-             AND length(ai_reply) > 5
+             AND metadata->>'agentKey' = $2
+             AND metadata->>'sessionId' = $3
+             AND COALESCE(metadata->>'provenance', '') <> 'manual_attendance'
+             AND (feedback_rating = 'positive'
+               OR (feedback_rating = 'corrected' AND NULLIF(BTRIM(human_correction_text), '') IS NOT NULL)
+               OR funnel_outcome IN ('won', 'closed_won', 'converted', 'payment_confirmed', 'completed'))
+             AND length(CASE WHEN feedback_rating = 'corrected' THEN COALESCE(human_correction_text, '') ELSE COALESCE(ai_reply, '') END) > 5
            ORDER BY id DESC
-           LIMIT $2`,
-          [cleanCompany, Number(limit) || 2]
+           LIMIT $4`,
+          [cleanCompany, cleanAgentKey, cleanSessionId, Number(limit) || 2]
         );
       }
 
@@ -74,15 +91,14 @@ class CrossConversationMemory {
    */
   compileCrossConversationPrompt(examples = []) {
     let prompt = `### [APRENDIZADO EVOLUTIVO CRUZADO DE OUTRAS CONVERSAS & DIRETRIZ ANTI-ROBÔ]\n`;
-    prompt += `Você possui a experiência acumulada de milhares de atendimentos reais dos melhores vendedores humanos da loja.\n`;
-    prompt += `Toda resposta sua deve ser ágil, natural, empática e evolutiva (sempre superior às anteriores).\n\n`;
+    prompt += `Responda com clareza, naturalidade e empatia, usando somente dados oficiais da empresa e evidências validadas.\n\n`;
 
     if (examples && examples.length > 0) {
-      prompt += `💡 Exemplos Reais de Sucesso em Atendimentos Anteriores Semelhantes:\n`;
+      prompt += `💡 Exemplos Validados em Atendimentos Anteriores Semelhantes:\n`;
       examples.forEach((ex, idx) => {
         prompt += `Exemplo ${idx + 1} (${ex.intent_detected || 'Atendimento Geral'}):\n`;
         prompt += `  • Cliente perguntou: "${ex.customer_utterance}"\n`;
-        prompt += `  • Resposta Humana de Ouro: "${ex.ai_reply}"\n`;
+        prompt += `  • Resposta validada: "${ex.ai_reply}"\n`;
       });
       prompt += `\n`;
     }

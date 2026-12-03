@@ -8,79 +8,94 @@ function getStore(req) {
   return req.app.locals.store;
 }
 
-function getBusinessHours(req, res) {
-  return res.status(200).json(aiConfigService.getBusinessHoursSettings());
+async function getBusinessHours(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantBusinessHoursSettings(companyId);
+    return res.status(200).json(settings);
+  } catch (error) {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar o horário comercial.' });
+  }
 }
 
 async function saveBusinessHours(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveBusinessHoursSettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantBusinessHoursSettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save business hours.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save business hours.' });
   }
 }
 
-function getAbsenceMessage(req, res) {
-  return res.status(200).json(aiConfigService.getAbsenceMessageSettings());
+async function getAbsenceMessage(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantAbsenceMessageSettings(companyId);
+    return res.status(200).json(settings);
+  } catch (error) {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar a mensagem de ausência.' });
+  }
 }
 
 async function saveAbsenceMessage(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveAbsenceMessageSettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantAbsenceMessageSettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save absence message.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save absence message.' });
   }
 }
 
-function getMemory(req, res) {
-  return res.status(200).json(aiConfigService.getMemorySettings(getStore(req)));
+async function getMemory(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+  try {
+    const settings = await aiConfigService.getTenantMemorySettings(companyId);
+    return res.status(200).json(settings);
+  } catch {
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar as configurações de memória da empresa.' });
+  }
 }
 
 async function saveMemory(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveMemorySettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantMemorySettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save memory settings.' });
+    console.error('[aiConfigController] saveMemory failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível salvar as configurações de memória da empresa.' });
   }
 }
 
 async function getAdvancedAI(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    if (!req.authTenantId) return res.status(401).json({ error: 'Authentication required.' });
-    const settings = aiConfigService.getAdvancedAISettings(getStore(req));
-    const { rows } = await query('SELECT provider, model, enabled, api_key FROM provider_keys WHERE tenant_id=$1 ORDER BY id DESC', [req.authTenantId]);
+    const settings = await aiConfigService.getTenantAdvancedAISettings(companyId);
+    const { rows } = await query('SELECT provider, model, enabled, api_key FROM provider_keys WHERE tenant_id=$1 ORDER BY id DESC', [companyId]);
     const providers = rows.map(row => ({ id: row.provider, name: row.provider, model: row.model, active: row.enabled, configured: Boolean(row.api_key), hasApiKey: Boolean(row.api_key), apiKey: maskApiKey(decrypt(row.api_key)), apiKeyMasked: maskApiKey(decrypt(row.api_key)) }));
     return res.status(200).json({ ...settings, providers });
   } catch (error) {
-    return res.status(503).json({ error: 'Não foi possível consultar os provedores de IA.' });
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar os provedores de IA.' });
   }
 }
 
 async function saveAdvancedAI(req, res) {
+  const companyId = String(req.authTenantId || '').trim();
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
   try {
-    const store = getStore(req);
-    const settings = aiConfigService.saveAdvancedAISettings(store, req.body || {});
-    if (typeof store.saveAiState === 'function') {
-      await store.saveAiState();
-    }
+    const settings = await aiConfigService.saveTenantAdvancedAISettings(companyId, req.body || {});
     return res.status(200).json({ success: true, ...settings });
   } catch (error) {
-    return res.status(400).json({ error: error.message || 'Failed to save advanced AI settings.' });
+    return res.status(400).json({ success: false, error: error.message || 'Failed to save advanced AI settings.' });
   }
 }
 
@@ -134,28 +149,11 @@ async function createAIAgent(req, res) {
     }
 
     const companyId = getCompanyId(req);
-    if (!payload.sessionIds || !Array.isArray(payload.sessionIds) || payload.sessionIds.length === 0) {
-      try {
-        const { pool } = require('../../infrastructure/config/database');
-        const rows = (await pool.query('SELECT session_id FROM sessions WHERE company_id=$1', [companyId])).rows;
-        if (rows.length > 0) {
-          payload.sessionIds = rows.map(r => r.session_id);
-        } else {
-          const placeholder = `main_${companyId}`;
-          await pool.query(
-            `INSERT INTO sessions (company_id, session_id, session_name, status, connected, created_at, updated_at)
-             VALUES ($1, $2, $2, 'disconnected', false, NOW(), NOW())
-             ON CONFLICT (session_id) DO NOTHING`,
-            [companyId, placeholder]
-          ).catch(() => {});
-          payload.sessionIds = [placeholder];
-        }
-      } catch (_) {
-        payload.sessionIds = [`main_${companyId}`];
-      }
+    if (!Array.isArray(payload.sessionIds)) {
+      payload.sessionIds = [];
     }
 
-    const agent = await aiAgentService.createAgent(payload, companyId);
+    const agent = await aiAgentService.createAgent(payload, companyId, { actor: req.auth || {} });
     return res.status(201).json({ agent, success: true });
   } catch (error) {
     return res.status(400).json({ error: error.message || 'Failed to create AI agent.' });
@@ -164,10 +162,42 @@ async function createAIAgent(req, res) {
 
 async function updateAIAgent(req, res) {
   try {
-    const agent = await aiAgentService.updateAgent(req.params?.key, req.body || {}, getCompanyId(req));
+    const agent = await aiAgentService.updateAgent(req.params?.key, req.body || {}, getCompanyId(req), { actor: req.auth || {} });
     return res.status(200).json({ agent, success: true });
   } catch (error) {
     return res.status(400).json({ error: error.message || 'Failed to update AI agent.' });
+  }
+}
+
+async function getAgentBehaviorCatalog(req, res) {
+  try {
+    const { getBehaviorCatalog } = require('../../ai/agents/engine/agentBehaviorCompiler');
+    return res.status(200).json({ success: true, ...getBehaviorCatalog() });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+async function getAgentVersions(req, res) {
+  try {
+    const companyId = getCompanyId(req);
+    const key = req.params?.key;
+    const versions = await aiAgentService.listAgentVersions(companyId, key, Number(req.query?.limit) || 30);
+    return res.status(200).json({ success: true, versions });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao carregar versões do atendente.' });
+  }
+}
+
+async function rollbackAgentVersion(req, res) {
+  try {
+    const companyId = getCompanyId(req);
+    const key = req.params?.key;
+    const versionId = req.params?.versionId;
+    const agent = await aiAgentService.restoreAgentVersion(companyId, key, versionId, req.auth || {});
+    return res.status(200).json({ success: true, agent, message: 'Configuração restaurada com sucesso.' });
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message || 'Falha ao restaurar versão do atendente.' });
   }
 }
 
@@ -206,9 +236,15 @@ async function updateAIAgentAvatar(req, res) {
   try {
     const key = req.params?.key;
     const companyId = getCompanyId(req);
-    const { avatarConfig, personalityVisual } = req.body || {};
+    const { avatarConfig, personalityVisual, avatar, appearance, character } = req.body || {};
 
-    const updated = await aiAgentService.updateAgentAvatar(companyId, key, avatarConfig, personalityVisual);
+    const updated = await aiAgentService.updateAgentAvatar(companyId, key, {
+      avatarConfig,
+      personalityVisual,
+      avatar,
+      appearance,
+      character,
+    }, undefined, { actor: req.auth || {} });
     return res.status(200).json({ success: true, agent: updated, message: 'Avatar do agente atualizado com sucesso.' });
   } catch (error) {
     return res.status(400).json({ success: false, error: error.message || 'Falha ao atualizar avatar do agente.' });
@@ -524,69 +560,25 @@ async function getPipelineLogs(req, res) {
   }
 }
 
-const crypto = require('crypto');
-
-const IV_LENGTH = 16;
-
-function getEncryptionKey() {
-  const rawKey = process.env.ENCRYPTION_KEY || '';
-  if (!rawKey) {
-    console.error('[CRYPTO] CRITICAL WARNING: ENCRYPTION_KEY is empty in process.env at evaluation time (Controller).');
-  }
-  return crypto.createHash('sha256').update(rawKey).digest();
-}
+const aiCredentialVault = require('../../../services/aiCredentialVault');
+const aiModelRouter = require('../../../services/aiModelRouter');
 
 function encrypt(text) {
-  if (!text) return '';
-  const currentKey = getEncryptionKey();
-  const iv = crypto.randomBytes(IV_LENGTH);
-  const cipher = crypto.createCipheriv('aes-256-cbc', currentKey, iv);
-  let encrypted = cipher.update(text);
-  encrypted = Buffer.concat([encrypted, cipher.final()]);
-  return iv.toString('hex') + ':' + encrypted.toString('hex');
+  return aiCredentialVault.encryptSecret(text, { scope: 'company', companyId: 'default' });
 }
 
 function decrypt(text) {
   if (!text) return '';
-  if (!text.includes(':')) {
-    return text;
-  }
-  const currentKey = getEncryptionKey();
   try {
-    const parts = text.split(':');
-    const iv = Buffer.from(parts.shift(), 'hex');
-    const encryptedText = Buffer.from(parts.join(':'), 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-cbc', currentKey, iv);
-    let decrypted = decipher.update(encryptedText);
-    decrypted = Buffer.concat([decrypted, decipher.final()]);
-    return decrypted.toString();
+    return aiCredentialVault.decryptSecret(text);
   } catch (err) {
-    // If that fails, try legacy decryption fallback to avoid data loss on rotation
-    try {
-      const legacyKey = crypto.createHash('sha256').update(process.env.JWT_SECRET || 'ZAPFLOW_SECURE_SALT_KEY_2026').digest();
-      const parts = text.split(':');
-      const iv = Buffer.from(parts.shift(), 'hex');
-      const encryptedText = Buffer.from(parts.join(':'), 'hex');
-      const decipher = crypto.createDecipheriv('aes-256-cbc', legacyKey, iv);
-      let decrypted = decipher.update(encryptedText);
-      decrypted = Buffer.concat([decrypted, decipher.final()]);
-      console.warn('[CRYPTO] Decrypted using legacy fallback key. Please rotate credentials.');
-      return decrypted.toString();
-    } catch (legacyErr) {
-      console.error('[CRYPTO] Decryption failed for both current and legacy keys:', legacyErr.message);
-      return text;
-    }
+    console.error('[CRYPTO] Decryption failed:', err.message);
+    return '';
   }
 }
 
 function maskApiKey(key) {
-  if (!key) return '';
-  if (key.includes('*****')) return key;
-  if (key.length <= 8) return '*****';
-  if (key.startsWith('sk-')) {
-    return 'sk-*****' + key.slice(-4);
-  }
-  return key.slice(0, 3) + '*****' + key.slice(-4);
+  return aiCredentialVault.maskSecret(key);
 }
 
 async function getUserProviders(req, res) {
@@ -682,6 +674,19 @@ async function saveUserProvider(req, res) {
       api_key: maskApiKey(decrypt(rows[0].api_key))
     };
 
+    // Dual-write into AES-256-GCM vault (company scope) when raw key was provided
+    if (api_key && !String(api_key).includes('*****') && !String(api_key).includes('••••')) {
+      await aiCredentialVault.saveCredential({
+        scope: 'company',
+        companyId: userTenant,
+        providerId: provider,
+        apiKey: api_key,
+        defaultModel: model || null,
+        enabled: isEnabled,
+        actor: req.auth || { username: authUsername },
+      }).catch(() => {});
+    }
+
     return res.status(200).json({ success: true, provider: savedRow });
   } catch (error) {
     console.error('[aiConfigController] saveUserProvider failed:', error);
@@ -689,47 +694,176 @@ async function saveUserProvider(req, res) {
   }
 }
 
+async function getAvailableAIProviders(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const role = String(req.auth?.role || 'user').toLowerCase();
+    const isMaster = role === 'master' || role === 'master_admin' || role === 'admin_master' || role === 'superadmin';
+    const catalog = await aiModelRouter.getProviderCatalog({
+      companyId: tenantId,
+      agentKey: String(req.query.agentKey || '').trim(),
+      includeMaster: isMaster,
+      forceDiscovery: req.query.refresh === '1',
+    });
+    return res.status(200).json({ success: true, ...catalog });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao carregar provedores de IA.' });
+  }
+}
+
+async function getAICredentials(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const role = String(req.auth?.role || 'user').toLowerCase();
+    const isMaster = role === 'master' || role === 'master_admin' || role === 'admin_master';
+    const credentials = await aiCredentialVault.listMaskedCredentials({
+      companyId: tenantId,
+      includeMaster: isMaster && req.query.includeMaster === '1',
+    });
+    const auditLogs = await aiCredentialVault.listAuditLogs({
+      companyId: tenantId,
+      includeMaster: isMaster && req.query.includeMaster === '1',
+      limit: 40,
+    });
+    return res.status(200).json({ success: true, credentials, auditLogs });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao consultar credenciais.' });
+  }
+}
+
+async function saveAICredential(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const body = req.body || {};
+    const requestedScope = aiCredentialVault.normalizeScope(body.scope || 'company');
+    const role = String(req.auth?.role || 'user').toLowerCase();
+    const isMaster = role === 'master' || role === 'master_admin' || role === 'admin_master';
+    if (requestedScope === 'master' && !isMaster) {
+      return res.status(403).json({ success: false, error: 'Apenas o administrador Master pode gerenciar credenciais globais.' });
+    }
+    const credential = await aiCredentialVault.saveCredential({
+      scope: requestedScope,
+      companyId: requestedScope === 'master' ? '__master__' : tenantId,
+      agentKey: body.agentKey || '',
+      providerId: body.providerId,
+      apiKey: body.apiKey,
+      defaultModel: body.defaultModel || null,
+      label: body.label || null,
+      enabled: body.enabled !== false,
+      actor: req.auth || {},
+    });
+    return res.status(200).json({ success: true, credential });
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message || 'Falha ao salvar credencial.' });
+  }
+}
+
+async function revokeAICredential(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const role = String(req.auth?.role || 'user').toLowerCase();
+    const isMaster = role === 'master' || role === 'master_admin' || role === 'admin_master';
+    const revoked = await aiCredentialVault.revokeCredential({
+      id: req.params.id,
+      companyId: tenantId,
+      allowMaster: isMaster,
+      actor: req.auth || {},
+    });
+    if (!revoked) return res.status(404).json({ success: false, error: 'Credencial não encontrada.' });
+    return res.status(200).json({ success: true, credential: revoked });
+  } catch (error) {
+    const status = String(error.message || '').includes('FORBIDDEN') ? 403 : 400;
+    return res.status(status).json({ success: false, error: error.message || 'Falha ao revogar credencial.' });
+  }
+}
+
+async function testAICredential(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const body = req.body || {};
+    const result = await aiModelRouter.probeProvider({
+      providerId: body.providerId,
+      modelId: body.modelId || '',
+      apiKey: body.apiKey || '',
+      scope: body.scope || 'company',
+      companyId: tenantId,
+      agentKey: body.agentKey || '',
+      credentialId: body.credentialId || null,
+      actor: req.auth || {},
+    });
+    return res.status(200).json({ success: result.ok, ...result });
+  } catch (error) {
+    return res.status(500).json({ success: false, ok: false, error: error.message || 'Falha ao testar conexão.' });
+  }
+}
+
+async function updateAIRouterPolicy(req, res) {
+  try {
+    const tenantId = req.authTenantId;
+    if (!tenantId) return res.status(401).json({ error: 'Authentication required.' });
+    const policy = await aiModelRouter.upsertRouterPolicy(tenantId, req.body || {}, req.auth || {});
+    return res.status(200).json({ success: true, policy });
+  } catch (error) {
+    return res.status(400).json({ success: false, error: error.message || 'Falha ao salvar política do roteador.' });
+  }
+}
+
 async function getMemoryAnalytics(req, res) {
   try {
-    const store = getStore(req);
-    const companyId = getCompanyId(req);
-    const tenantId = req.authTenantId || companyId;
+    const tenantId = String(req.authTenantId || '').trim();
+    if (!tenantId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
     let entries = [];
     if (req.query.sessionId) {
       entries = await aiMemoryEngine.searchPersisted(tenantId, req.query.sessionId);
     } else {
-      const dbRes = await query('SELECT * FROM ai_conversation_memory WHERE company_id = $1 ORDER BY last_updated DESC LIMIT 100', [tenantId]).catch(() => ({ rows: [] }));
+      const dbRes = await query(
+        'SELECT * FROM ai_conversation_memory WHERE company_id = $1 ORDER BY last_updated DESC LIMIT 100',
+        [tenantId]
+      );
       entries = dbRes.rows || [];
     }
     const analytics = aiMemoryEngine.getMemoryAnalytics({ conversationMemory: entries });
-
-    let totalNodes = 0;
-    let totalEdges = 0;
-    try {
-      const nodesRes = await query('SELECT COUNT(*)::int AS count FROM agent_memory_nodes WHERE company_id = $1', [companyId]);
-      totalNodes = Number(nodesRes.rows[0]?.count || 0);
-      const edgesRes = await query('SELECT COUNT(*)::int AS count FROM agent_memory_edges WHERE company_id = $1', [companyId]);
-      totalEdges = Number(edgesRes.rows[0]?.count || 0);
-    } catch (_) {}
+    const sessionId = String(req.query.sessionId || '').trim() || null;
+    const aggregateRes = await query(`
+      SELECT
+        COUNT(DISTINCT COALESCE(NULLIF(contact_id, ''), NULLIF(phone, '')))::int AS total_contacts,
+        COALESCE(SUM(
+          CASE WHEN COALESCE(metrics->>'totalMessages', '') ~ '^[0-9]+$'
+            THEN (metrics->>'totalMessages')::int ELSE 0 END
+        ), 0)::int AS total_messages,
+        COALESCE(SUM(
+          CASE WHEN COALESCE(metrics->>'audioRequests', '') ~ '^[0-9]+$'
+            THEN (metrics->>'audioRequests')::int ELSE 0 END
+        ), 0)::int AS total_audio_requests
+      FROM ai_conversation_memory
+      WHERE company_id = $1 AND ($2::text IS NULL OR session_id = $2)
+    `, [tenantId, sessionId]);
+    const totals = aggregateRes.rows[0] || {};
 
     return res.status(200).json({
       success: true,
       data: {
         ...analytics,
-        totalNodes,
-        totalEdges,
+        totalContacts: Number(totals.total_contacts || 0),
+        totalMessages: Number(totals.total_messages || 0),
+        totalAudioRequests: Number(totals.total_audio_requests || 0),
       },
     });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message || 'Failed to load memory analytics.' });
+    console.error('[aiConfigController] getMemoryAnalytics failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar as métricas de memória agora.' });
   }
 }
 
 async function searchMemory(req, res) {
   try {
-    const store = getStore(req);
-    const companyId = getCompanyId(req);
-    const tenantId = req.authTenantId || companyId;
+    const tenantId = String(req.authTenantId || '').trim();
+    if (!tenantId) return res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
     const queryStr = req.query?.q || '';
     let results = [];
     if (req.query.sessionId) {
@@ -740,12 +874,13 @@ async function searchMemory(req, res) {
         WHERE company_id = $1
           AND (name ILIKE $2 OR phone ILIKE $2 OR summary ILIKE $2) 
         ORDER BY last_updated DESC LIMIT 100
-      `, [tenantId, '%' + String(queryStr).slice(0, 200) + '%']).catch(() => ({ rows: [] }));
+      `, [tenantId, '%' + String(queryStr).slice(0, 200) + '%']);
       results = dbRes.rows || [];
     }
     return res.status(200).json({ success: true, data: results });
   } catch (error) {
-    return res.status(500).json({ success: false, error: error.message || 'Memory search failed.' });
+    console.error('[aiConfigController] searchMemory failed:', error?.message || error);
+    return res.status(503).json({ success: false, error: 'Não foi possível consultar a memória agora.' });
   }
 }
 
@@ -767,6 +902,16 @@ async function getMemoryGraph(req, res) {
     const agentKey = req.query.agentKey || 'camila';
     const limit = Number(req.query.limit) || 60;
     const sessionId = req.query.sessionId || null;
+    const agentService = require('../../ai/agents/services/aiAgentService');
+    const agents = await agentService.listAgents(companyId);
+    const agent = agents.find((item) => String(item.key) === String(agentKey));
+    if (!agent) return res.status(404).json({ success: false, error: 'Atendente não encontrado nesta empresa.' });
+    if (sessionId) {
+      await aiMemoryEngine.assertSession(companyId, sessionId);
+      if (!Array.isArray(agent.sessionIds) || !agent.sessionIds.includes(String(sessionId))) {
+        return res.status(403).json({ success: false, error: 'Atendente não está vinculado a esta conexão.' });
+      }
+    }
     const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
     const snapshot = await agentMemoryGraphService.getGraphSnapshot(agentKey, companyId, limit, sessionId);
     return res.status(200).json({ success: true, data: snapshot });
@@ -1091,6 +1236,15 @@ module.exports = {
   getPipelineLogs,
   getUserProviders,
   saveUserProvider,
+  getAvailableAIProviders,
+  getAICredentials,
+  saveAICredential,
+  revokeAICredential,
+  testAICredential,
+  updateAIRouterPolicy,
+  getAgentBehaviorCatalog,
+  getAgentVersions,
+  rollbackAgentVersion,
   getMemoryAnalytics,
   searchMemory,
   flushMemory,

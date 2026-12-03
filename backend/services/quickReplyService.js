@@ -4,7 +4,62 @@ const crypto = require('crypto');
 
 const DATA_FILE = path.join(__dirname, '..', '..', 'data', 'json_db', 'quick_replies.json');
 const CATEGORY_SETTINGS_PREFIX = 'inbox_quick_reply_categories';
+const EXECUTABLE_TYPES = ['text', 'image', 'audio', 'video', 'document', 'file', 'sticker'];
 let writeLock = Promise.resolve();
+
+function isExecutableStep(step) {
+  if (!step || typeof step !== 'object') return false;
+  const type = String(step.type || 'text').trim().toLowerCase();
+  const isText = type === 'text';
+  const value = String(step.value || (isText ? step.text : step.mediaUrl || step.fileUrl) || '').trim();
+  if (!step.type && !value) return false;
+  return Boolean(value) && EXECUTABLE_TYPES.includes(type);
+}
+
+function resolveExecutableSteps(flow, allFlows = [], bodySteps) {
+  if (Array.isArray(bodySteps) && bodySteps.length > 0 && bodySteps.every(isExecutableStep)) {
+    return bodySteps;
+  }
+  if (Array.isArray(flow?.steps) && flow.steps.length > 0 && flow.steps.every(isExecutableStep)) {
+    return flow.steps;
+  }
+  if (Array.isArray(flow?.items) && flow.items.length > 0 && flow.items.every(isExecutableStep)) {
+    return flow.items;
+  }
+  if (
+    Array.isArray(flow?.steps) &&
+    flow.steps.length > 0 &&
+    flow.steps.every((s) => s && typeof s === 'object' && s.id && !isExecutableStep(s))
+  ) {
+    const expanded = [];
+    for (const ref of flow.steps) {
+      const target = Array.isArray(allFlows)
+        ? allFlows.find((candidate) => String(candidate?.id) === String(ref.id) && String(candidate?.id) !== String(flow.id))
+        : null;
+      if (!target) continue;
+      const entries = resolveExecutableSteps(target, [], undefined).filter(isExecutableStep);
+      if (!entries.length) continue;
+      entries.forEach((entry, idx) => {
+        const cloned = { ...entry };
+        if (idx === 0 && ref.timer !== undefined) {
+          cloned.delayMs = Math.min(60000, Math.max(0, Number(ref.timer || 0) * 1000));
+          delete cloned.delay;
+          delete cloned.delaySeconds;
+        }
+        expanded.push(cloned);
+      });
+    }
+    if (expanded.length > 0 && expanded.every(isExecutableStep)) {
+      return expanded;
+    }
+  }
+  return [{
+    type: flow?.mediaType || (flow?.mediaUrl ? 'image' : 'text'),
+    value: flow?.mediaUrl || flow?.content || flow?.text || '',
+    caption: flow?.content || flow?.text || '',
+    filename: flow?.filename,
+  }];
+}
 
 function requireCompanyId(value) {
   const companyId = String(value || '').trim();
@@ -98,6 +153,9 @@ async function readQuickReplies(companyId = null) {
         mediaType,
         aiMemory,
         filename,
+        sessionId: row.session_id || null,
+        storeId: row.store_id || null,
+        scopeLevel: row.scope_level || (row.session_id ? 'session' : 'global'),
         updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
         createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
       };
@@ -109,7 +167,7 @@ async function readQuickReplies(companyId = null) {
   // Merge items by id
   const map = new Map();
   for (const item of fileItems) {
-    if (item && item.id && String(item.companyId || 'default') === companyId) map.set(item.id, item);
+    if (item && item.id && String(item.companyId || 'default') === companyId) map.set(item.id, { ...item, companyId });
   }
   for (const item of dbItems) {
     if (item && item.id) {
@@ -145,13 +203,16 @@ async function writeQuickReplies(items, companyId, removedId = null) {
       });
 
       const saved = await query(
-        `INSERT INTO quick_replies (id, company_id, title, content, category, tags, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        `INSERT INTO quick_replies (id, company_id, title, content, category, tags, session_id, store_id, scope_level, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
          ON CONFLICT (id) DO UPDATE SET
            title = EXCLUDED.title,
            content = EXCLUDED.content,
            category = EXCLUDED.category,
            tags = EXCLUDED.tags,
+           session_id = COALESCE(EXCLUDED.session_id, quick_replies.session_id),
+           store_id = COALESCE(EXCLUDED.store_id, quick_replies.store_id),
+           scope_level = COALESCE(EXCLUDED.scope_level, quick_replies.scope_level),
            updated_at = NOW()
          WHERE quick_replies.company_id = EXCLUDED.company_id
          RETURNING id`,
@@ -162,11 +223,19 @@ async function writeQuickReplies(items, companyId, removedId = null) {
           contentPayload,
           item.category || 'general',
           item.tags || [],
+          item.sessionId || null,
+          item.storeId || null,
+          item.scopeLevel || (item.sessionId ? 'session' : 'global'),
         ]
       );
       if (!saved.rows?.length) throw Object.assign(new Error('Resposta rápida pertence a outra empresa.'), { status: 403 });
     }
-    if (removedId) await query('DELETE FROM quick_replies WHERE id = $1 AND company_id = $2', [removedId, companyId]);
+    const idsToDelete = Array.isArray(removedId)
+      ? removedId.filter(Boolean)
+      : (removedId ? [removedId] : []);
+    for (const delId of idsToDelete) {
+      await query('DELETE FROM quick_replies WHERE id = $1 AND company_id = $2', [delId, companyId]);
+    }
   } catch (dbErr) {
     if (process.env.NODE_ENV === 'production' || /outra empresa/.test(dbErr.message)) throw dbErr;
     console.warn('[QuickReplyService] Database unavailable; preserving tenant file storage.');
@@ -371,7 +440,7 @@ function normalizeQuickReply(payload = {}) {
       type: String(item.type || 'text').trim().toLowerCase(),
       value: String(item.value || '').trim(),
       filename: item.filename ? String(item.filename).trim() : undefined,
-      delayMs: item.delayMs !== undefined ? Number(item.delayMs) : 0,
+      delayMs: item.delayMs !== undefined ? Number(item.delayMs) : (item.delay !== undefined ? Number(item.delay) : 0),
       typingMs: item.typingMs !== undefined ? Number(item.typingMs) : 1500,
       caption: item.caption ? String(item.caption).trim() : undefined,
     }));
@@ -399,20 +468,23 @@ function normalizeQuickReply(payload = {}) {
     mediaUrl: payload.mediaUrl ? String(payload.mediaUrl).trim() : undefined,
     mediaType: payload.mediaType ? String(payload.mediaType).trim().toLowerCase() : undefined,
     filename: payload.filename ? String(payload.filename).trim() : undefined,
+    sessionId: payload.sessionId ? String(payload.sessionId).trim() : null,
+    storeId: payload.storeId ? String(payload.storeId).trim() : null,
+    scopeLevel: payload.scopeLevel || (payload.sessionId ? 'session' : 'global'),
     companyId: requireCompanyId(payload.companyId),
     steps: Array.isArray(payload.steps) ? payload.steps.map((step) => ({
       id: step.id || `step-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: String(step.type || 'text').trim().toLowerCase(),
-      value: String(step.value || '').trim(),
+      type: step.type ? String(step.type).trim().toLowerCase() : '',
+      value: String(step.value || (String(step.type || 'text').toLowerCase() === 'text' ? step.text : step.mediaUrl || step.fileUrl) || '').trim(),
       filename: step.filename ? String(step.filename).trim() : undefined,
-      delayMs: Number(step.delayMs || 0),
+      delayMs: step.delayMs !== undefined ? Number(step.delayMs) : (step.delay !== undefined ? Number(step.delay) : 0),
       typingMs: step.typingMs !== undefined ? Number(step.typingMs) : 1500,
       caption: step.caption ? String(step.caption).trim() : undefined,
       actions: step.actions ? {
         addTags: Array.isArray(step.actions.addTags) ? step.actions.addTags.map(t => String(t || '').trim()).filter(Boolean) : undefined,
         archiveContact: step.actions.archiveContact !== undefined ? Boolean(step.actions.archiveContact) : undefined
       } : undefined
-    })) : [],
+    })).filter(isExecutableStep) : [],
     updatedAt: new Date().toISOString(),
     createdAt: payload.createdAt || new Date().toISOString(),
   };
@@ -435,8 +507,30 @@ async function listQuickReplies(filters = {}) {
   const all = await readQuickReplies(filters.companyId);
   const category = filters.category ? normalizeCategory(filters.category) : null;
   const term = String(filters.search || '').trim().toLowerCase();
+  const sessionId = filters.sessionId ? String(filters.sessionId).trim() : null;
+  const userRole = String(filters.role || filters.userRole || '').trim().toLowerCase();
+  const isAdmin = ['admin', 'master', 'master_admin', 'superadmin', 'owner'].includes(userRole);
 
   return all
+    .filter((item) => {
+      // Role-based session scoping
+      if (!isAdmin) {
+        // Normal user is strictly scoped to their assigned sessionId or global
+        if (sessionId && sessionId !== 'all') {
+          const itemSession = item.sessionId ? String(item.sessionId).trim() : null;
+          const isGlobal = item.scopeLevel === 'global' || !itemSession;
+          if (itemSession !== sessionId && !isGlobal) return false;
+        }
+      } else {
+        // Admin user: if explicit sessionId provided and !== 'all', filter by it + global
+        if (sessionId && sessionId !== 'all') {
+          const itemSession = item.sessionId ? String(item.sessionId).trim() : null;
+          const isGlobal = item.scopeLevel === 'global' || !itemSession;
+          if (itemSession !== sessionId && !isGlobal) return false;
+        }
+      }
+      return true;
+    })
     .filter((item) => (category ? item.category === category : true))
     .filter((item) => {
       if (!term) {
@@ -554,25 +648,42 @@ async function saveQuickReply(payload = {}) {
 }
 
 /**
- * Manual/automatic import of WhatsApp Business quick replies (shortcut + text)
- * as source='whatsapp'. Idempotent: id derives from the shortcut.
- * NOTE: Baileys 6.7.x does not emit the app-state `quick_reply` action, so the
- * list must be provided by the user until the library exposes it.
+ * Automatic/manual import of WhatsApp Business quick replies (shortcut + text)
+ * as source='whatsapp'. Idempotent: id derives from sessionId + shortcut.
+ * Supports deleted=true from app-state mutations to remove matching WhatsApp items.
  */
-async function importWhatsappQuickReplies(companyId, entries = []) {
+async function importWhatsappQuickReplies(companyId, entries = [], options = {}) {
   companyId = requireCompanyId(companyId);
+  const sessionId = options?.sessionId ? String(options.sessionId).trim() : null;
   const list = (Array.isArray(entries) ? entries : []).slice(0, 500);
   return serializeWrite(async () => {
     const all = await readQuickReplies(companyId);
     let created = 0;
     let updated = 0;
     let skipped = 0;
+    let deleted = 0;
+    const removedIds = [];
     for (const entry of list) {
+      const isDeleted = Boolean(entry?.deleted);
       const shortcut = String(entry?.shortcut || '').replace(/^\/+/, '').trim().slice(0, 60);
       const message = String(entry?.message ?? entry?.text ?? '').trim();
-      if (!shortcut || !message) { skipped += 1; continue; }
-      const id = `wa-qr-${crypto.createHash('sha1').update(shortcut.toLowerCase()).digest('hex').slice(0, 12)}`;
-      const index = all.findIndex((item) => item.id === id);
+      if (!shortcut || (!isDeleted && !message)) { skipped += 1; continue; }
+      const legacyId = `wa-qr-${crypto.createHash('sha1').update(`${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
+      const scopedId = `wa-qr-${crypto.createHash('sha1').update(`${companyId}:${sessionId || 'global'}:${shortcut.toLowerCase()}`).digest('hex').slice(0, 12)}`;
+      const legacyIndex = all.findIndex((item) => item.id === legacyId);
+      const scopedIndex = all.findIndex((item) => item.id === scopedId);
+      const index = scopedIndex >= 0 ? scopedIndex : legacyIndex;
+      const id = index >= 0 ? all[index].id : scopedId;
+      if (isDeleted) {
+        if (index >= 0 && (all[index].source === 'whatsapp' || String(all[index].id || '').startsWith('wa-qr-'))) {
+          all.splice(index, 1);
+          removedIds.push(id);
+          deleted += 1;
+        } else {
+          skipped += 1;
+        }
+        continue;
+      }
       const next = normalizeQuickReply({
         ...(index >= 0 ? all[index] : {}),
         id,
@@ -584,11 +695,13 @@ async function importWhatsappQuickReplies(companyId, entries = []) {
         items: [{ type: 'text', value: message }],
         steps: [],
         category: 'whatsapp',
+        tags: Array.isArray(entry?.keywords) ? entry.keywords.map((k) => String(k || '').trim()).filter(Boolean) : (index >= 0 ? all[index].tags : []),
+        ...(sessionId ? { sessionId, scopeLevel: 'session' } : {}),
       });
       if (index >= 0) { all[index] = next; updated += 1; } else { all.unshift(next); created += 1; }
     }
-    if (created || updated) await writeQuickReplies(all, companyId);
-    return { created, updated, skipped };
+    if (created || updated || deleted) await writeQuickReplies(all, companyId, removedIds);
+    return deleted > 0 ? { created, updated, skipped, deleted } : { created, updated, skipped };
   });
 }
 
@@ -601,4 +714,6 @@ module.exports = {
   getQuickReplyCategories,
   saveQuickReplyCategory,
   importWhatsappQuickReplies,
+  isExecutableStep,
+  resolveExecutableSteps,
 };

@@ -9,6 +9,7 @@ const sessionManager = require('../../sessionManager');
 const baileysCommerceAdapter = require('../../commerce/BaileysCommerceAdapter');
 const nativeProductSender = require('../../commerce/NativeProductSender');
 const { ensureWhatsAppJid } = require('../../whatsapp/shared/identifiers');
+const { preparePttAudio } = require('../../whatsapp/outbound/audioPttHelper');
 
 class BaileysAdapter {
   constructor() {
@@ -72,7 +73,19 @@ class BaileysAdapter {
     if (mediaType === 'image') {
       messageContent = { image: mediaSource, caption };
     } else if (mediaType === 'audio') {
-      messageContent = { audio: mediaSource, mimetype: mimetype || 'audio/mp4', ptt: Boolean(ptt) };
+      const isPtt = ptt !== undefined ? Boolean(ptt) : true;
+      if (isPtt) {
+        const prepared = await preparePttAudio(mediaBuffer || mediaUrl);
+        messageContent = {
+          audio: prepared.payload,
+          mimetype: prepared.mimetype || 'audio/ogg; codecs=opus',
+          ptt: true,
+          ...(prepared.seconds ? { seconds: prepared.seconds } : {}),
+          ...(prepared.waveform ? { waveform: prepared.waveform } : {}),
+        };
+      } else {
+        messageContent = { audio: mediaSource, mimetype: mimetype || 'audio/mp4', ptt: false };
+      }
     } else if (mediaType === 'video') {
       messageContent = { video: mediaSource, caption };
     } else {
@@ -123,14 +136,12 @@ class BaileysAdapter {
   async sendCatalog(payload, context = {}) {
     const sock = this.resolveSocket(context);
     const targetJid = ensureWhatsAppJid(payload.phone || payload.remoteJid || payload.to);
-    const storeUrl = payload.url || 'https://wa.me/c/553193672075';
-    const text = payload.text || `🏪 *[CATÁLOGO OFICIAL]*\nAcesse nossa loja completa no WhatsApp:\n👉 ${storeUrl}`;
-    const sendResult = await sock.sendMessage(targetJid, { text });
-    return {
-      success: true,
-      whatsappMessageId: sendResult?.key?.id,
-      key: sendResult?.key,
-    };
+    return await baileysCommerceAdapter.sendCatalog(sock, targetJid, payload, {
+      ...context,
+      phone: payload.phone,
+      remoteJid: targetJid,
+      sessionId: context.sessionId || 'main',
+    });
   }
 
   /**

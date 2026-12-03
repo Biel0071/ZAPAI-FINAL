@@ -35,7 +35,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/state/hooks/use-toast";
-import { API_ORIGIN } from "@/core/services/apiService";
+import { requestApiEndpoint } from "@/core/services/apiService";
 
 interface OfficialKnowledgeItem {
   id: number;
@@ -71,13 +71,13 @@ export function OfficialKnowledgeManager() {
   const fetchItems = async () => {
     try {
       setLoading(true);
-      const url = `${API_ORIGIN}/api/ai/evolution/official-knowledge${search ? `?q=${encodeURIComponent(search)}` : ""}`;
-      const res = await fetch(url, { credentials: "omit" });
-      const contentType = res.headers.get("content-type") || "";
-      if (res.ok && contentType.includes("application/json")) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data)) setItems(json.data);
-      }
+      const endpoint = `/api/ai/evolution/official-knowledge${search ? `?q=${encodeURIComponent(search)}` : ""}`;
+      const json = await requestApiEndpoint<OfficialKnowledgeItem[] | { success?: boolean; data?: OfficialKnowledgeItem[] }>(
+        endpoint,
+        "GET",
+      );
+      const rows = Array.isArray(json) ? json : (json?.success && Array.isArray(json.data) ? json.data : null);
+      if (rows) setItems(rows);
     } catch (err: any) {
       console.warn("[OfficialKnowledgeManager] fetch error:", err?.message || err);
     } finally {
@@ -117,11 +117,10 @@ export function OfficialKnowledgeManager() {
 
     try {
       setSaving(true);
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/official-knowledge`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({
+      const data = await requestApiEndpoint<OfficialKnowledgeItem | { success?: boolean; error?: string; id?: number }>(
+        "/api/ai/evolution/official-knowledge",
+        "POST",
+        {
           id: editingItem?.id,
           category: formCategory,
           key: formKey,
@@ -129,16 +128,15 @@ export function OfficialKnowledgeManager() {
           raw_text: formRawText,
           tags: formTags.split(",").map(t => t.trim()).filter(Boolean),
           is_active: true
-        })
-      });
+        },
+      );
 
-      const data = await res.json();
-      if (data.success) {
+      if (data && !("error" in data && data.error)) {
         toast({ title: "Conhecimento Oficial Salvo com Sucesso!" });
         setModalOpen(false);
         fetchItems();
       } else {
-        toast({ title: "Erro ao salvar", description: data.error, variant: "destructive" });
+        toast({ title: "Erro ao salvar", description: (data as any)?.error, variant: "destructive" });
       }
     } catch (err: any) {
       toast({ title: "Erro de conexão", description: err.message, variant: "destructive" });
@@ -150,14 +148,9 @@ export function OfficialKnowledgeManager() {
   const handleDelete = async (id: number) => {
     if (!confirm("Tem certeza que deseja remover este item oficial?")) return;
     try {
-      const res = await fetch(`${API_ORIGIN}/api/ai/evolution/official-knowledge/${id}`, {
-        method: "DELETE",
-        credentials: "omit"
-      });
-      if (res.ok) {
-        toast({ title: "Item removido" });
-        fetchItems();
-      }
+      await requestApiEndpoint(`/api/ai/evolution/official-knowledge/${id}`, "DELETE");
+      toast({ title: "Item removido" });
+      fetchItems();
     } catch (err: any) {
       toast({ title: "Erro ao excluir", description: err.message, variant: "destructive" });
     }

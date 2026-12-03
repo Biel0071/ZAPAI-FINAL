@@ -46,6 +46,7 @@ test('evolution metrics calculate continuity from observed experiences', async (
   assert.equal(metrics.humanCorrections, 1);
   assert.equal(metrics.pendingSuggestions, 3);
   assert.equal(metrics.responseContinuityRate, 40);
+  assert.equal(metrics.learningRateStatus, 'Interações registradas');
 });
 
 test('evolution metrics propagate database errors instead of returning invented counts', async () => {

@@ -45,6 +45,7 @@ const { buildInboundDebugPayload } = require('../inbound/debug');
 const {
   buildRealtimeDeduplicationKey,
   downloadMedia,
+  extractMessageLidPairs,
   formatInboundSavedMessage,
   persistInboundMessageFallback,
   persistRealtimeMessage,
@@ -95,8 +96,9 @@ const messageAckPipeline = require('../../messageAckPipeline');
 const messageRepository = require('../../../src/data/repositories/messageRepository');
 const conversationRepository = require('../../../src/data/repositories/conversationRepository');
 const { getAutomationPermission } = require('../../../src/infrastructure/config/aiToggle');
+const { getCanonicalSessionsDirectory, getSessionPath } = require('./sessionPaths');
 
-const SESSIONS_DIRECTORY = path.join(__dirname, '..', '..', '..', '..', 'data', 'sessions');
+const SESSIONS_DIRECTORY = getCanonicalSessionsDirectory();
 const DEFAULT_RECONNECT_DELAY_MS = 3000;
 const RECONNECT_BACKOFF_BASE_MS = Math.max(
   500,
@@ -183,7 +185,7 @@ async function ensureSessionsDirectory() {
 async function ensureSessionPath(sessionName) {
   await ensureSessionsDirectory();
   const normalizedSessionName = normalizeSessionName(sessionName);
-  const sessionPath = path.join(SESSIONS_DIRECTORY, normalizedSessionName);
+  const sessionPath = getSessionPath(normalizedSessionName);
 
   // eslint-disable-next-line no-console
   console.log('Creating session:', normalizedSessionName);
@@ -199,7 +201,7 @@ async function ensureSessionPath(sessionName) {
 
 // --- Realtime store helpers (media preview, store upsert, history load) ---
 
-async function buildMediaEventPayload(msg = {}) {
+async function buildMediaEventPayload(msg = {}, companyId) {
   const chatId = msg?.key?.remoteJid || null;
 
   if (!isValidRealtimeChatId(chatId)) {
@@ -216,7 +218,7 @@ async function buildMediaEventPayload(msg = {}) {
   let mediaUrl = null;
 
   try {
-    const downloaded = await downloadMedia(mediaMessage, mediaType);
+    const downloaded = await downloadMedia(mediaMessage, mediaType, companyId);
     mediaUrl = downloaded?.url || downloaded?.filePath || null;
   } catch {
     mediaUrl = null;
@@ -542,6 +544,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
   }
 
   let aiResult;
+  const aiCallStartedAt = Date.now();
   try {
     const quickReplies = await quickReplyService.listQuickReplies({ companyId: session.companyId }).catch(() => []);
     aiResult = await enterpriseAiService.evaluateInboundAi({
@@ -579,6 +582,20 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       console.error('[WHATSAPP] Failed to log failed AI_TRIGGERED:', err);
     }
     throw error;
+  }
+
+  const aiElapsedMs = Date.now() - aiCallStartedAt;
+  if (aiResult?.action === 'error' || aiResult?.requiresApiKey) {
+    console.warn(`[WHATSAPP_AI] AI unavailable (${aiResult?.errorCode || 'API_PLATFORM_ERROR'}) for ${chatId}: ${aiResult?.error || ''}`);
+    (session.io || global.io)?.emit('ai_error', {
+      chatId,
+      sessionId: session?.sessionId || DEFAULT_SESSION,
+      companyId,
+      errorCode: aiResult?.errorCode || 'API_PLATFORM_ERROR',
+      requiresApiKey: Boolean(aiResult?.requiresApiKey),
+      error: aiResult?.error || 'Motor API Platform indisponível.',
+    });
+    return null;
   }
 
   const safeResponse = String(aiResult?.response || '').trim();
@@ -683,7 +700,8 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
   const delayProfile = agent?.delayProfile || { minMs: 12000, maxMs: 25000 };
   const typingDelayProfile = agent?.typingDelayProfile || { minMs: 6000, maxMs: 14000 };
 
-  const responseDelayMs = Math.floor(Math.random() * (delayProfile.maxMs - delayProfile.minMs + 1)) + delayProfile.minMs;
+  const targetResponseDelayMs = Math.floor(Math.random() * (delayProfile.maxMs - delayProfile.minMs + 1)) + delayProfile.minMs;
+  const responseDelayMs = Math.max(0, targetResponseDelayMs - aiElapsedMs);
   const msPorCaractere = agent?.msPorCaractere || 40;
   const typingDelayMs = Math.min(
     Math.max(safeResponse.length * msPorCaractere, typingDelayProfile.minMs),
@@ -706,7 +724,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
     // Merge agent specific settings with db settings
     voiceSettings = {
       ...(dbVoiceSettings || {}),
-      voiceProvider: agent?.voiceProvider || dbVoiceSettings?.voiceProvider || 'default',
+      voiceProvider: agent?.voiceProvider || dbVoiceSettings?.voiceProvider || 'api_platform',
       voiceGender: agent?.voiceGender || dbVoiceSettings?.voiceGender || 'female',
       voiceId: agent?.voiceId || dbVoiceSettings?.voiceId || '',
       voiceRule: agent?.voiceRule || dbVoiceSettings?.voiceRule || 'always',
@@ -744,11 +762,12 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       const spokenText = await rewriteToSpokenTone(safeResponse, companyId);
       responseText = spokenText;
 
-      // 3. Generate voice note (cached or fresh)
+      // 3. Generate voice note via API Platform
       const audioGenerationService = require('../../audioGenerationService');
       const voiceResult = await audioGenerationService.generateVoice({
         text: spokenText,
         companyId,
+        agentKey: agent?.key,
         customVoiceSettings: voiceSettings
       });
 
@@ -770,6 +789,18 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
         throw new Error('Audio generation failed to return a URL.');
       }
     } catch (voiceErr) {
+      if (voiceErr?.code === 'API_PLATFORM_KEY_REQUIRED' || voiceErr?.requiresApiKey) {
+        console.warn(`[WHATSAPP_AI] Voice disabled (API Platform key required) for ${chatId}: ${voiceErr.message}`);
+        (session.io || global.io)?.emit('ai_error', {
+          chatId,
+          sessionId: session?.sessionId || DEFAULT_SESSION,
+          companyId,
+          errorCode: 'API_PLATFORM_KEY_REQUIRED',
+          requiresApiKey: true,
+          error: voiceErr.message,
+        });
+        return null;
+      }
       console.error('[WHATSAPP_AI] Voice pipeline failed, falling back to text. Error:', voiceErr.message);
       // Fallback: send text
       if (!await isAIReplyStillAllowed({
@@ -1305,6 +1336,7 @@ async function createStableSession({
       session.updatedAt = new Date().toISOString();
       session.hasEmittedQr = true;
       pushConnectionLog(session, 'info', 'qr_ready', 'QR is ready for authentication.');
+      safeUpdateSessionStatus(normalizedSessionName, 'qr', null, session.sessionName).catch(() => {});
 
       // QR timeout guard: if no scan happens within QR_TIMEOUT_MS we close the
       // socket and mark the session as disconnected WITHOUT removing auth state,
@@ -1330,6 +1362,7 @@ async function createStableSession({
         console.warn(
           `[WHATSAPP] QR timeout: ${normalizedSessionName} — closing socket, auth preserved.`
         );
+        safeUpdateSessionStatus(normalizedSessionName, 'disconnected', null, session.sessionName).catch(() => {});
         (io || global.io)?.emit('qr_expired', {
           eventAt: Date.now(),
           sessionId: normalizedSessionName,
@@ -1384,6 +1417,32 @@ async function createStableSession({
       });
       session.hasEmittedQr = false;
       session.phone = sessionPhoneFromSock(sock);
+
+      // Register session with ZAI Communication Engine / Orchestrator
+      try {
+        const { orchestrator } = require('../../orchestrator');
+        orchestrator.registerConnection(normalizedSessionName, sock, {
+          phone: session.phone,
+          companyId: session.companyId || 'default',
+        });
+      } catch (orchErr) {
+        console.warn('[ORCHESTRATOR-INTEGRATION] Failed to register connection:', orchErr.message);
+      }
+
+      // Silent automatic background synchronization (Catalog, Orders, Billing) via WhatsAppAutoSyncCoordinator
+      try {
+        const whatsAppAutoSyncCoordinator = require('../sync/WhatsAppAutoSyncCoordinator');
+        whatsAppAutoSyncCoordinator.onSessionConnected({
+          sessionId: normalizedSessionName,
+          companyId: session.companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+          sock,
+          isDifferentAccount: Boolean(session.isDifferentAccount),
+        }).catch((syncErr) => {
+          console.warn('[WHATSAPP-AUTO-SYNC] Background auto-sync non-blocking warning:', syncErr?.message || syncErr);
+        });
+      } catch (syncInitErr) {
+        console.warn('[WHATSAPP-AUTO-SYNC] Failed to invoke WhatsAppAutoSyncCoordinator:', syncInitErr?.message || syncInitErr);
+      }
       session.qrCode = null;
       session.lastError = null;
       session.reconnecting = false;
@@ -1392,7 +1451,9 @@ async function createStableSession({
       session.connectedAt = Date.now();
       session.lastPingAt = Date.now();
       session.whatsAppName = sock.user?.name || null;
-      scanLidMapping(sock);
+      syncQuickRepliesFromBaileys(normalizedSessionName, session.companyId, { forceResync: false }).catch((qrSyncErr) => {
+        console.warn('[WHATSAPP_QUICK_REPLIES] Auto-sync on open warning:', qrSyncErr?.message || qrSyncErr);
+      });
       session.hasConflict = false;
       session.isBanned = false;
       session.lastDisconnectCode = null;
@@ -1558,31 +1619,14 @@ async function createStableSession({
 
       await onSessionConnected(session);
 
-      // Automatically sync WhatsApp Business catalog on connection open so products are immediately available for dispatch
-      setTimeout(async () => {
-        if (session.isDisposed || session.isClosing || session.status !== 'connected') return;
-        try {
-          const productsController = require('../../../src/api/controllers/productsController');
-          if (typeof productsController.syncWhatsAppCatalogInternal === 'function') {
-            // eslint-disable-next-line no-console
-            console.log(`[CATALOG] Auto-syncing WhatsApp Business catalog for session: ${normalizedSessionName}`);
-            const result = await productsController.syncWhatsAppCatalogInternal({
-              companyId: session.companyId || process.env.DEFAULT_COMPANY_ID || 'default',
-              sessionId: normalizedSessionName,
-              sock,
-              forceClean: Boolean(session.isDifferentAccount),
-            });
-            // eslint-disable-next-line no-console
-            console.log(`[CATALOG] Auto-sync finished: ${result.total} products ready for dispatch.`);
-          }
-        } catch (catErr) {
-          // eslint-disable-next-line no-console
-          console.warn('[CATALOG] Auto-sync catalog on connection open warning:', catErr?.message || catErr);
-        }
-      }, 3500);
+      // Background catalog sync is coordinated silently via WhatsAppAutoSyncCoordinator (F2.2)
 
       // Sync Blocklist asynchronously after initial offline sync settles
-      setTimeout(async () => {
+      if (session.blocklistSyncTimer) {
+        clearTimeout(session.blocklistSyncTimer);
+      }
+      session.blocklistSyncTimer = setTimeout(async () => {
+        session.blocklistSyncTimer = null;
         if (session.isDisposed || session.isClosing || session.status !== 'connected') return;
         try {
           if (typeof sock.fetchBlocklist === 'function') {
@@ -1633,9 +1677,21 @@ async function createStableSession({
         const conversationRepository = require('../../../src/data/repositories/conversationRepository');
         conversationRepository.invalidateConversationCache(companyId);
       } catch (_) {}
+      try {
+        const whatsAppAutoSyncCoordinator = require('../sync/WhatsAppAutoSyncCoordinator');
+        whatsAppAutoSyncCoordinator.onSessionDisconnected(normalizedSessionName);
+      } catch (_) {}
       if (session.bufferFlushInterval) {
         clearInterval(session.bufferFlushInterval);
         session.bufferFlushInterval = null;
+      }
+      if (session.catalogSyncTimer) {
+        clearTimeout(session.catalogSyncTimer);
+        session.catalogSyncTimer = null;
+      }
+      if (session.webCatalogTimer) {
+        clearTimeout(session.webCatalogTimer);
+        session.webCatalogTimer = null;
       }
       // Only set global tenant status to DISCONNECTED if no other session is connected
       const anyConnected = Object.values(activeSessions).some(
@@ -1675,8 +1731,12 @@ async function createStableSession({
       if (closeCode === 409) {
         session.hasConflict = true;
       }
-      if (closeCode === 401 || closeCode === 403) {
+      if (closeCode === 401) {
+        session.isLoggedOut = true;
+        session.isBanned = false;
+      } else if (closeCode === 403) {
         session.isBanned = true;
+        session.isLoggedOut = false;
       }
 
       if (willReconnect) {
@@ -1818,8 +1878,53 @@ async function createStableSession({
               error?.message || error
             );
           });
-      } else if (terminalDisconnect) {
+      } else if (terminalDisconnect || !willReconnect) {
+        session.isDisposed = true;
+        session.isClosing = true;
         delete activeSessions[normalizedSessionName];
+
+        try {
+          const whatsAppAutoSyncCoordinator = require('../sync/WhatsAppAutoSyncCoordinator');
+          whatsAppAutoSyncCoordinator.onSessionDisconnected(normalizedSessionName);
+        } catch (_) {}
+        if (session.bufferFlushInterval) {
+          clearInterval(session.bufferFlushInterval);
+          session.bufferFlushInterval = null;
+        }
+        if (session.catalogSyncTimer) {
+          clearTimeout(session.catalogSyncTimer);
+          session.catalogSyncTimer = null;
+        }
+        if (session.webCatalogTimer) {
+          clearTimeout(session.webCatalogTimer);
+          session.webCatalogTimer = null;
+        }
+        if (session.blocklistSyncTimer) {
+          clearTimeout(session.blocklistSyncTimer);
+          session.blocklistSyncTimer = null;
+        }
+        if (session.qrTimeoutTimer) {
+          clearTimeout(session.qrTimeoutTimer);
+          session.qrTimeoutTimer = null;
+        }
+        if (session.reconnectCooldownTimer) {
+          clearTimeout(session.reconnectCooldownTimer);
+          session.reconnectCooldownTimer = null;
+        }
+
+        try {
+          sock?.ev?.removeAllListeners?.();
+        } catch {}
+        try {
+          sock?.ws?.removeAllListeners?.();
+        } catch {}
+        try {
+          sock?.ws?.close?.();
+        } catch {}
+        try {
+          sock?.end?.(undefined);
+        } catch {}
+
         if (closeCode === 401) {
           // loggedOut / invalid session — clear stale auth so next connect gets a fresh QR
           // eslint-disable-next-line no-console
@@ -1834,15 +1939,24 @@ async function createStableSession({
             );
           }
         } else {
-          console.log(`[WHATSAPP] Terminal disconnect (${closeCode}) for ${normalizedSessionName} — keeping credentials`);
+          console.log(`[WHATSAPP] Terminal/unreconnected disconnect (${closeCode}) for ${normalizedSessionName} — keeping credentials`);
         }
-        (io || global.io)?.emit('session_logged_out', {
-          name: session.sessionName,
-          sessionId: normalizedSessionName,
-          sessionName: session.sessionName,
-        });
-      } else if (!willReconnect) {
-        delete activeSessions[normalizedSessionName];
+
+        safeUpdateSessionStatus(
+          normalizedSessionName,
+          'disconnected',
+          session.phone,
+          session.sessionName,
+          session.whatsappName
+        ).catch(() => {});
+
+        if (terminalDisconnect) {
+          (io || global.io)?.emit('session_logged_out', {
+            name: session.sessionName,
+            sessionId: normalizedSessionName,
+            sessionName: session.sessionName,
+          });
+        }
       }
     }
   });
@@ -1860,7 +1974,12 @@ async function createStableSession({
         console.log(`[DEBUG_WHATSAPP]   m: ${m?.key?.id} -> JID=${m?.key?.remoteJid}, fromMe=${m?.key?.fromMe}`);
       }
     }
-    scanLidMapping(sock);
+    const upsertCompanyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const msgItem of messages || []) {
+      for (const [lidJid, pnJid] of extractMessageLidPairs(msgItem)) {
+        lidMapper.saveMapping(lidJid, pnJid, upsertCompanyId).catch(() => {});
+      }
+    }
     const batchCount = Array.isArray(messages) ? messages.length : 0;
 
     if (batchCount > 0) {
@@ -2038,19 +2157,6 @@ async function createStableSession({
             backoffMs: 500,
           }
         );
-      } else if (!fromMe) {
-        // Historical append message: only persist inbound messages quietly without triggering worker queues/AI auto-reply
-        enterpriseMessageService.persistInboundMessage({
-          companyId: process.env.DEFAULT_COMPANY_ID || 'default',
-          externalMessageId: messageId,
-          fromMe: false,
-          messageId,
-          phone: remotePhone || cleanedPhone,
-          sessionId: normalizedSessionName,
-          text: extractMessageText(incomingMessage),
-          status: 'received',
-          whatsappMessageId: messageId,
-        }).catch(() => {});
       }
 
       const inboundDebugPayload = buildInboundDebugPayload(incomingMessage);
@@ -2090,6 +2196,7 @@ async function createStableSession({
               result = await persistRealtimeMessage({
                 incomingMessage,
                 sessionId: normalizedSessionName,
+                companyId: session.companyId,
               });
               if (result?.message?.id) {
                 dbId = result.message.id;
@@ -2131,12 +2238,21 @@ async function createStableSession({
                 }
                 try {
                   const experienceEngine = require('../../../src/ai/evolutionary/experienceEngine');
-                  experienceEngine.registerHumanIntervention({
-                    conversationId: targetConvId,
-                    companyId: process.env.DEFAULT_COMPANY_ID || 'default',
-                    humanText: extractMessageText(incomingMessage),
-                    reason: 'manual_phone_takeover'
-                  }).catch(() => {});
+                  const persistedConversationId = result?.conversation?.id || result?.message?.conversationId;
+                  const persistedCompanyId = result?.conversation?.company_id || result?.conversation?.companyId;
+                  const sessionCompanyId = String(session.companyId || '').trim();
+                  if (persistedConversationId && sessionCompanyId
+                    && (!persistedCompanyId || String(persistedCompanyId) === sessionCompanyId)) {
+                    experienceEngine.registerHumanIntervention({
+                      conversationId: persistedConversationId,
+                      companyId: sessionCompanyId,
+                      sessionId: normalizedSessionName,
+                      humanText: extractMessageText(incomingMessage),
+                      reason: 'manual_phone_takeover'
+                    }).catch(() => {});
+                  } else {
+                    console.warn('[WHATSAPP] Manual intervention learning skipped: persisted tenant/session scope is unavailable.');
+                  }
                 } catch (_) {}
                 console.log(`[WHATSAPP] Manual phone message detected for ${normalizedChatId}. Human takeover activated for ${humanTimeoutMs}ms.`);
               } else {
@@ -2215,14 +2331,29 @@ async function createStableSession({
           console.error('[WHATSAPP] inbound persistence pipeline failed:', error?.message || error);
         }
 
-        if (result?.conversation?.id) {
+        if (result?.conversation?.id && session.companyId) {
           try {
             const experienceEngine = require('../../../src/ai/evolutionary/experienceEngine');
             experienceEngine.registerCustomerReaction({
               conversationId: result.conversation.id,
-              companyId: result.conversation.company_id || 'default',
+              companyId: session.companyId,
+              sessionId: normalizedSessionName,
               responseTimeSeconds: 30
             }).catch(() => {});
+          } catch (_) {}
+
+          // Intercepta respostas comerciais de aprovação ou cancelamento de orçamentos (Quotes)
+          try {
+            const commerceQuoteEngine = require('../../commerce/CommerceQuoteEngine');
+            const inboundText = extractMessageText(incomingMessage);
+            if (inboundText) {
+              commerceQuoteEngine.handleInboundClientResponse({
+                phone: remotePhone || cleanedPhone,
+                text: inboundText,
+                companyId: result?.conversation?.company_id || 'default',
+                conversationId: result?.conversation?.id,
+              }).catch(() => {});
+            }
           } catch (_) {}
         }
 
@@ -2241,7 +2372,8 @@ async function createStableSession({
           result = await persistInboundMessageFallback(
             normalizedSessionName,
             incomingMessage,
-            inboundDebugPayload
+            inboundDebugPayload,
+            session.companyId
           );
         }
       }
@@ -2329,9 +2461,35 @@ async function createStableSession({
         // eslint-disable-next-line no-console
         console.log('BAILEYS MEDIA RECEIVED', realtimeMediaPayload);
         (io || global.io)?.emit('new_media', realtimeMediaPayload);
+
+        // Automatic non-blocking client audio transcription (persists to DB + updates Inbox even if AI reply is paused)
+        if (!formattedRealtimeMessage.fromMe && String(realtimeMediaPayload?.type || '').toLowerCase() === 'audio' && realtimeMediaPayload?.url && savedMessage?.id) {
+          const sttCompanyId = session?.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+          const sttMsgId = savedMessage.id;
+          const sttMediaUrl = realtimeMediaPayload.url;
+          setImmediate(() => {
+            const { transcribeAudio } = require('../../ai.service');
+            transcribeAudio({ mediaUrl: sttMediaUrl, companyId: sttCompanyId })
+              .then(async (text) => {
+                const clean = String(text || '').trim();
+                if (!clean) return;
+                const updated = await messageRepository.updateMessageAnalysis(
+                  sttMsgId,
+                  { transcription: clean, transcribedAt: new Date().toISOString() },
+                  sttCompanyId
+                );
+                if (updated) {
+                  (io || global.io)?.emit('message:updated', updated);
+                }
+              })
+              .catch((sttErr) => {
+                console.warn('[WHATSAPP_STT] Auto transcription warning:', sttErr?.message || sttErr);
+              });
+          });
+        }
       }
 
-      const mediaPayload = await buildMediaEventPayload(incomingMessage);
+      const mediaPayload = await buildMediaEventPayload(incomingMessage, session.companyId);
 
       if (mediaPayload && !isDuplicateOutgoing) {
         (io || global.io)?.emit('media', mediaPayload);
@@ -2346,7 +2504,7 @@ async function createStableSession({
         emitRealtimeMetrics(io, ensureRealtimeStore(session));
       }
 
-      if (!isDuplicateOutgoing) {
+      if (!isDuplicateOutgoing && type === 'notify') {
         try {
           await enterpriseQueueService.enqueue(
           enterpriseQueueService.QUEUE_NAMES.aiJobs,
@@ -2542,9 +2700,19 @@ async function createStableSession({
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
 
     // 1. Ingest contacts to update names, pushNames, and profile info
+    if (Array.isArray(chats) && chats.length > 0) {
+      for (const chat of chats) {
+        if (chat && (chat.lidJid || chat.lid || chat.pnJid)) {
+          processContactForLidMapping(
+            { id: chat.id, lid: chat.lidJid || chat.lid, pnJid: chat.pnJid || chat.jid },
+            companyId
+          );
+        }
+      }
+    }
     if (Array.isArray(contacts) && contacts.length > 0) {
       for (const contact of contacts) {
-        processContactForLidMapping(contact);
+        processContactForLidMapping(contact, companyId);
       }
       contactsEngine.fullSync(contacts, normalizedSessionName, companyId, io || global.io).catch(() => {});
     }
@@ -2702,14 +2870,49 @@ async function createStableSession({
     }
   });
 
+  sock.ev.on('quick-replies.upsert', async (items) => {
+    const runImport = async () => {
+      try {
+        const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+        const { mapQuickReplyAction } = require('../labelsSync');
+        const entries = (Array.isArray(items) ? items : [items])
+          .filter(Boolean)
+          .map((item) => mapQuickReplyAction(item))
+          .filter(Boolean);
+        if (!entries.length) return;
+        const imported = await quickReplyService.importWhatsappQuickReplies(companyId, entries, {
+          sessionId: normalizedSessionName,
+        });
+        const activeIo = io || session.io || global.io;
+        if (activeIo && (imported.created || imported.updated || imported.deleted)) {
+          activeIo.emit('quick_replies:synced', {
+            sessionId: normalizedSessionName,
+            companyId,
+            extracted: entries.length,
+            ...imported,
+            source: 'whatsapp',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        console.warn('[WHATSAPP_QUICK_REPLIES] Error handling quick-replies.upsert:', err?.message || err);
+      }
+    };
+    const chained = Promise.resolve(session._pendingQuickReplyImport)
+      .catch(() => {})
+      .then(runImport);
+    session._pendingQuickReplyImport = chained;
+    await chained;
+  });
+
   // ── Contacts sync ──────────────────────────────────────────────────────
   sock.ev.on('contacts.set', ({ contacts = [] }) => {
     session.lastPingAt = Date.now();
     if (session.isDisposed || session.isClosing) return;
-    for (const contact of contacts || []) {
-      processContactForLidMapping(contact);
-    }
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const contact of contacts || []) {
+      processContactForLidMapping(contact, companyId);
+    }
     contactsEngine.fullSync(
       contacts || [],
       normalizedSessionName,
@@ -2723,10 +2926,10 @@ async function createStableSession({
   sock.ev.on('contacts.upsert', (contacts) => {
     session.lastPingAt = Date.now();
     if (session.isDisposed || session.isClosing) return;
-    for (const contact of contacts || []) {
-      processContactForLidMapping(contact);
-    }
     const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
+    for (const contact of contacts || []) {
+      processContactForLidMapping(contact, companyId);
+    }
     contactsEngine.fullSync(
       contacts || [],
       normalizedSessionName,
@@ -2745,13 +2948,14 @@ async function createStableSession({
       store.contacts = Object.create(null);
     }
 
+    const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
     for (const contact of updates || []) {
       const id = contact?.id || '';
       if (!id) {
         continue;
       }
 
-      processContactForLidMapping(contact);
+      processContactForLidMapping(contact, companyId);
 
       store.contacts[id] = { ...(store.contacts[id] || {}), ...contact };
       const normalizedId = normalizeContactKey(id);
@@ -2761,7 +2965,6 @@ async function createStableSession({
     }
 
     // Sync through ContactsEngine pipeline (incremental + persist + emit)
-    const companyId = session.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
     contactsEngine.fullSync(
       updates || [],
       normalizedSessionName,
@@ -2829,56 +3032,107 @@ async function createStableSession({
 
 const lidMapper = require('../shared/lidMapper');
 
-function processContactForLidMapping(contact) {
-  if (!contact) return;
-  const id = contact.id || contact.jid || '';
-  const lid = contact.lid || '';
-  if (id && lid) {
-    const idIsLid = id.endsWith('@lid');
-    const lidIsLid = lid.endsWith('@lid');
-    const idIsJid = id.endsWith('@s.whatsapp.net');
-    const lidIsJid = lid.endsWith('@s.whatsapp.net');
+function processContactForLidMapping(contact, companyId = null) {
+  if (!contact || typeof contact !== 'object') return;
+  const candidates = [
+    contact.id,
+    contact.jid,
+    contact.pnJid,
+    contact.phone,
+    contact.lid,
+    contact.lidJid,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
 
-    let lidStr = null;
-    let jidStr = null;
+  const lidStr = candidates.find((v) => v.endsWith('@lid'))
+    || (contact.lid && /^\d{14,}$/.test(String(contact.lid).replace(/\D/g, '')) ? String(contact.lid) : null)
+    || (contact.lidJid && /^\d{14,}$/.test(String(contact.lidJid).replace(/\D/g, '')) ? String(contact.lidJid) : null);
 
-    if (idIsLid) lidStr = id;
-    if (lidIsLid) lidStr = lid;
-    if (idIsJid) jidStr = id;
-    if (lidIsJid) jidStr = lid;
+  const jidStr = candidates.find((v) => v.endsWith('@s.whatsapp.net') || v.endsWith('@c.us'))
+    || [contact.pnJid, contact.jid, contact.phone]
+      .map((v) => String(v || '').trim())
+      .find((v) => {
+        if (!v || v.includes('@')) return false;
+        const d = v.split(':')[0].replace(/\D/g, '');
+        return d.length >= 10 && d.length <= 13;
+      });
 
-    if (lidStr && jidStr) {
-      const lidDigits = lidStr.split('@')[0];
-      const jidDigits = jidStr.split('@')[0];
-      lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
+  if (lidStr && jidStr) {
+    const lidDigits = lidStr.split('@')[0].split(':')[0];
+    const jidDigits = jidStr.split('@')[0].split(':')[0];
+    if (lidDigits && jidDigits && lidDigits !== jidDigits) {
+      lidMapper.saveMapping(lidDigits, jidDigits, companyId).catch((err) => {
         console.error('[LID-MAPPER] Failed to save mapping:', err);
       });
     }
   }
 }
 
-function scanLidMapping(sockInstance) {
-  if (!sockInstance) return;
-  const mapping = sockInstance.lidMapping;
-  if (mapping) {
-    if (mapping instanceof Map) {
-      for (const [lid, jid] of mapping.entries()) {
-        const lidDigits = String(lid).split('@')[0];
-        const jidDigits = String(jid).split('@')[0];
-        lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
-          console.error('[LID-MAPPER] Failed to save mapping from Map:', err);
-        });
-      }
-    } else if (typeof mapping === 'object') {
-      for (const [lid, jid] of Object.entries(mapping)) {
-        const lidDigits = String(lid).split('@')[0];
-        const jidDigits = String(jid).split('@')[0];
-        lidMapper.saveMapping(lidDigits, jidDigits).catch(err => {
-          console.error('[LID-MAPPER] Failed to save mapping from Object:', err);
-        });
-      }
+async function syncQuickRepliesFromBaileys(sessionId = DEFAULT_SESSION, companyId = null, options = {}) {
+  const normalizedSessionId = normalizeSessionName(sessionId || DEFAULT_SESSION);
+  const session = activeSessions[normalizedSessionId];
+  if (!session || session.isDisposed || session.isClosing || !session.sock || typeof session.sock.resyncAppState !== 'function') {
+    return { success: false, connected: false, reason: 'session_not_connected', synced: false };
+  }
+
+  const isConnected = session.status === 'connected' || Boolean(session.sock?.user?.id);
+  if (!isConnected) {
+    return { success: false, connected: false, reason: 'session_not_connected', synced: false };
+  }
+
+  const resolvedCompanyId = String(companyId || session.companyId || process.env.DEFAULT_COMPANY_ID || 'default').trim() || 'default';
+  if (companyId && session.companyId && String(session.companyId).trim() !== String(companyId).trim()) {
+    return { success: false, connected: false, reason: 'session_tenant_mismatch', synced: false };
+  }
+  const forceResync = Boolean(options?.forceResync);
+
+  if (!forceResync) {
+    const existing = await quickReplyService.listQuickReplies({
+      companyId: resolvedCompanyId,
+      sessionId: normalizedSessionId,
+      role: 'admin',
+    }).catch(() => []);
+    const hasWhatsappForSession = existing.some(
+      (item) => item.source === 'whatsapp' && (item.sessionId === normalizedSessionId || (!item.sessionId && normalizedSessionId === DEFAULT_SESSION))
+    );
+    if (hasWhatsappForSession) {
+      return { success: true, connected: true, synced: false, skipped: true, reason: 'already_synced' };
     }
   }
+
+  if (typeof session.authState?.keys?.set === 'function') {
+    await session.authState.keys.set({ 'app-state-sync-version': { regular: null } });
+  }
+
+  const wasBuffering = Boolean(session.sock?.ev?.isBuffering?.());
+  await session.sock.resyncAppState(['regular'], false);
+  try {
+    if (!wasBuffering && session.sock?.ev?.isBuffering?.()) {
+      session.sock.ev.flush();
+    }
+  } catch (_) {}
+  if (session._pendingQuickReplyImport) {
+    await session._pendingQuickReplyImport.catch(() => {});
+  }
+
+  const syncedItems = await quickReplyService.listQuickReplies({
+    companyId: resolvedCompanyId,
+    sessionId: normalizedSessionId,
+    role: 'admin',
+  }).catch(() => []);
+  const whatsappCount = syncedItems.filter(
+    (item) => item.source === 'whatsapp' && (item.sessionId === normalizedSessionId || (!item.sessionId && normalizedSessionId === DEFAULT_SESSION))
+  ).length;
+
+  return {
+    success: true,
+    connected: true,
+    synced: true,
+    sessionId: normalizedSessionId,
+    companyId: resolvedCompanyId,
+    count: whatsappCount,
+  };
 }
 
 const aiDebounceTimers = new Map();
@@ -2928,9 +3182,21 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
         const { transcribeAudio } = require('../../ai.service');
         const companyId = session?.companyId || process.env.DEFAULT_COMPANY_ID || 'default';
         console.log(`[WHATSAPP_AI] Transcribing audio message for ${chatId}...`);
-        const transcription = await transcribeAudio({ mediaUrl: audioUrl, companyId });
+        const existingDbMsg = incomingFormattedMessage.id ? await messageRepository.findById(incomingFormattedMessage.id, companyId).catch(() => null) : null;
+        const transcription = existingDbMsg?.transcription || await transcribeAudio({ mediaUrl: audioUrl, companyId });
         if (transcription && transcription.trim()) {
-          incomingFormattedMessage.text = `[Áudio Transcrito]: "${transcription.trim()}"`;
+          const cleanTranscript = transcription.trim();
+          incomingFormattedMessage.text = `[Áudio Transcrito]: "${cleanTranscript}"`;
+          if (incomingFormattedMessage.id && !existingDbMsg?.transcription) {
+            const updated = await messageRepository.updateMessageAnalysis(
+              incomingFormattedMessage.id,
+              { transcription: cleanTranscript, transcribedAt: new Date().toISOString() },
+              companyId
+            ).catch(() => null);
+            if (updated) {
+              (session?.io || global.io)?.emit('message:updated', updated);
+            }
+          }
           console.log(`[WHATSAPP_AI] Audio transcribed for ${chatId}: ${incomingFormattedMessage.text}`);
         }
       } catch (sttErr) {
@@ -2968,11 +3234,16 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
   const currentText = String(incomingFormattedMessage?.text || '').trim();
   if (!currentText) return;
 
-  // [SMART-CANCEL] If AI generation is currently in-flight for this chat, abort the previous generation!
+  // [SMART-CANCEL] If AI generation is currently in-flight for this chat, abort it and preserve its pending messages for recompilation!
   const currentInFlight = inFlightAIChats.get(key);
   if (currentInFlight) {
     console.log(`[WHATSAPP_AI] [SMART-CANCEL] Aborting in-flight response for ${chatId} because client sent a newer message.`);
+    const shouldPrependPrevious = !currentInFlight.abort && Array.isArray(currentInFlight.messages) && currentInFlight.messages.length > 0;
     currentInFlight.abort = true;
+    if (shouldPrependPrevious) {
+      const existingQueue = aiDebounceMessages.get(key) || [];
+      aiDebounceMessages.set(key, [...currentInFlight.messages, ...existingQueue]);
+    }
   }
 
   if (!aiDebounceMessages.has(key)) {
@@ -2999,7 +3270,7 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
       text: concatenatedText,
     };
 
-    const inFlightRecord = { abort: false, startedAt: Date.now() };
+    const inFlightRecord = { abort: false, startedAt: Date.now(), messages };
     inFlightAIChats.set(key, inFlightRecord);
 
     try {
@@ -3127,6 +3398,6 @@ module.exports = {
   loadRealtimeHistory,
   runAIForChat,
   shouldRefreshSummary,
-  scanLidMapping,
+  syncQuickRepliesFromBaileys,
   processContactForLidMapping,
 };

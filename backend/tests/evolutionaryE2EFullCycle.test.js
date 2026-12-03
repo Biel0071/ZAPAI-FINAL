@@ -137,7 +137,8 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
       customerUtterance: 'Vocês entregam churrasqueira em Ipiabas?',
       intentDetected: 'delivery_inquiry',
       strategyApplied: 'direct_answer',
-      aiReply: 'Sim, nós entregamos na região.'
+      aiReply: 'Sim, nós entregamos na região.',
+      metadata: { agentKey: 'camila', sessionId: 'test-wa' }
     });
 
     assert.ok(eventId, 'Deve gerar um ID de evento de experiência');
@@ -147,6 +148,7 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
     await experienceEngine.registerHumanIntervention({
       conversationId: CONV_A,
       companyId: TEST_COMPANY,
+      sessionId: 'test-wa',
       humanText: humanInterventionText,
       reason: 'freight_qualification_improvement'
     });
@@ -169,26 +171,30 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
   // =========================================================================
   it('Cenário 4: Outro cliente apresenta situação semelhante -> IA recupera a experiência anterior', async () => {
     // 1. Record a positive past experience in the database
-    await experienceEngine.recordExperienceEvent({
+    const historicalEventId = await experienceEngine.recordExperienceEvent({
       conversationId: 'historical_conv_success',
       companyId: TEST_COMPANY,
       customerUtterance: 'Qual o valor da entrega para Barra do Piraí?',
       intentDetected: 'delivery_quote',
       strategyApplied: 'ask_neighborhood_and_quantity',
       aiReply: 'Olá! Entregamos sim em Barra do Piraí. Qual é o seu bairro e qual produto você precisa para calcularmos o frete certinho?',
-      metadata: { customer_replied: true }
+      metadata: { agentKey: 'camila', sessionId: 'test-wa' }
     });
     
     // Simulate customer reply to make it a successful experience
     await experienceEngine.registerCustomerReaction({
       conversationId: 'historical_conv_success',
       companyId: TEST_COMPANY,
+      sessionId: 'test-wa',
       responseTimeSeconds: 15
     });
+    await experienceEngine.recordFeedback({ eventId: historicalEventId, companyId: TEST_COMPANY, rating: 'positive', category: 'outcome_confirmed' });
 
     // 2. Customer B asks similar delivery question
     const similarExps = await experienceEngine.findSimilarExperiences({
       companyId: TEST_COMPANY,
+      agentKey: 'camila',
+      sessionId: 'test-wa',
       message: 'Entrega em Barra do Piraí?',
       limit: 2
     });
@@ -197,7 +203,7 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
     assert.match(similarExps[0].ai_reply, /Qual é o seu bairro/);
 
     const expPrompt = experienceEngine.compileExperiencePrompt(similarExps);
-    assert.match(expPrompt, /CAMADA 4: EXPERIÊNCIAS ANTERIORES DE SUCESSO/);
+    assert.match(expPrompt, /CAMADA 4: EVIDÊNCIAS VALIDADAS/);
   });
 
   // =========================================================================
@@ -215,11 +221,13 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
         companyId: TEST_COMPANY,
         customerUtterance: patternUtterance,
         intentDetected: 'chimney_extension_inquiry',
-        aiReply: 'Não sei informar sobre extensões.'
+        aiReply: 'Não sei informar sobre extensões.',
+        metadata: { agentKey: 'camila', sessionId: 'test-wa' }
       });
       await experienceEngine.registerHumanIntervention({
         conversationId: conv,
         companyId: TEST_COMPANY,
+        sessionId: 'test-wa',
         humanText: patternCorrection,
         reason: 'chimney_extension_upsell'
       });
@@ -288,7 +296,8 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
       intentDetected: 'chimney_extension_inquiry',
       strategyApplied: matched.name,
       playbookId: matched.id,
-      aiReply: `Temos sim! ${matched.recommended_cta}`
+      aiReply: `Temos sim! ${matched.recommended_cta}`,
+      metadata: { agentKey: 'camila', sessionId: 'test-wa' }
     });
 
     assert.ok(eventId, 'Deve registrar evento com o novo playbook');
@@ -297,6 +306,7 @@ describe('Evolutionary AI — Complete 8-Scenario E2E Lifecycle (Zero Mocks, Rea
     await experienceEngine.registerCustomerReaction({
       conversationId: CONV_C,
       companyId: TEST_COMPANY,
+      sessionId: 'test-wa',
       responseTimeSeconds: 22
     });
 

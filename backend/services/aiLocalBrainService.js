@@ -291,9 +291,307 @@ async function autoLearn(agentKey, companyId, customerQuestion, aiResponse) {
   }
 }
 
+/**
+ * Sintetiza uma resposta inteligente e altamente personalizada utilizando o Cérebro Local,
+ * ProductBrain e QuoteEngine quando o provedor externo está indisponível ou para respostas instantâneas.
+ */
+async function synthesizeIntelligentPersonaResponse({
+  agent = {},
+  store = null,
+  message = '',
+  history = [],
+  companyId = 'default'
+} = {}) {
+  const agentName = String(agent?.name || 'Atendente').trim();
+  const agentRole = String(agent?.role || 'Consultor Comercial').trim();
+  const storeName = String(store?.name || agent?.company || 'Nossa Loja').trim();
+  const norm = normalizeText(message);
+
+  const productBrain = require('./productBrain');
+  const quoteEngine = require('./quoteEngine');
+
+  const normRole = normalizeText(agentRole);
+  const normStoreName = normalizeText(storeName);
+  const roleMentionsStore = Boolean(normStoreName && normRole.includes(normStoreName));
+  const cleanRoleForGreeting = roleMentionsStore
+    ? agentRole.replace(new RegExp(`\\s*[—–-]\\s*${storeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim()
+    : agentRole;
+
+  // 1. Detecção de Saudações e Cumprimentos
+  const isGreeting = /\b(oi|ola|olá|bom dia|boa tarde|boa noite|tudo bem|como vai|e ai|opa)\b/i.test(norm) && norm.length <= 40;
+  if (isGreeting) {
+    let timeGreeting = 'Olá';
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 12) timeGreeting = 'Bom dia';
+    else if (hour >= 12 && hour < 18) timeGreeting = 'Boa tarde';
+    else timeGreeting = 'Boa noite';
+
+    const introRolePart = roleMentionsStore
+      ? (cleanRoleForGreeting && normalizeText(cleanRoleForGreeting) !== normStoreName
+          ? `${cleanRoleForGreeting} da ${storeName}`
+          : storeName)
+      : `${agentRole} da ${storeName}`;
+
+    return `${timeGreeting}! Tudo bem? Aqui é ${agentName}, ${introRolePart}. Como posso ajudar você hoje?`;
+  }
+
+  // 2. Detecção de Dúvidas de Pagamento / PIX / Desconto
+  const isPaymentQuery = /\b(pix|desconto|cartao|cartão|parcel|parcela|parcelam|vezes|juros|pagamento|forma de pagamento)\b/i.test(norm);
+  if (isPaymentQuery && !norm.includes('orcamento') && !norm.includes('cotação')) {
+    const storePolicies = store?.policies || agent?.policies;
+    if (storePolicies) {
+      return `${storePolicies} Se você já tiver os itens desejados, posso calcular seu orçamento agora mesmo!`;
+    }
+    return `Me diga quais itens e quantidades você precisa que eu confirmo as formas de pagamento disponíveis aqui na ${storeName}!`;
+  }
+
+  const targetStoreId = store?.id || agent?.storeId || null;
+
+  // 3. Detecção de Memória do Cliente / Conversa
+  const isMemoryQuery = /\b(qual\s+[eé]\s+o\s+meu\s+nome|quem\s+sou\s+eu|meu\s+nome|lembra\s+de\s+mim|de\s+onde\s+eu\s+sou)\b/i.test(norm);
+  if (isMemoryQuery && Array.isArray(history) && history.length > 0) {
+    let userName = null;
+    let userCity = null;
+    for (const h of history) {
+      const txt = h.content || h.text || '';
+      const nameMatch = txt.match(/meu nome [eé]\s+([A-Za-zÀ-ÖØ-öø-ÿ]+)/i) || txt.match(/sou\s+(?:o|a)?\s+([A-Za-zÀ-ÖØ-öø-ÿ]+)/i);
+      if (nameMatch && !userName) {
+        userName = nameMatch[1];
+      }
+      const cityMatch = txt.match(/(?:sou|moro)\s+(?:de|em)\s+([A-Za-zÀ-ÖØ-öø-ÿ\s]+)/i);
+      if (cityMatch && !userCity) {
+        userCity = cityMatch[1].trim();
+      }
+    }
+    if (userName) {
+      return `Você é ${userName}${userCity ? ` de ${userCity}` : ''}! Como posso te ajudar hoje aqui na ${storeName}?`;
+    }
+  }
+
+  // 3.5 Detecção de Canais Digitais (Site / Instagram) e Info Completa da Loja (100% agnóstico por loja)
+  const isChannelQuery = /\b(site|website|instagram|insta|facebook|rede\s+social|redes\s+sociais)\b/i.test(norm);
+  const isLocationQuery = /\b(onde\s+fica|onde\s+(?:voces|vcs)\s+(?:estao|ficam)|endereco|localizacao|loja\s+fisica|horario(?:\s+de\s+funcionamento)?|funcionamento|tempo\s+de\s+mercado|quantos\s+anos)\b/i.test(norm);
+  if (isChannelQuery || isLocationQuery) {
+    const bioSource = [store?.policies, store?.website, agent?.memory, agent?.faq, agent?.personality]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join('\n');
+    const igMatch = bioSource.match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s)\],]+/i);
+    const webMatch = String(store?.website || '').trim() ||
+      (bioSource.match(/https?:\/\/(?!(?:www\.)?instagram\.com|wa\.me|whatsapp\.com)[a-z0-9.-]+\.[a-z]{2,}[^\s)\],]*/i)?.[0] || '');
+    const yearsMatch = bioSource.match(/mais\s+de\s+\d+\s+anos[^\n.]*/i) || bioSource.match(/\d+\s+anos\s+no\s+mercado[^\n.]*/i);
+    const hours = store?.business_hours || agent?.hours || '';
+    const addr = store?.address || '';
+
+    const parts = [];
+    if (isChannelQuery) {
+      if (igMatch?.[0] && webMatch) {
+        parts.push(`Nosso site oficial é ${webMatch} e nosso Instagram é ${igMatch[0]}.`);
+      } else if (igMatch?.[0]) {
+        parts.push(`Nosso canal oficial online é o Instagram: ${igMatch[0]} (não temos outro site separado cadastrado; atendemos também por aqui no WhatsApp).`);
+      } else if (webMatch) {
+        parts.push(`Nosso site oficial é ${webMatch}.`);
+      } else {
+        parts.push(`Nosso atendimento oficial acontece diretamente aqui pelo WhatsApp da ${storeName}.`);
+      }
+    }
+    if (isLocationQuery) {
+      if (addr) parts.push(`Ficamos na ${addr}.`);
+      if (hours) parts.push(`Horário: ${hours}.`);
+      if (yearsMatch?.[0]) parts.push(`Temos ${yearsMatch[0].trim()}.`);
+    }
+    if (parts.length > 0) {
+      const cta = isChannelQuery && !isLocationQuery
+        ? 'Fique à vontade para acompanhar por lá ou continuar seu pedido comigo!'
+        : 'Qual material você procura hoje?';
+      return `${parts.join(' ')} ${cta}`;
+    }
+  }
+
+  // 4. Análise Determinística de Catálogo, Preços por Unidade/Milheiro/Centena e Itens Fora de Catálogo
+  try {
+    const catalogPricingEngine = require('./catalogPricingEngine');
+    const dbProducts = await productBrain.getStoreCatalog({ companyId, storeId: targetStoreId, limit: 60 }).catch(() => []);
+    const pricing = catalogPricingEngine.analyzeMessagePricing({
+      message,
+      history,
+      dbProducts,
+      agent,
+      store,
+    });
+
+    const wantsDelivery = /\b(entrega|entregar|entregam|frete|cep|endere[cç]o|bairro)\b/i.test(norm);
+    const wantsPickup = /\b(retirada|retirar|buscar|pegar\s+na\s+loja)\b/i.test(norm);
+    const formatAmbiguousBlock = (amb) => {
+      const opts = amb.variants
+        .map((v) =>
+          amb.hasExplicitQuantity
+            ? `${v.name} (${catalogPricingEngine.formatBrl(v.lineTotal)})`
+            : `${v.name} (${catalogPricingEngine.formatBrl(v.unitPrice)}/${v.unitLabel})`
+        )
+        .join(', ');
+      const qtyLead = amb.hasExplicitQuantity ? ` para ${amb.requestedQuantity} ${amb.query}` : ` para ${amb.query}`;
+      return `Temos${qtyLead}: ${opts} — qual modelo você prefere?`;
+    };
+    const missingSuffix = pricing.missingItems.length > 0
+      ? ` Também vou confirmar ${pricing.missingItems.join(', ')} com a equipe!`
+      : '';
+
+    if (pricing.matchedItems.length > 0 && pricing.ambiguousMatches.length > 0) {
+      const qtyItems = pricing.matchedItems.filter((m) => m.hasExplicitQuantity);
+      const matchedPart = qtyItems.length > 0
+        ? (qtyItems.length === 1
+            ? `Para ${qtyItems[0].quantity} ${qtyItems[0].name}, o valor fica em ${catalogPricingEngine.formatBrl(qtyItems[0].lineTotal)}.`
+            : `${qtyItems.map((it) => `${it.quantity} ${it.name}: ${catalogPricingEngine.formatBrl(it.lineTotal)}`).join(' e ')}, totalizando ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}.`)
+        : `Temos ${pricing.matchedItems.map((it) => `${it.name} (${catalogPricingEngine.formatBrl(it.unitPrice)}/${it.unitLabel})`).join(', ')}.`;
+      const ambPart = pricing.ambiguousMatches.map(formatAmbiguousBlock).join(' ');
+      return `${matchedPart} ${ambPart}${missingSuffix}`.trim();
+    }
+
+    if (pricing.matchedItems.length > 0 && pricing.ambiguousMatches.length === 0) {
+      const hasQty = pricing.matchedItems.some((m) => m.hasExplicitQuantity);
+      if (hasQty) {
+        const itemsSummary = pricing.matchedItems.length === 1
+          ? `Para ${pricing.matchedItems[0].quantity} ${pricing.matchedItems[0].name}, o valor fica em ${catalogPricingEngine.formatBrl(pricing.matchedItems[0].lineTotal)}`
+          : `${pricing.matchedItems.map((it) => `${it.quantity} ${it.name}: ${catalogPricingEngine.formatBrl(it.lineTotal)}`).join(' e ')}, totalizando ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}`;
+        if (wantsDelivery && pricing.freight) {
+          return `${itemsSummary}.\nProdutos: ${catalogPricingEngine.formatBrl(pricing.productsSubtotal)}\nFrete: ${catalogPricingEngine.formatBrl(pricing.freight.amount)}\nTotal: ${catalogPricingEngine.formatBrl(pricing.orderTotal)}\nQual é o seu endereço para entrega?${missingSuffix}`;
+        }
+        if (wantsPickup) {
+          return `${itemsSummary} (retirada na loja sem frete).${missingSuffix} Posso fechar seu pedido?`;
+        }
+        return `${itemsSummary}.${missingSuffix} Prefere entrega ou retirada na loja?`;
+      }
+      const listed = pricing.matchedItems
+        .map((it) => `${it.name} (${catalogPricingEngine.formatBrl(it.unitPrice)}/${it.unitLabel})`)
+        .join(', ');
+      return `Trabalhamos com ${listed}.${missingSuffix} Quantas unidades você precisa?`;
+    }
+
+    if (pricing.ambiguousMatches.length > 0 && pricing.matchedItems.length === 0) {
+      return `${pricing.ambiguousMatches.map(formatAmbiguousBlock).join(' ')}${missingSuffix}`.trim();
+    }
+
+    if (pricing.isUnknownCatalogRequest && pricing.missingItems.length > 0) {
+      return `Não localizei ${pricing.missingItems.join(', ')} no catálogo oficial da ${storeName} — vou confirmar esse detalhe com a equipe e um atendente já te responde por aqui!`;
+    }
+  } catch (_) {}
+
+  // 5. Detecção de Entrega / Frete / Prazos (quando não há produtos citados na mensagem)
+  const isShippingQuery = /\b(frete|entrega|entregam|prazo|envio|mandam|caminhao|caminhão|cep)\b/i.test(norm);
+  if (isShippingQuery) {
+    const policies = store?.policies || agent?.policies || 'Realizamos entregas conforme a região e disponibilidade da loja.';
+    return `${policies} Qual é o seu bairro ou CEP para eu verificar a entrega para você?`;
+  }
+
+  // 5b. Detecção de Cotação Legada (QuoteEngine) caso algum padrão específico não tenha sido capturado acima
+  const isQuoteIntent = norm.includes('orcamento') || norm.includes('cotar') || norm.includes('cotacao') || norm.includes('quanto fica');
+  const hasQuantity = /\b(\d+)\s*(sacos?|unidades?|pecas?|metros?|m2|m3|latas?|barras?|tubos?|caixas?)\b/i.test(norm);
+  if (isQuoteIntent && hasQuantity) {
+    try {
+      const items = quoteEngine.parseNaturalLanguageItems(message);
+      if (items.length > 0) {
+        const quote = await quoteEngine.buildQuote({
+          companyId,
+          clientName: 'Cliente',
+          naturalText: message,
+          storeId: targetStoreId || null,
+          storeName
+        });
+        if (quote && (quote.resolvedItems?.length > 0 || quote.quote?.items?.length > 0)) {
+          return quote.formattedMessage;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 5c. Detecção de Catálogo Geral ou "O que você vende / Quais itens você vende / Qual é o catálogo"
+  const isCatalogQuery = /\b(quais\s+itens|quais\s+produtos|o\s+que\s+voc[eê]s?\s+vendem?|o\s+que\s+tem|o\s+que\s+vende|qual\s+o\s+cat[aá]logo|qual\s+[eé]\s+o\s+cat[aá]logo|itens\s+vende|trabalha\s+com|quais\s+s[aã]o\s+os\s+produtos|mostra\s+o\s+cat[aá]logo|ver\s+cat[aá]logo|lista\s+de\s+produtos|cat[aá]logo\s+completo)\b/i.test(norm)
+    || norm.includes('quais itens')
+    || norm.includes('quais produtos')
+    || norm.includes('o que voce vende')
+    || norm.includes('o que você vende')
+    || norm.includes('qual o catalogo')
+    || norm.includes('qual e o catalogo')
+    || norm.includes('qual é o catálogo');
+
+  if (isCatalogQuery) {
+    try {
+      const formattedCatalog = await productBrain.formatStoreCatalogResponse({
+        companyId,
+        storeId: targetStoreId,
+        storeName
+      });
+      if (formattedCatalog) return formattedCatalog;
+    } catch (_) {}
+  }
+
+  // 6. Detecção de Busca de Produtos Específicos e Perguntas Comerciais (ProductBrain)
+  try {
+    const isPhotoRequest = /\b(foto|fotos|imagem|imagens|foto do produto|pode mandar foto|manda foto|ver foto)\b/i.test(norm);
+    const isComparisonRequest = /\b(diferen[cç]a|modelos?|tamanhos?|op[cç][oõ]es|qual a diferen[cç]a|quais tamanhos|quais os tamanhos)\b/i.test(norm);
+    const isPriceRequest = /\b(quanto custa|qual o valor|qual o pre[cç]o|valor|pre[cç]o|tabela)\b/i.test(norm);
+
+    const searchRes = await productBrain.searchProducts({ companyId, storeId: targetStoreId, queryText: message, limit: 4 });
+    const searchProducts = searchRes?.products || [];
+
+    if (searchProducts.length > 0) {
+      if (isComparisonRequest || searchProducts.length > 1 && (norm.includes('tamanho') || norm.includes('modelo'))) {
+        let compMsg = `Aqui na *${storeName}*, temos as seguintes opções disponíveis no catálogo oficial:\n\n`;
+        searchProducts.forEach(p => {
+          const priceStr = p.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+          compMsg += `📦 *${p.name}*\n   💰 Preço: ${priceStr}\n\n`;
+        });
+        compMsg += `Qual dessas opções melhor atende à sua necessidade? Posso calcular o orçamento para você!`;
+        return compMsg;
+      }
+
+      if (isPhotoRequest) {
+        const top = searchProducts[0];
+        const card = await productBrain.formatWhatsAppProductMessage({ companyId, productId: top.id });
+        if (card && card.text) {
+          return `Aqui está o produto oficial com todos os detalhes e foto do nosso catálogo:\n\n${card.text}`;
+        }
+      }
+
+      if (isPriceRequest) {
+        const top = searchProducts[0];
+        const priceStr = top.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        return `O valor oficial de *${top.name}* aqui na *${storeName}* é *${priceStr}*. Deseja incluir no seu pedido?`;
+      }
+
+      const top = searchProducts[0];
+      const priceStr = top.price.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      let availMsg = `Temos *${top.name}* no catálogo da *${storeName}* por *${priceStr}*.\n`;
+      if (top.description) {
+        availMsg += `📝 Detalhes: ${top.description}\n`;
+      }
+      availMsg += `\nQuantas unidades você precisa?`;
+      return availMsg;
+    } else {
+      const askingIfSells = /\b(voc[eê]s?\s+vendem?|tem\s+|trabalha\s+com|vende\s+|possuem?|dispon[ií]vel|cat[aá]logo)\b/i.test(norm);
+      const isAskingPrice = /\b(quanto custa|qual o valor|qual o pre[cç]o|or[cç]amento)\b/i.test(norm);
+
+      if (askingIfSells || isAskingPrice) {
+        await productBrain.recordCatalogGap({ companyId, term: message });
+        const catSummary = await productBrain.getStoreCatalogSummary({ companyId, storeId: targetStoreId });
+        if (catSummary.hasProducts) {
+          const depts = catSummary.categories.map(c => c.name).join(', ');
+          return `Não localizei esse item no catálogo oficial da *${storeName}*. Nossos principais departamentos são: *${depts}*. Posso confirmar com a nossa equipe ou ajudar com algum item dessas categorias?`;
+        } else {
+          return `Vou confirmar a disponibilidade desse item diretamente com a equipe da *${storeName}* e já te retorno!`;
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 7. Resposta Humanizada Consultiva Geral (Baseada na Identidade do Atendente)
+  return `Aqui na ${storeName}, posso te ajudar com informações sobre nossos produtos, preços e prazos. O que você procura hoje?`;
+}
+
 module.exports = {
   queryLocalBrain,
   matchQuickReplyFastPath,
+  synthesizeIntelligentPersonaResponse,
   autoLearn,
   stringSimilarity, // exportado p/ testes
 };

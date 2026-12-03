@@ -36,12 +36,26 @@ export function InboxView({
   const [railSize, setRailSize] = useState(5);
   const [contextMinSize, setContextMinSize] = useState(25);
   const hasRightPanel = Boolean(rightPanel);
+  const contextDefaultSize = Math.max(28, contextMinSize);
 
   useEffect(() => {
-    const panel = conversationsPanelRef.current;
-    if (!panel) return;
-    if (leftPanelCollapsed) panel.collapse();
-    else panel.expand();
+    const syncLeft = () => {
+      const panel = conversationsPanelRef.current;
+      if (!panel) return false;
+      try {
+        if (leftPanelCollapsed) {
+          if (!panel.isCollapsed()) panel.collapse();
+        } else if (panel.isCollapsed()) {
+          panel.expand();
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (syncLeft()) return;
+    const rafId = window.requestAnimationFrame(() => { syncLeft(); });
+    return () => window.cancelAnimationFrame(rafId);
   }, [leftPanelCollapsed, railSize, isMobile]);
 
   useEffect(() => {
@@ -49,8 +63,8 @@ export function InboxView({
     if (!container || isMobile) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry?.contentRect?.width && entry.contentRect.width > 0) {
-        const nextRail = Math.round(Math.min(19, (64 / entry.contentRect.width) * 100));
-        const nextContext = Math.round(Math.min(34, (300 / entry.contentRect.width) * 100));
+        const nextRail = Math.round(Math.min(14, Math.max(5, (56 / entry.contentRect.width) * 100)));
+        const nextContext = Math.round(Math.min(35, Math.max(22, (260 / entry.contentRect.width) * 100)));
         setRailSize((prev) => (prev !== nextRail ? nextRail : prev));
         setContextMinSize((prev) => (prev !== nextContext ? nextContext : prev));
       }
@@ -60,11 +74,28 @@ export function InboxView({
   }, [isMobile, hasRightPanel]);
 
   useEffect(() => {
-    const panel = contextPanelRef.current;
-    if (!panel) return;
-    if (rightPanelCollapsed) panel.collapse();
-    else panel.expand();
-  }, [rightPanelCollapsed, railSize, isMobile, hasRightPanel]);
+    const syncRight = () => {
+      const panel = contextPanelRef.current;
+      if (!panel) return false;
+      try {
+        if (rightPanelCollapsed) {
+          if (!panel.isCollapsed()) panel.collapse();
+        } else {
+          if (panel.isCollapsed()) {
+            panel.expand(contextDefaultSize);
+          } else if (typeof panel.getSize === "function" && panel.getSize() < contextMinSize) {
+            panel.resize(contextDefaultSize);
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (syncRight()) return;
+    const rafId = window.requestAnimationFrame(() => { syncRight(); });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [rightPanelCollapsed, railSize, contextMinSize, contextDefaultSize, isMobile, hasRightPanel]);
 
   if (isMobile) {
     return (
@@ -109,8 +140,8 @@ export function InboxView({
         >
           <ResizablePanel
             ref={conversationsPanelRef}
-            defaultSize={hasRightPanel ? 25 : 42}
-            minSize={leftPanelCollapsed ? railSize : (hasRightPanel ? 20 : 36)}
+            defaultSize={leftPanelCollapsed ? railSize : (hasRightPanel ? 25 : 42)}
+            minSize={leftPanelCollapsed ? railSize : (hasRightPanel ? 18 : 36)}
             maxSize={hasRightPanel ? 34 : 52}
             collapsible
             collapsedSize={railSize}
@@ -131,7 +162,11 @@ export function InboxView({
           </ResizableHandle>
 
           <ResizablePanel
-            defaultSize={hasRightPanel ? 47 : 58}
+            defaultSize={
+              hasRightPanel
+                ? 100 - (leftPanelCollapsed ? railSize : 25) - (rightPanelCollapsed ? railSize : contextDefaultSize)
+                : 100 - (leftPanelCollapsed ? railSize : 42)
+            }
             minSize={hasRightPanel ? 34 : 48}
             id="inbox-chat-pane"
             order={2}
@@ -144,22 +179,22 @@ export function InboxView({
             <>
               <ResizableHandle
                 aria-label="Redimensionar painel de detalhes"
-                className="group relative w-2 cursor-col-resize bg-transparent transition-colors duration-200 hover:bg-transparent hidden lg:flex"
+                className="group relative w-2 cursor-col-resize bg-transparent transition-colors duration-200 hover:bg-transparent hidden md:flex"
               >
                 <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-px bg-transparent transition-all duration-200 group-hover:bg-emerald-500 group-data-[resize-handle-state=drag]:bg-emerald-500" />
               </ResizableHandle>
               <ResizablePanel
                 ref={contextPanelRef}
-                defaultSize={28}
-                minSize={contextMinSize}
-                maxSize={36}
+                defaultSize={rightPanelCollapsed ? railSize : contextDefaultSize}
+                minSize={rightPanelCollapsed ? railSize : contextMinSize}
+                maxSize={38}
                 collapsible
                 collapsedSize={railSize}
                 onCollapse={() => onRightPanelCollapsedChange?.(true)}
                 onExpand={() => onRightPanelCollapsedChange?.(false)}
                 id="inbox-context-panel"
                 order={3}
-                className="hidden lg:flex flex-col h-full overflow-hidden"
+                className="hidden md:flex flex-col h-full overflow-hidden"
               >
                 {rightPanel}
               </ResizablePanel>

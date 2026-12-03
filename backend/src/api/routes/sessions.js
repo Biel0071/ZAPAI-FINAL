@@ -2,6 +2,16 @@ const express = require('express');
 const router = express.Router();
 const sessionsController = require('../controllers/sessionsController');
 
+const ADMIN_ROLES = new Set(['admin', 'master', 'master_admin', 'owner', 'superadmin', 'super_admin']);
+function requireAdmin(req, res, next) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  const role = String(req.auth?.role || '').trim().toLowerCase();
+  if (!ADMIN_ROLES.has(role)) {
+    return res.status(403).json({ error: 'Acesso administrativo obrigatório.' });
+  }
+  return next();
+}
+
 // Single-session endpoints (all target the 'main' session)
 router.post('/session/start', sessionsController.start);
 router.post('/session/create', sessionsController.create);
@@ -14,10 +24,15 @@ router.post('/sessions/create', sessionsController.create);
 router.get('/sessions', sessionsController.list);
 router.patch('/sessions/:id/name', sessionsController.rename);
 router.get('/connections', sessionsController.list);
-router.post('/sessions/:id/attendant', sessionsController.assignAttendant);
-router.post('/connections/:id/attendant', sessionsController.assignAttendant);
-router.delete('/sessions/:id/attendant', (req, res) => { req.body = { agentKey: null }; sessionsController.assignAttendant(req, res); });
-router.delete('/connections/:id/attendant', (req, res) => { req.body = { agentKey: null }; sessionsController.assignAttendant(req, res); });
+router.get('/connections/overview', sessionsController.getConnectionsOverview);
+router.patch('/connections/:id/ai-active', sessionsController.setConnectionAIActive);
+router.put('/connections/:id/store', requireAdmin, sessionsController.setConnectionStore);
+router.post('/connections/:id/apply-template', requireAdmin, sessionsController.applyTemplateToConnection);
+router.put('/connections/:id/owner', requireAdmin, sessionsController.setConnectionOwner);
+router.post('/sessions/:id/attendant', requireAdmin, sessionsController.assignAttendant);
+router.post('/connections/:id/attendant', requireAdmin, sessionsController.assignAttendant);
+router.delete('/sessions/:id/attendant', requireAdmin, (req, res) => { req.body = { agentKey: null }; sessionsController.assignAttendant(req, res); });
+router.delete('/connections/:id/attendant', requireAdmin, (req, res) => { req.body = { agentKey: null }; sessionsController.assignAttendant(req, res); });
 router.get('/sessions/status', sessionsController.getStatus);
 router.get('/session/status', sessionsController.getStatus);
 router.get('/sessions/:id/status', sessionsController.getStatus);

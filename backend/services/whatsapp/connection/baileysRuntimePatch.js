@@ -3,6 +3,42 @@ const path = require('path');
 
 let patchApplied = false;
 
+function patchChatUtilsQuickReply(chatUtilsCode) {
+  if (typeof chatUtilsCode !== 'string' || !chatUtilsCode) {
+    return { code: chatUtilsCode, updated: false };
+  }
+  if (chatUtilsCode.includes('action?.quickReplyAction') || chatUtilsCode.includes("ev.emit('quick-replies.upsert'")) {
+    return { code: chatUtilsCode, updated: false };
+  }
+
+  const targetPattern = /(\r?\n)([ \t]*)else\s*\{\s*\r?\n[ \t]*logger\?\.debug\(\{\s*syncAction,\s*id\s*\},\s*['"]unprocessable update['"]\s*\);\s*\r?\n[ \t]*\}/;
+  const match = chatUtilsCode.match(targetPattern);
+  if (!match) {
+    return { code: chatUtilsCode, updated: false };
+  }
+
+  const newline = match[1];
+  const indent = match[2];
+  const injection = [
+    `${newline}${indent}else if (action?.quickReplyAction) {`,
+    `${indent}    const { shortcut, message, keywords, count, deleted } = action.quickReplyAction;`,
+    `${indent}    ev.emit('quick-replies.upsert', [`,
+    `${indent}        {`,
+    `${indent}            id: id,`,
+    `${indent}            shortcut: shortcut,`,
+    `${indent}            message: message,`,
+    `${indent}            keywords: Array.isArray(keywords) ? keywords : [],`,
+    `${indent}            count: typeof count === 'number' ? count : Number(count || 0),`,
+    `${indent}            deleted: Boolean(deleted)`,
+    `${indent}        }`,
+    `${indent}    ]);`,
+    `${indent}}`,
+  ].join(newline);
+
+  const patched = chatUtilsCode.replace(targetPattern, `${injection}${match[0]}`);
+  return { code: patched, updated: patched !== chatUtilsCode };
+}
+
 async function applyBaileysRuntimePatches() {
   if (patchApplied) return;
 
@@ -164,10 +200,19 @@ async function applyBaileysRuntimePatches() {
       console.log('[BAILEYS-PATCH] Patched Socket/socket.js for offline_preview buffer flush');
     }
 
+    // 4. Patch lib/Utils/chat-utils.js: emit 'quick-replies.upsert' on action?.quickReplyAction
+    const chatUtilsPath = path.join(baileysLibDir, 'Utils', 'chat-utils.js');
+    const chatUtilsCode = await fs.readFile(chatUtilsPath, 'utf8');
+    const chatUtilsPatch = patchChatUtilsQuickReply(chatUtilsCode);
+    if (chatUtilsPatch.updated) {
+      await fs.writeFile(chatUtilsPath, chatUtilsPatch.code, 'utf8');
+      console.log('[BAILEYS-PATCH] Patched Utils/chat-utils.js for quickReplyAction app-state sync');
+    }
+
     patchApplied = true;
   } catch (err) {
     console.warn('[BAILEYS-PATCH] Warning: failed to apply runtime patch:', err?.message);
   }
 }
 
-module.exports = { applyBaileysRuntimePatches };
+module.exports = { applyBaileysRuntimePatches, patchChatUtilsQuickReply };

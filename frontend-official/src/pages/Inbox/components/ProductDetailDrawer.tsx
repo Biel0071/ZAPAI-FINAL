@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   ArrowLeft,
   ShoppingCart,
@@ -12,12 +12,19 @@ import {
   X,
   Truck,
   WhatsappLogo,
+  PencilSimple,
+  CaretLeft,
+  CaretRight,
+  Star,
+  Spinner,
+  Eye,
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
 import { cn } from "@/core/lib/utils";
-import type { CatalogProduct } from "./CatalogSelectorPopover";
+import { apiService } from "@/core/services/apiService";
+import { getCatalogImageUrl, type CatalogProduct } from "./CatalogSelectorPopover";
 
 export interface CartItem {
   product: CatalogProduct;
@@ -28,6 +35,8 @@ interface ProductDetailDrawerProps {
   product: CatalogProduct | null;
   isOpen: boolean;
   onClose: () => void;
+  onEditProduct?: (product: CatalogProduct) => void;
+  onProductUpdated?: (product: CatalogProduct) => void;
   onSendProductToChat: (product: CatalogProduct) => void;
   onSendCartOrderToChat: (items: CartItem[], total: number) => void;
   cartItems: CartItem[];
@@ -41,6 +50,8 @@ export function ProductDetailDrawer({
   product,
   isOpen,
   onClose,
+  onEditProduct,
+  onProductUpdated,
   onSendProductToChat,
   onSendCartOrderToChat,
   cartItems,
@@ -50,6 +61,66 @@ export function ProductDetailDrawer({
   onClearCart,
 }: ProductDetailDrawerProps) {
   const [view, setView] = useState<"details" | "cart">("details");
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [isUpdatingPrimary, setIsUpdatingPrimary] = useState(false);
+  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    setActiveImageIndex(0);
+  }, [product?.id]);
+
+  const allImages: string[] = useMemo(() => {
+    if (!product) return [];
+    if (Array.isArray(product.images) && product.images.length > 0) {
+      return product.images.filter(Boolean);
+    }
+    if ((product as any).image) {
+      return [(product as any).image];
+    }
+    return [];
+  }, [product]);
+
+  const currentImageIndex = Math.min(Math.max(0, activeImageIndex), Math.max(0, allImages.length - 1));
+
+  const handleSetCurrentAsPrimary = async () => {
+    if (!product || currentImageIndex <= 0 || currentImageIndex >= allImages.length) return;
+    const selectedImg = allImages[currentImageIndex];
+    const reordered = [selectedImg, ...allImages.filter((_, i) => i !== currentImageIndex)];
+
+    try {
+      setIsUpdatingPrimary(true);
+      const updatedProduct: CatalogProduct = {
+        ...product,
+        images: reordered,
+      };
+
+      if (product.id && !product.id.startsWith("fallback_")) {
+        await apiService.updateProduct(product.id, { images: reordered });
+      }
+
+      if (onProductUpdated) onProductUpdated(updatedProduct);
+      setActiveImageIndex(0);
+      toast.success("Foto definida como principal do WhatsApp!");
+    } catch (err: any) {
+      toast.error("Erro ao atualizar foto principal: " + (err?.message || ""));
+    } finally {
+      setIsUpdatingPrimary(false);
+    }
+  };
+
+  const handleSendActiveProduct = () => {
+    if (!product) return;
+    // Prioriza a foto atualmente visualizada para ser enviada na mensagem do chat
+    const productToSend: CatalogProduct = currentImageIndex > 0 && allImages.length > 1
+      ? {
+          ...product,
+          images: [allImages[currentImageIndex], ...allImages.filter((_, i) => i !== currentImageIndex)],
+        }
+      : product;
+
+    onSendProductToChat(productToSend);
+    toast.success(`"${product.name}" enviado no chat!`);
+  };
 
   if (!isOpen) return null;
 
@@ -119,6 +190,18 @@ export function ProductDetailDrawer({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {view === "details" && onEditProduct && product && (
+            <button
+              type="button"
+              onClick={() => onEditProduct(product)}
+              className="h-9 w-9 rounded-full flex items-center justify-center text-[#8696a0] hover:text-[#e9edef] hover:bg-[#2a3942] transition-colors"
+              title="Editar item"
+              aria-label="Editar item"
+            >
+              <PencilSimple className="h-5 w-5" />
+            </button>
+          )}
+
           {view === "details" && (
             <button
               type="button"
@@ -161,21 +244,147 @@ export function ProductDetailDrawer({
       {/* Content Area */}
       {view === "details" && product ? (
         <ScrollArea className="flex-1 p-4 space-y-4">
-          {/* Main Product Image */}
-          <div className="w-full aspect-square max-h-[380px] rounded-2xl overflow-hidden bg-[#202c33] border border-[#2a3942] flex items-center justify-center relative shadow-lg">
-            {product.images && product.images.length > 0 && product.images[0] ? (
-              <img
-                src={product.images[0]}
-                alt={product.name}
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.currentTarget as HTMLElement).style.display = "none";
-                }}
-              />
-            ) : (
-              <div className="text-center text-muted-foreground p-8">
-                <Storefront className="h-16 w-16 mx-auto opacity-30 text-emerald-400" />
-                <p className="text-xs mt-2">Sem foto disponível</p>
+          {/* Main Product Image & Multi-Image Gallery */}
+          <div className="space-y-2.5">
+            <div
+              className="w-full aspect-square max-h-[380px] rounded-2xl overflow-hidden bg-[#202c33] border border-[#2a3942] flex items-center justify-center relative shadow-lg group cursor-pointer"
+              onClick={() => setIsLightboxOpen(true)}
+              title="Clique para ampliar a foto em alta resolução"
+            >
+              {allImages.length > 0 ? (
+                <>
+                  <img
+                    src={getCatalogImageUrl(allImages[currentImageIndex])}
+                    alt={`${product.name} ${currentImageIndex + 1}`}
+                    className="w-full h-full object-cover transition-all duration-300 group-hover:scale-102"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLElement).style.display = "none";
+                    }}
+                  />
+
+                  {/* Eye preview button */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsLightboxOpen(true);
+                    }}
+                    className="absolute top-2.5 right-2.5 h-8 w-8 rounded-full bg-black/60 hover:bg-emerald-600 text-white flex items-center justify-center transition-colors shadow-lg z-10"
+                    title="Visualizar em tela cheia (Preview Olho)"
+                    aria-label="Visualizar imagem"
+                  >
+                    <Eye className="h-4 w-4" />
+                  </button>
+
+                  {/* Primary Photo Badge or Quick Swap Button */}
+                  {currentImageIndex === 0 ? (
+                    <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-emerald-500 text-[#111b21] text-[11px] font-bold shadow-lg flex items-center gap-1 z-10">
+                      <Star className="h-3.5 w-3.5" weight="fill" />
+                      <span>Capa WhatsApp</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSetCurrentAsPrimary();
+                      }}
+                      disabled={isUpdatingPrimary}
+                      className="absolute top-2.5 left-2.5 px-3 py-1 rounded-full bg-[#111b21]/90 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/50 text-[11px] font-bold shadow-xl flex items-center gap-1.5 transition-all z-10"
+                      title="Definir esta foto como capa principal para envio no WhatsApp"
+                    >
+                      {isUpdatingPrimary ? (
+                        <Spinner className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Star className="h-3.5 w-3.5" weight="fill" />
+                      )}
+                      <span>{isUpdatingPrimary ? "Salvando..." : "Definir como Principal"}</span>
+                    </button>
+                  )}
+
+                  {allImages.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveImageIndex((prev) => (prev > 0 ? prev - 1 : allImages.length - 1));
+                        }}
+                        className="absolute left-2.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center transition-colors shadow-lg z-10"
+                        title="Imagem anterior"
+                        aria-label="Imagem anterior"
+                      >
+                        <CaretLeft className="h-5 w-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveImageIndex((prev) => (prev < allImages.length - 1 ? prev + 1 : 0));
+                        }}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center transition-colors shadow-lg z-10"
+                        title="Próxima imagem"
+                        aria-label="Próxima imagem"
+                      >
+                        <CaretRight className="h-5 w-5" />
+                      </button>
+                      <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/75 backdrop-blur-xs text-[11px] font-semibold text-white/90">
+                        {currentImageIndex + 1} / {allImages.length}
+                      </div>
+                    </>
+                  )}
+                </>
+              ) : (
+                <div className="text-center text-muted-foreground p-8">
+                  <Storefront className="h-16 w-16 mx-auto opacity-30 text-emerald-400" />
+                  <p className="text-xs mt-2">Sem foto disponível</p>
+                </div>
+              )}
+            </div>
+
+            {/* Thumbnail Gallery Strip */}
+            {allImages.length > 1 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 overflow-x-auto py-1 px-0.5">
+                  {allImages.map((imgUrl, idx) => (
+                    <button
+                      key={`${imgUrl}-${idx}`}
+                      type="button"
+                      onClick={() => setActiveImageIndex(idx)}
+                      className={cn(
+                        "w-16 h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all bg-[#202c33] relative group",
+                        idx === currentImageIndex
+                          ? "border-emerald-500 ring-2 ring-emerald-500/30 scale-105"
+                          : "border-[#2a3942] opacity-70 hover:opacity-100"
+                      )}
+                    >
+                      <img
+                        src={getCatalogImageUrl(imgUrl)}
+                        alt={`Miniatura ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                      {idx === 0 && (
+                        <div className="absolute bottom-0 inset-x-0 bg-emerald-600 text-[8px] font-bold text-white text-center py-0.5">
+                          CAPA
+                        </div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] px-1 text-[#8696a0]">
+                  <span>{allImages.length} fotos disponíveis</span>
+                  {onEditProduct && (
+                    <button
+                      type="button"
+                      onClick={() => onEditProduct(product)}
+                      className="text-emerald-400 hover:text-emerald-300 font-semibold flex items-center gap-1 transition-colors"
+                    >
+                      <PencilSimple className="h-3.5 w-3.5" />
+                      <span>Gerenciar fotos</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -238,7 +447,7 @@ export function ProductDetailDrawer({
                 <ShoppingCart className="h-12 w-12 mx-auto opacity-30 text-emerald-400" />
                 <p className="text-sm font-medium">Seu carrinho está vazio</p>
                 <p className="text-xs text-[#8696a0]">
-                  Adicione produtos do catálogo oficial para criar pedidos rápidos.
+                  Adicione produtos para criar pedidos rápidos.
                 </p>
                 {product && (
                   <Button
@@ -269,7 +478,7 @@ export function ProductDetailDrawer({
                       <div className="w-12 h-12 rounded-xl bg-[#111b21] border border-[#2a3942] shrink-0 overflow-hidden flex items-center justify-center">
                         {itemProd.images && itemProd.images[0] ? (
                           <img
-                            src={itemProd.images[0]}
+                            src={getCatalogImageUrl(itemProd.images[0])}
                             alt={itemProd.name}
                             className="w-full h-full object-cover"
                           />
@@ -363,6 +572,19 @@ export function ProductDetailDrawer({
       {/* Sticky Bottom Actions in Details View */}
       {view === "details" && product && (
         <div className="p-4 bg-[#202c33] border-t border-[#2a3942] flex items-center gap-2.5 shrink-0">
+          {onEditProduct && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onEditProduct(product)}
+              className="h-11 px-3 border-[#2a3942] text-[#8696a0] hover:text-[#e9edef] hover:bg-[#202c33] rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5"
+              title="Editar detalhes do produto"
+            >
+              <PencilSimple className="h-4 w-4" />
+              <span>Editar</span>
+            </Button>
+          )}
+
           <Button
             type="button"
             variant="outline"
@@ -383,15 +605,107 @@ export function ProductDetailDrawer({
 
           <Button
             type="button"
-            onClick={() => {
-              onSendProductToChat(product);
-              toast.success(`"${product.name}" enviado no chat!`);
-            }}
+            onClick={handleSendActiveProduct}
             className="flex-1 h-11 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold text-xs flex items-center justify-center gap-2 shadow-md transition-all hover:scale-[1.01] active:scale-[0.99]"
           >
             <PaperPlaneTilt className="h-4 w-4" weight="fill" />
             <span>Enviar no Chat</span>
           </Button>
+        </div>
+      )}
+
+      {/* Lightbox em Alta Resolução (Preview do Olho / Estilo WhatsApp Web) */}
+      {isLightboxOpen && allImages.length > 0 && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/95 flex flex-col justify-between p-4 animate-in fade-in duration-200"
+          onClick={() => setIsLightboxOpen(false)}
+          data-testid="lightbox-preview"
+        >
+          {/* Top Bar */}
+          <div
+            className="flex items-center justify-between text-white/90 px-4 py-2 bg-black/60 backdrop-blur rounded-2xl border border-white/10 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Eye className="w-5 h-5 text-emerald-400 shrink-0" weight="bold" />
+              <div className="truncate">
+                <span className="font-semibold text-sm text-white">{product?.name}</span>
+                <span className="ml-2 text-xs text-white/60">
+                  (Foto {currentImageIndex + 1} de {allImages.length}) • Qualidade Original WhatsApp Web
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsLightboxOpen(false)}
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors"
+              title="Fechar (Esc)"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Main Large Image */}
+          <div
+            className="relative flex-1 flex items-center justify-center p-4 min-h-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {allImages.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setActiveImageIndex((prev) => (prev > 0 ? prev - 1 : allImages.length - 1))}
+                className="absolute left-6 z-10 p-3 rounded-full bg-black/70 hover:bg-emerald-600 border border-white/20 text-white shadow-xl transition-all hover:scale-110 active:scale-95"
+                title="Foto anterior"
+              >
+                <CaretLeft className="w-6 h-6" weight="bold" />
+              </button>
+            )}
+
+            <img
+              src={getCatalogImageUrl(allImages[currentImageIndex])}
+              alt={`${product?.name} em alta resolução`}
+              className="max-h-full max-w-full object-contain rounded-xl shadow-2xl transition-all"
+            />
+
+            {allImages.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setActiveImageIndex((prev) => (prev < allImages.length - 1 ? prev + 1 : 0))}
+                className="absolute right-6 z-10 p-3 rounded-full bg-black/70 hover:bg-emerald-600 border border-white/20 text-white shadow-xl transition-all hover:scale-110 active:scale-95"
+                title="Próxima foto"
+              >
+                <CaretRight className="w-6 h-6" weight="bold" />
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Thumbnails */}
+          {allImages.length > 1 && (
+            <div
+              className="flex items-center justify-center gap-2 py-2 overflow-x-auto shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {allImages.map((img, idx) => (
+                <button
+                  key={img}
+                  type="button"
+                  onClick={() => setActiveImageIndex(idx)}
+                  className={cn(
+                    "relative h-14 w-14 rounded-lg overflow-hidden border-2 transition-all shrink-0",
+                    idx === currentImageIndex
+                      ? "border-emerald-500 scale-105 shadow-md shadow-emerald-500/20"
+                      : "border-white/20 opacity-60 hover:opacity-100"
+                  )}
+                >
+                  <img
+                    src={getCatalogImageUrl(img)}
+                    alt={`Miniatura ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
