@@ -124,6 +124,8 @@ export function NewAgentWizardModal({
   // Available data from backend
   const [stores, setStores] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
+  const [promptTemplates, setPromptTemplates] = useState<any[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
 
   // Wizard state
   const [selectedStoreId, setSelectedStoreId] = useState<string>("");
@@ -138,12 +140,21 @@ export function NewAgentWizardModal({
   const [outfit, setOutfit] = useState<string>("business");
   const [hasHeadset, setHasHeadset] = useState(true);
 
+  // Universal Agent Factory states
+  const [promptToAgentText, setPromptToAgentText] = useState("");
+  const [isInterpreting, setIsInterpreting] = useState(false);
+  const [enabledCapabilities, setEnabledCapabilities] = useState<string[]>([
+    "product_brain", "quote_engine", "sales_engine", "crm_engine", "memory_fabric", "workflow_engine"
+  ]);
+  const [factoryTemplates, setFactoryTemplates] = useState<any[]>([]);
+  const [capabilitiesMatrix, setCapabilitiesMatrix] = useState<any[]>([]);
+
   // Load stores & connections
   useEffect(() => {
     if (visible) {
       setStep(1);
       if (defaultRole) setRole(defaultRole);
-      setName(defaultRole === "Suporte" ? "Rafael" : defaultRole === "Pós-venda" ? "Mariana" : "Camila");
+      setName("");
 
       // Fetch stores and sessions
       apiService.getStores().then((res) => {
@@ -167,11 +178,64 @@ export function NewAgentWizardModal({
         setSelectedSessionId("");
         toast({ title: "Não foi possível carregar os WhatsApps", variant: "destructive" });
       });
+
+      apiService.getPromptTemplates().then((res) => {
+        setPromptTemplates(Array.isArray(res) ? res : Array.isArray((res as any)?.data) ? (res as any).data : []);
+      }).catch(() => setPromptTemplates([]));
+
+      apiService.getAgentCapabilitiesMatrix?.()?.then?.((res: any) => {
+        if (res?.success && Array.isArray(res.capabilities)) setCapabilitiesMatrix(res.capabilities);
+      })?.catch?.(() => {});
+
+      apiService.getAgentFactoryTemplates?.()?.then?.((res: any) => {
+        if (res?.success && Array.isArray(res.templates)) setFactoryTemplates(res.templates);
+      })?.catch?.(() => {});
     }
   }, [visible, defaultRole]);
 
   const selectedStore = stores.find((s) => s.id === selectedStoreId) || null;
   const selectedSession = sessions.find((s) => (s.sessionId || s.id) === selectedSessionId) || null;
+  const selectedTemplate = promptTemplates.find((template) => template.id === selectedTemplateId) || null;
+
+  const handleInterpretPrompt = async () => {
+    if (!promptToAgentText.trim()) {
+      toast({ title: "Digite uma descrição para o atendente", variant: "destructive" });
+      return;
+    }
+    setIsInterpreting(true);
+    try {
+      const res = await apiService.interpretAgentDescription(promptToAgentText.trim());
+      if (res.success && res.interpreted) {
+        const d = res.interpreted;
+        if (d.name) setName(d.name);
+        if (d.role) setRole(d.role);
+        if (d.gender) setGender(d.gender);
+        if (Array.isArray(d.capabilities)) setEnabledCapabilities(d.capabilities);
+        toast({
+          title: "Configuração gerada pela IA!",
+          description: `Definido: ${d.name} (${d.role}) com ${d.capabilities.length} capacidades ativas.`,
+        });
+      }
+    } catch (err: any) {
+      toast({ title: "Erro ao interpretar com IA", description: err?.message, variant: "destructive" });
+    } finally {
+      setIsInterpreting(false);
+    }
+  };
+
+  const handleApplyFactoryTemplate = (tpl: any) => {
+    setName(tpl.name.split(" (")[1]?.replace(")", "") || tpl.name);
+    setRole(tpl.segment);
+    if (tpl.gender) setGender(tpl.gender);
+    if (Array.isArray(tpl.enabledCapabilities)) setEnabledCapabilities(tpl.enabledCapabilities);
+    toast({ title: `Modelo '${tpl.name}' aplicado!`, description: `${tpl.enabledCapabilities.length} capacidades ativadas.` });
+  };
+
+  const toggleCapability = (capId: string) => {
+    setEnabledCapabilities((prev) =>
+      prev.includes(capId) ? prev.filter((c) => c !== capId) : [...prev, capId]
+    );
+  };
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
@@ -199,9 +263,19 @@ export function NewAgentWizardModal({
       active: Boolean(selectedSession),
       status: selectedSession ? "active" : "paused",
       personalityType: personality,
+      capabilities: enabledCapabilities,
       tone: personality === "tecnico" ? "objective" : personality === "amigavel" ? "warm" : "commercial",
-      personality: `Você é ${name.trim()}, atendente digital oficial da loja ${selectedStore?.name || "ZAI"}. Especialidade: ${role}. Atue com tom ${personality}, prestativo e acolhedor, tirando dúvidas com precisão comercial.`,
-      avatar: gender === "female" ? "/assets/evolution/camila_avatar.png" : "/assets/evolution/joao_avatar.png",
+      personality: selectedTemplate
+        ? `${String(selectedTemplate.prompt_text || "")
+            .replace(/{{\s*agent\.name\s*}}/g, name.trim())
+            .replace(/{{\s*agent\.role\s*}}/g, role)
+            .replace(/{{\s*store\.name\s*}}/g, selectedStore?.name || "sua loja")
+            .replace(/{{\s*store\.verifiedFacts\s*}}/g, "consulte somente os fatos confirmados no perfil da loja")
+            .replace(/{{\s*contact\.(?:name|phone)\s*}}/g, "dados do contato disponíveis na conversa")}
+\n\nTom de atendimento: ${personality}. Seja prestativo e acolhedor. Não invente fatos comerciais.`
+        : `Você é ${name.trim()}, atendente digital oficial da loja ${selectedStore?.name || "ZAI"}. Especialidade: ${role}. Atue com tom ${personality}, prestativo e acolhedor, tirando dúvidas com precisão comercial.`,
+      promptTemplate: selectedTemplate ? { id: selectedTemplate.id, versionId: selectedTemplate.version_id, version: selectedTemplate.version } : null,
+      avatar: gender === "female" ? "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png" : "/assets/avatar_factory/catalog/sprite_r1_c1_clean.png",
       avatarConfig: {
         agentId: agentKey || `attendant-${Date.now()}`,
         name: name.trim(),
@@ -471,11 +545,65 @@ export function NewAgentWizardModal({
         {/* ================= STEP 4: ESPECIALIDADE & PERSONALIDADE ================= */}
         {step === 4 && (
           <div className="space-y-4 py-2">
+            {/* Universal Agent Factory: Prompt-to-Agent AI Box */}
+            <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-950/20 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Gerador Universal com IA (Prompt-to-Agent)
+                </span>
+                <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-300">
+                  Universal Factory
+                </Badge>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  placeholder="Ex: Quero um atendente para esquadrias que entenda medidas, passe orçamentos e agende visita técnica..."
+                  value={promptToAgentText}
+                  onChange={(e) => setPromptToAgentText(e.target.value)}
+                  className="rounded-xl text-xs bg-background/80"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleInterpretPrompt();
+                    }
+                  }}
+                />
+                <Button
+                  size="sm"
+                  onClick={handleInterpretPrompt}
+                  disabled={isInterpreting}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3 rounded-xl shrink-0"
+                >
+                  {isInterpreting ? "Interpretando..." : "Gerar com IA"}
+                </Button>
+              </div>
+
+              {/* Template Presets */}
+              {factoryTemplates.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <span className="text-[10px] text-muted-foreground uppercase font-semibold">Modelos Prontos por Segmento:</span>
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                    {factoryTemplates.slice(0, 8).map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleApplyFactoryTemplate(tpl)}
+                        className="text-[10px] px-2 py-0.5 rounded-lg border border-border/60 bg-card/60 hover:border-emerald-500/40 hover:text-emerald-400 transition-colors"
+                      >
+                        {tpl.name.split(" (")[0]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">Nome do Atendente *</label>
                 <Input
-                  placeholder="Ex: Camila, Rafael, Mariana..."
+                  placeholder="Digite o nome do atendente (ex: Ana, Lucas, Sofia)..."
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="rounded-xl text-xs"
@@ -493,6 +621,51 @@ export function NewAgentWizardModal({
                     <option key={r.id} value={r.id}>{r.label}</option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Capability Matrix Selection */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-foreground">
+                  Capacidades & Ferramentas do Agente ({enabledCapabilities.length} ativas)
+                </label>
+                <span className="text-[10px] text-muted-foreground">Clique para ativar/desativar</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1.5 border rounded-xl bg-background/40">
+                {[
+                  { id: "product_brain", label: "Product Brain (Catálogo)", icon: ShoppingBag },
+                  { id: "quote_engine", label: "Orçamentista Inteligente", icon: DollarSign },
+                  { id: "sales_engine", label: "Venda Consultiva (SPIN)", icon: HeartHandshake },
+                  { id: "scheduling_engine", label: "Agendamento & Visitas", icon: Calendar },
+                  { id: "recruitment_engine", label: "Recrutamento & RH", icon: Briefcase },
+                  { id: "crm_engine", label: "CRM & Funil de Leads", icon: Tag },
+                  { id: "support_engine", label: "SAC & Helpdesk N1", icon: Headphones },
+                  { id: "knowledge_engine", label: "Base RAG & Manuais", icon: BookOpen },
+                  { id: "document_engine", label: "OCR & Documentos", icon: FileText },
+                  { id: "memory_fabric", label: "Memória de 5 Camadas", icon: Layers },
+                  { id: "learning_engine", label: "Evolução Contínua", icon: Sparkles },
+                  { id: "workflow_engine", label: "Workflow de Estados", icon: Sliders },
+                ].map((cap) => {
+                  const isActive = enabledCapabilities.includes(cap.id);
+                  const Icon = cap.icon;
+                  return (
+                    <div
+                      key={cap.id}
+                      onClick={() => toggleCapability(cap.id)}
+                      className={cn(
+                        "flex items-center gap-1.5 p-1.5 rounded-lg border text-left cursor-pointer transition-all select-none text-[11px]",
+                        isActive
+                          ? "bg-emerald-950/40 border-emerald-500/50 text-emerald-300 font-medium"
+                          : "bg-background/20 border-border/40 text-muted-foreground hover:bg-card"
+                      )}
+                    >
+                      <Icon className={cn("h-3.5 w-3.5 shrink-0", isActive ? "text-emerald-400" : "text-muted-foreground")} />
+                      <span className="truncate">{cap.label}</span>
+                      {isActive && <Check className="h-3 w-3 ml-auto text-emerald-400 shrink-0" />}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -524,6 +697,23 @@ export function NewAgentWizardModal({
                 })}
               </div>
             </div>
+            <div className="space-y-1.5">
+              <label htmlFor="agent-prompt-template" className="text-xs font-semibold text-foreground">Modelo de prompt publicado (opcional)</label>
+              <select
+                id="agent-prompt-template"
+                value={selectedTemplateId}
+                onChange={(event) => setSelectedTemplateId(event.target.value)}
+                className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              >
+                <option value="">Usar instrução padrão</option>
+                {promptTemplates.filter((template) => template.status === "published").map((template) => (
+                  <option key={`${template.id}:${template.version_id}`} value={template.id}>
+                    {template.title} · {template.niche} · v{template.version}
+                  </option>
+                ))}
+              </select>
+              {selectedTemplate && <p className="text-[11px] text-muted-foreground">Versão publicada será copiada para este atendente; alterações futuras no modelo não mudarão esta configuração.</p>}
+            </div>
           </div>
         )}
 
@@ -554,7 +744,7 @@ export function NewAgentWizardModal({
                 />
                 <div>
                   <p className="text-xs font-bold text-foreground">Atendente Feminina</p>
-                  <p className="text-[11px] text-muted-foreground">Modelo Camila (2.5D Chibi)</p>
+                  <p className="text-[11px] text-muted-foreground">Visual Feminino (3D/2.5D)</p>
                 </div>
               </div>
 
@@ -574,7 +764,7 @@ export function NewAgentWizardModal({
                 />
                 <div>
                   <p className="text-xs font-bold text-foreground">Atendente Masculino</p>
-                  <p className="text-[11px] text-muted-foreground">Modelo Rafael (2.5D Chibi)</p>
+                  <p className="text-[11px] text-muted-foreground">Visual Masculino (3D/2.5D)</p>
                 </div>
               </div>
             </div>

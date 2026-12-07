@@ -20,7 +20,14 @@ async function listQuickReplies(req, res) {
   const companyId = company(req, res);
   if (!companyId) return;
   try {
-    return res.status(200).json(await quickReplyService.listQuickReplies({ companyId, category: req.query?.category, search: req.query?.search }));
+    const userRole = req.userRole || req.user?.role || req.authRole || req.headers['x-user-role'];
+    return res.status(200).json(await quickReplyService.listQuickReplies({
+      companyId,
+      category: req.query?.category,
+      search: req.query?.search,
+      sessionId: req.query?.sessionId,
+      role: userRole,
+    }));
   } catch (error) { return fail(res, error, 'Não foi possível carregar as respostas rápidas.'); }
 }
 
@@ -72,15 +79,18 @@ async function executeQuickReplyFlow(req, res) {
   let intentKey;
   try {
     const context = await resolveOutboundContext(req);
-    const flow = (await quickReplyService.listQuickReplies({ companyId: context.companyId })).find(item => String(item.id) === String(req.params.id));
+    const allFlows = await quickReplyService.listQuickReplies({ companyId: context.companyId });
+    const flow = allFlows.find(item => String(item.id) === String(req.params.id));
     if (!flow) return res.status(404).json({ success: false, error: 'Resposta rápida não encontrada nesta empresa.' });
-    const rawSteps = Array.isArray(req.body?.steps) && req.body.steps.length
-      ? req.body.steps
-      : (Array.isArray(flow.steps) && flow.steps.length
-          ? flow.steps
-          : Array.isArray(flow.items) && flow.items.length
-            ? flow.items
-            : [{ type: flow.mediaType || (flow.mediaUrl ? 'image' : 'text'), value: flow.mediaUrl || flow.content || flow.text || '', caption: flow.content || flow.text || '', filename: flow.filename }]);
+    const rawSteps = typeof quickReplyService.resolveExecutableSteps === 'function'
+      ? quickReplyService.resolveExecutableSteps(flow, allFlows, req.body?.steps)
+      : (Array.isArray(req.body?.steps) && req.body.steps.length
+          ? req.body.steps
+          : (Array.isArray(flow.steps) && flow.steps.length
+              ? flow.steps
+              : Array.isArray(flow.items) && flow.items.length
+                ? flow.items
+                : [{ type: flow.mediaType || (flow.mediaUrl ? 'image' : 'text'), value: flow.mediaUrl || flow.content || flow.text || '', caption: flow.content || flow.text || '', filename: flow.filename }]));
     if (!rawSteps.length || rawSteps.length > 100) return res.status(400).json({ success: false, error: 'O fluxo deve conter entre 1 e 100 etapas.' });
     const sendId = String(req.body?.sendId || '').trim() || randomUUID();
     const scope = { companyId: context.companyId, sessionId: context.targetSessionName, conversationId: context.conversationId, phone: context.normalizedPhone };
@@ -177,6 +187,7 @@ async function executeQuickReplyFlow(req, res) {
           isQuickReply: true,
           conversationId: context.conversationId,
           contactId: context.contactId,
+          ptt: type === 'audio' ? step.ptt !== false : undefined,
           viewOnce: Boolean(step.viewOnce),
         },
         actions: step.actions,
@@ -255,12 +266,41 @@ async function importWhatsappQuickReplies(req, res) {
   try {
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
     if (!entries.length) return res.status(400).json({ success: false, error: 'Envie entries: [{ shortcut, message }].' });
-    return res.status(200).json({ success: true, ...(await quickReplyService.importWhatsappQuickReplies(companyId, entries)) });
+    const sessionId = req.body?.sessionId ? String(req.body.sessionId).trim() : undefined;
+    return res.status(200).json({ success: true, ...(await quickReplyService.importWhatsappQuickReplies(companyId, entries, { sessionId })) });
   } catch (error) { return fail(res, error, 'Não foi possível importar as respostas rápidas do WhatsApp.'); }
+}
+
+async function syncWhatsappQuickReplies(req, res) {
+  const companyId = company(req, res);
+  if (!companyId) return;
+  try {
+    const sessionId = String(req.body?.sessionId || req.query?.sessionId || 'main').trim() || 'main';
+    const rawForce = req.body?.forceResync;
+    const forceResync = rawForce !== undefined
+      ? (rawForce === true || rawForce === 'true' || rawForce === 1 || rawForce === '1')
+      : true;
+    const { syncQuickRepliesFromBaileys } = require('../../../services/whatsapp/connection/stableSession');
+    const baileysResult = await syncQuickRepliesFromBaileys(sessionId, companyId, { forceResync });
+    if (baileysResult.success) {
+      return res.status(200).json({ ...baileysResult, via: 'baileys' });
+    }
+    try {
+      const webQuickReplyExtractor = require('../../../services/webbridge/WebQuickReplyExtractor');
+      const webResult = await webQuickReplyExtractor.extractQuickReplies(sessionId, companyId, { launchIfDisconnected: false });
+      if (webResult?.success) {
+        return res.status(200).json({ ...webResult, via: 'webbridge' });
+      }
+    } catch (_) { /* ignore WebBridge fallback failure */ }
+    return res.status(200).json(baileysResult);
+  } catch (error) {
+    return fail(res, error, 'Não foi possível sincronizar as respostas rápidas do WhatsApp.');
+  }
 }
 
 module.exports = {
   importWhatsappQuickReplies,
+  syncWhatsappQuickReplies,
   createQuickReply,
   deleteQuickReply,
   listQuickReplies,

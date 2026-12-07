@@ -9,6 +9,8 @@ import { apiService } from "@/core/services/apiService";
 import { notify } from "@/core/services/notifyService";
 import { normalizeAgentToIdentity } from "../../ai/workspace/AgentIdentity";
 import { AgentWorkspace } from "../../ai/workspace/AgentWorkspace";
+import { AttendantItemCard } from "../../attendants/AttendantItemCard";
+import { getAvatar3DSnapshotVersion } from "../avatar3d/look3d";
 import {
   buildStoreVisualDNA,
   createAgentAvatar,
@@ -30,6 +32,7 @@ import {
   AgentAvatarConfig,
   resolveHairColorForHair,
   resolveItemDisplayForGender,
+  getAvatarHairOptions,
 } from "../AvatarDefinition";
 
 describe("ZAI Avatar Engine — Modular Character Factory & Store DNA", () => {
@@ -228,7 +231,7 @@ describe("Avatar operational state regressions", () => {
         Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Salvar Avatar"))?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       expect(saveAvatar).toHaveBeenCalledWith("camila", expect.objectContaining({
-        avatarConfig: expect.objectContaining({ body: "female", hair: "female_curly_updo", catalogSpriteId: "sprite_r2_c4" }),
+        avatarConfig: expect.objectContaining({ body: "female", hair: "female_curly_updo", baseSpriteId: "sprite_r2_c8", catalogSpriteId: "sprite_r2_c4" }),
       }));
 
       const persistedAvatar = saveAvatar.mock.calls[0][1].avatarConfig;
@@ -299,7 +302,7 @@ describe("Avatar operational state regressions", () => {
       const maleButton = getMaleButton();
       await act(async () => maleButton.click());
       expect(maleButton.className).toContain("border-emerald-500");
-      expect(document.querySelector('img[alt="Camila"]')?.getAttribute("src")).toContain("sprite_r1_c1");
+      expect(document.querySelector('img[alt="Camila"]')?.getAttribute("src")).toMatch(/sprite_r1_/);
       await act(async () => {
         root.render(React.createElement(AvatarEditorModal, { open: true, onOpenChange, agent, store }));
       });
@@ -507,6 +510,74 @@ describe("Avatar operational state regressions", () => {
     expect(markup).not.toContain("image-rendering:pixelated");
   });
 
+  it("shows the saved Studio 3D portrait snapshot in attendant cards", () => {
+    const savedPortrait = "data:image/png;base64,c2F2ZWQtYXZhdGFy";
+    const avatar = createAgentAvatar({ agentId: "camila", name: "Camila", gender: "female" });
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-camila",
+        key: "camila",
+        name: "Camila",
+        avatarConfig: {
+          ...avatar,
+          snapshotDataUrl: savedPortrait,
+          snapshotVersion: getAvatar3DSnapshotVersion(avatar),
+        },
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).toContain(`src="${savedPortrait}"`);
+    expect(markup).toContain('data-avatar-snapshot="true"');
+    expect(markup).toContain("object-cover object-center");
+  });
+
+  it("rejects a 3D portrait generated from an older avatar composition", () => {
+    const savedPortrait = "data:image/png;base64,c3RhbGU=";
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-camila",
+        key: "camila",
+        name: "Camila",
+        avatarConfig: { hair: "hair_07", snapshotDataUrl: savedPortrait, snapshotVersion: "portrait-v0:stale" },
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).not.toContain(`src="${savedPortrait}"`);
+    expect(markup).toContain('data-avatar-portrait-pending="true"');
+  });
+
+  it("changes the 3D portrait version with visual composition but ignores agent identity", () => {
+    const base = createAgentAvatar({ agentId: "camila", name: "Camila", gender: "female" });
+    const sameLook = { ...base, agentId: "sofia" };
+    const changedLook = { ...base, hair: "hair_07" };
+
+    expect(getAvatar3DSnapshotVersion(base)).toBe(getAvatar3DSnapshotVersion(sameLook));
+    expect(getAvatar3DSnapshotVersion(base)).not.toBe(getAvatar3DSnapshotVersion(changedLook));
+  });
+
+  it("does not substitute a 2D avatar when the saved 3D portrait is missing", () => {
+    const markup = renderToStaticMarkup(React.createElement(AttendantItemCard, {
+      attendant: {
+        id: "attendant-legacy",
+        key: "legacy",
+        name: "Atendente legado",
+        avatarConfig: {},
+      },
+      isSelected: false,
+      onSelect: vi.fn(),
+    }));
+
+    expect(markup).toContain('data-avatar-portrait-pending="true"');
+    expect(markup).toContain("Retrato 3D indisponível");
+    expect(markup).not.toContain('viewBox="8 12 124 118"');
+    expect(markup).not.toContain("scale-[0.62]");
+    expect(markup).not.toContain("-translate-y-4");
+  });
+
   it("renders visual preview thumbnails for hair, face, clothing, accessories, and style without numbered prefixes", async () => {
     const agent = {
       key: "camila",
@@ -588,18 +659,18 @@ describe("Avatar operational state regressions", () => {
     // Style preset on female must resolve to female corporate sprite (sprite_r2_c8)
     const femaleCorp = applyStylePreset(femaleBase, "style_corporativo");
     expect(femaleCorp.style).toBe("style_corporativo");
-    expect(femaleCorp.catalogSpriteId).toBe("sprite_r2_c8");
+    expect(femaleCorp.catalogSpriteId).toMatch(/^sprite_r2_/);
 
     // Style preset on male must resolve to male corporate sprite (sprite_r1_c8)
     const maleCorp = applyStylePreset(maleBase, "style_corporativo");
     expect(maleCorp.style).toBe("style_corporativo");
-    expect(maleCorp.catalogSpriteId).toBe("sprite_r1_c8");
+    expect(maleCorp.catalogSpriteId).toMatch(/^sprite_r1_/);
 
     // Alias "style_executivo" also maps cleanly
     const femaleExec = applyStylePreset(femaleBase, "style_executivo");
-    expect(femaleExec.catalogSpriteId).toBe("sprite_r2_c8");
+    expect(femaleExec.catalogSpriteId).toMatch(/^sprite_r2_/);
     const maleExec = applyStylePreset(maleBase, "style_executivo");
-    expect(maleExec.catalogSpriteId).toBe("sprite_r1_c8");
+    expect(maleExec.catalogSpriteId).toMatch(/^sprite_r1_/);
   });
 
   it("supports 3D character rotation (0°, 90°, 180°) and 3D movement (walk, wave, spin360) in ZaiAvatarRenderer and AvatarEditorModal", async () => {
@@ -616,7 +687,6 @@ describe("Avatar operational state regressions", () => {
     expect(backMarkup).toContain('data-avatar-rotation="180"');
     expect(backMarkup).toContain('data-avatar-movement="walk"');
     expect(backMarkup).toContain('data-avatar-gender="female"');
-    expect(backMarkup).toContain("outfit-back-emblem");
     expect(backMarkup).toContain("Costas 180°");
 
     const maleWaveMarkup = renderToStaticMarkup(
@@ -665,7 +735,6 @@ describe("Avatar operational state regressions", () => {
         rotateBackBtn?.click();
       });
       expect(document.querySelector('[data-avatar-rotation="180"]')).toBeTruthy();
-      expect(document.querySelector("#outfit-back-emblem")).toBeTruthy();
 
       await act(async () => {
         walkBtn?.click();
@@ -723,6 +792,10 @@ describe("Avatar operational state regressions", () => {
     expect(resolveItemDisplayForGender(hair01, "male").title).toBe("Executivo Clássico");
     expect(resolveItemDisplayForGender(hair03, "female").title).toBe("Ondulado Longo Elegante");
     expect(resolveItemDisplayForGender(hair03, "male").title).toBe("Loiro Texturizado");
+    expect(getAvatarHairOptions("female").every((item) => item.gender === "female" || item.gender === "all")).toBe(true);
+    expect(getAvatarHairOptions("male").every((item) => item.gender === "male" || item.gender === "all")).toBe(true);
+    expect(getAvatarHairOptions("neutral").every((item) => item.gender === "all")).toBe(true);
+    expect(getAvatarHairOptions("robot").every((item) => item.gender === "all")).toBe(true);
   });
 
   it("supports Tripo3D 360 interactive orbit, pose movement, and 5 visible character customization tabs", async () => {

@@ -2,7 +2,13 @@ const cron = require('node-cron');
 const { query } = require('../src/infrastructure/config/database');
 const agentEvolutionService = require('./agentEvolutionService');
 const aiAgentService = require('../src/ai/agents/services/aiAgentService');
-const learningEngine = require('../src/ai/evolutionary/learningEngine');
+const intelligencePipelineWorkers = require('../src/infrastructure/workers/intelligencePipelineWorkers');
+
+function getEvolutionCompanyIds(rows) {
+  return [...new Set((Array.isArray(rows) ? rows : [])
+    .map((row) => String(row?.company_id || '').trim())
+    .filter(Boolean))];
+}
 
 /**
  * Executa uma rodada completa de aprendizado e mineração evolutiva em background
@@ -16,21 +22,25 @@ async function runEvolutionRound() {
       SELECT DISTINCT company_id 
       FROM conversations 
       WHERE company_id IS NOT NULL
-    `).catch(() => ({ rows: [{ company_id: 'default' }] }));
+    `);
 
-    let companies = (companiesRes.rows || []).map(r => r.company_id).filter(Boolean);
-    if (companies.length === 0) companies = ['default'];
+    const companies = getEvolutionCompanyIds(companiesRes.rows);
+    if (companies.length === 0) {
+      console.log('[AI EVOLUTION] Varredura ignorada: nenhuma empresa possui conversas elegíveis.');
+      return { ok: true, skipped: 'no_companies', companies: 0, totalMined: 0, totalGaps: 0 };
+    }
 
     let totalGaps = 0;
     let totalMined = 0;
 
     for (const companyId of companies) {
-      // 1. Mineração contínua de padrões e correções humanas (Camada 5: Híbrido Sandbox + Auto-promoção segura)
+      // 1. Ciclo durável da Central de Inteligência (aprendizado incremental, consolidação em 7 camadas, mineração, avaliação e canário/rollback)
       try {
-        const mineRes = await learningEngine.minePatterns({ companyId, autoPromote: false });
-        if (mineRes.ok && mineRes.processed > 0) {
-          totalMined += mineRes.processed;
-          console.log(`[AI EVOLUTION] +${mineRes.processed} padrões/correções minerados para tenant ${companyId}`);
+        const cycleRes = await intelligencePipelineWorkers.runTenantIntelligenceCycle({ companyId });
+        const mined = Number(cycleRes?.steps?.discovery?.processedCount || 0);
+        if (cycleRes.ok && mined > 0) {
+          totalMined += mined;
+          console.log(`[AI EVOLUTION] +${mined} padrões/correções minerados para tenant ${companyId}`);
         }
       } catch (mineErr) {
         console.warn(`[AI EVOLUTION] Falha na mineração para ${companyId}:`, mineErr.message);
@@ -69,8 +79,10 @@ async function runEvolutionRound() {
     }
 
     console.log(`[AI EVOLUTION] Ciclo concluído. Padrões minerados: ${totalMined} | Dúvidas sem resposta: ${totalGaps}`);
+    return { ok: true, companies: companies.length, totalMined, totalGaps };
   } catch (error) {
     console.error('[AI EVOLUTION] Falha geral no ciclo de evolução:', error.message);
+    return { ok: false, reason: 'evolution_round_failed' };
   }
 }
 
@@ -99,6 +111,7 @@ function startEvolutionScan() {
 }
 
 module.exports = {
+  getEvolutionCompanyIds,
   startEvolutionScan,
   runEvolutionRound,
 };

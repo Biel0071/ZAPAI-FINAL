@@ -42,9 +42,13 @@ import { apiService, requestApiEndpoint, type SessionInfo } from "@/core/service
 import { notify } from "@/core/services/notifyService";
 import { reportFrontendIssue } from "@/core/runtime/services/frontendHealthService";
 import { useAppStore } from "@/state/stores/appStore";
+import { useUserRole } from "@/state/hooks/useUserRole";
 import { normalizeSession as backendNormalizeSession } from "@/core/services/normalizeSession";
 import { SafeRender } from "@/components/system/SafeRender";
 import { HistoryBootstrapPanel } from '@/components/evolution/HistoryBootstrapPanel';
+import { WebBridgeCard } from "@/components/connections/WebBridgeCard";
+import { BrandLogo } from "@/components/brand/BrandLogo";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 
 type SessionAutomationItem = {
   id: string;
@@ -90,6 +94,7 @@ interface Session extends SessionInfo {
     status: string;
     active: boolean;
     avatar?: string;
+    avatarConfig?: any;
   } | null;
 }
 
@@ -161,6 +166,8 @@ function statusMeta(status: Session["status"]) {
 
 export default function Connections() {
   const navigate = useNavigate();
+  const { role } = useUserRole();
+  const isAdmin = role === "admin" || role === "master";
   const storeSessions = useAppStore((state) => state.sessions);
   const storeLastQr = useAppStore((state) => state.lastQr);
 
@@ -175,6 +182,7 @@ export default function Connections() {
   const [isConnecting, setIsConnecting] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [isSessionsLoading, setIsSessionsLoading] = useState(true);
+  const [numberLimit, setNumberLimit] = useState<number | null>(null);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [createStatus, setCreateStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [restartingSessionId, setRestartingSessionId] = useState<string | null>(null);
@@ -192,6 +200,14 @@ export default function Connections() {
   const sessionLoadInFlightRef = useRef(false);
 
   const [allAgents, setAllAgents] = useState<any[]>([]);
+  const [adminUsers, setAdminUsers] = useState<Array<{ id: number; username: string; role: string }>>([]);
+  const [overviewBySessionId, setOverviewBySessionId] = useState<Record<string, any>>({});
+  const [updatingOwnerSessionId, setUpdatingOwnerSessionId] = useState<string | null>(null);
+  const [templateModalSessionId, setTemplateModalSessionId] = useState<string | null>(null);
+  const [templateSourceKey, setTemplateSourceKey] = useState<string>("");
+  const [templateCopyStore, setTemplateCopyStore] = useState<boolean>(true);
+  const [isApplyingTemplate, setIsApplyingTemplate] = useState<boolean>(false);
+
   const fetchAgentsList = useCallback(async () => {
     try {
       const res = await apiService.getAIAgents();
@@ -201,9 +217,81 @@ export default function Connections() {
     } catch (_) { notify.error('Não foi possível carregar a lista de atendentes.'); }
   }, []);
 
+  const fetchAdminConnectionsMeta = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const [usersRes, overviewRes] = await Promise.all([
+        typeof apiService.getAdminUsers === "function" ? apiService.getAdminUsers() : Promise.resolve([]),
+        typeof apiService.getConnectionsOverview === "function"
+          ? apiService.getConnectionsOverview()
+          : Promise.resolve({ connections: [] }),
+      ]);
+      if (Array.isArray(usersRes)) {
+        setAdminUsers(usersRes.map((u: any) => ({ id: Number(u.id), username: String(u.username || u.email || u.id), role: String(u.role || "user") })));
+      }
+      const nextMap: Record<string, any> = {};
+      for (const row of overviewRes?.connections || []) {
+        if (row?.sessionId) nextMap[row.sessionId] = row;
+      }
+      setOverviewBySessionId(nextMap);
+    } catch (_) {
+      // silent background metadata load
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     fetchAgentsList();
   }, [fetchAgentsList]);
+
+  useEffect(() => {
+    void fetchAdminConnectionsMeta();
+  }, [fetchAdminConnectionsMeta]);
+
+  const handleChangeConnectionOwner = async (sessionId: string, rawUserId: string) => {
+    if (!isAdmin || updatingOwnerSessionId === sessionId || typeof apiService.setConnectionOwner !== "function") return;
+    const nextOwnerId = rawUserId ? Number(rawUserId) : null;
+    setUpdatingOwnerSessionId(sessionId);
+    try {
+      const res = await apiService.setConnectionOwner(sessionId, nextOwnerId);
+      if (res?.success === false) throw new Error("Não foi possível atualizar o dono deste WhatsApp.");
+      setOverviewBySessionId((prev) => ({
+        ...prev,
+        [sessionId]: { ...(prev[sessionId] || {}), ownerUserId: nextOwnerId },
+      }));
+      notify.success("Dono da conexão atualizado com sucesso.");
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao definir dono da conexão.");
+    } finally {
+      setUpdatingOwnerSessionId(null);
+    }
+  };
+
+  const handleOpenTemplateModal = (sessionId: string) => {
+    setTemplateModalSessionId(sessionId);
+    setTemplateSourceKey(allAgents[0]?.key || "");
+    setTemplateCopyStore(true);
+  };
+
+  const handleConfirmApplyTemplate = async () => {
+    if (!templateModalSessionId || !templateSourceKey || isApplyingTemplate) return;
+    if (typeof apiService.applyAgentTemplateToConnection !== "function") return;
+    setIsApplyingTemplate(true);
+    try {
+      const res = await apiService.applyAgentTemplateToConnection(
+        templateModalSessionId,
+        templateSourceKey,
+        templateCopyStore
+      );
+      if (res?.success === false) throw new Error("Não foi possível replicar o atendente molde.");
+      notify.success("Atendente e estrutura replicados para esta conexão!");
+      setTemplateModalSessionId(null);
+      await Promise.all([fetchAgentsList(), fetchAdminConnectionsMeta()]);
+    } catch (err: any) {
+      notify.error(err?.message || "Erro ao aplicar molde no WhatsApp.");
+    } finally {
+      setIsApplyingTemplate(false);
+    }
+  };
 
   const handleOpenSwitchAttendant = (session: Session) => {
     navigate(`/attendants?sessionId=${encodeURIComponent(session.id)}`);
@@ -235,6 +323,12 @@ export default function Connections() {
   }, [storeSessions, allAgents]);
 
   const safeSessions = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
+  const isAtNumberLimit = numberLimit !== null && safeSessions.length >= numberLimit;
+  useEffect(() => {
+    let active = true;
+    void apiService.getCompanyEntitlements().then((result) => { if (active) setNumberLimit(result.numberLimit); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const sessionsRef = useRef<Session[]>(safeSessions);
   const creatingSessionsRef = useRef<Set<string>>(new Set());
 
@@ -249,18 +343,18 @@ export default function Connections() {
     setIsHistoryModalOpen(true);
   }, [activeSession, safeSessions]);
 
-  // Auto-open modal when connection connects
+  // Auto-close modal when connection connects
   useEffect(() => {
     safeSessions.forEach((s) => {
       const prev = prevSessionStatusesRef.current[s.id];
       if (prev && (prev === "connecting" || prev === "qr") && s.status === "connected") {
-        handleOpenHistoryModal(s.id, 'history');
         setIsActivationDialogOpen(false);
         setShowQRModal(false);
+        setActiveModalSessionId(null);
       }
       prevSessionStatusesRef.current[s.id] = s.status;
     });
-  }, [safeSessions, handleOpenHistoryModal]);
+  }, [safeSessions]);
  
   const [isLogsDialogOpen, setIsLogsDialogOpen] = useState(false);
   const [logsSessionId, setLogsSessionId] = useState<string | null>(null);
@@ -413,6 +507,10 @@ export default function Connections() {
   }, [loadSessions]);
 
   const handleCreateSession = async () => {
+    if (isAtNumberLimit) {
+      notify.error("O limite de números WhatsApp do pacote foi atingido.");
+      return;
+    }
     const rawSessionName = newSessionName.trim();
     if (!rawSessionName || isCreating) return;
 
@@ -529,11 +627,13 @@ export default function Connections() {
 
     try {
       // createSession points to /session/start, bypassing the forceNew: true destruction of /reconnect
+      setActiveModalSessionId(normalizedId);
+      setIsActivationDialogOpen(true);
+      setShowQRModal(true);
       const response = await apiService.createSession(sessionId);
       const qr = extractQrPayload(response as SessionEventPayload);
       if (qr) {
         useAppStore.getState().setLastQr(sessionId, qr);
-        setShowQRModal(true);
       }
       useAppStore.getState().upsertSession(
         backendNormalizeSession({ id: sessionId, status: qr ? "qr" : "connecting" })
@@ -607,7 +707,10 @@ export default function Connections() {
         `/api/outbound-queue/session/${encodeURIComponent(sessionId)}/automations`,
         "GET",
       );
-      setReviewItems(Array.isArray(response?.items) ? response.items : []);
+      const nextItems = Array.isArray(response?.items) ? response.items : [];
+      setReviewItems(nextItems);
+      const visibleContactKeys = new Set(groupSessionAutomations(nextItems).map((contact) => contact.key));
+      setSelectedReviewContactKeys((current) => current.filter((key) => visibleContactKeys.has(key)));
     } catch (error) {
       setReviewError(error instanceof Error ? error.message : "Falha ao carregar as pendências deste número.");
     } finally {
@@ -658,14 +761,14 @@ export default function Connections() {
     setReactivatingSessionId(normalizeSessionName(sessionId));
     setReviewError(null);
     try {
-      const response = await requestApiEndpoint<{ resumed: { queueItems: number; campaigns: number } }>(
+      const response = await requestApiEndpoint<{ resumed: { queueItems: number; campaigns: number; followups?: number } }>(
         `/api/outbound-queue/session/${encodeURIComponent(sessionId)}/resume`,
         "POST",
       );
-      const { queueItems = 0, campaigns = 0 } = response?.resumed || {};
-      notify.success(queueItems || campaigns
-        ? `Reativados: ${queueItems} tarefas e ${campaigns} campanhas.`
-        : "Não há tarefas ou campanhas pausadas para este número.");
+      const { queueItems = 0, campaigns = 0, followups = 0 } = response?.resumed || {};
+      notify.success(queueItems || campaigns || followups
+        ? `Reativados: ${queueItems} tarefas, ${campaigns} campanhas e ${followups} follow-ups.`
+        : "Não há tarefas, campanhas ou follow-ups pausados para este número.");
       setReviewSessionId(null);
       setReviewItems([]);
     } catch (error) {
@@ -734,7 +837,7 @@ export default function Connections() {
         subtitle="Gerencie suas sessões oficiais de WhatsApp em tempo real"
         actions={
           <>
-            <Button size="sm" className="rounded-xl shadow-glow" onClick={() => setIsActivationDialogOpen(true)}>
+            <Button size="sm" className="rounded-xl shadow-glow" onClick={() => setIsActivationDialogOpen(true)} disabled={isAtNumberLimit} title={isAtNumberLimit ? "Limite do pacote atingido" : "Nova conexão WhatsApp"}>
               <Plus weight="bold" className="h-4 w-4" />
               Nova Conexão
             </Button>
@@ -766,7 +869,7 @@ export default function Connections() {
                     title="Nenhuma sessão criada"
                     description="Crie a primeira sessão oficial do WhatsApp para habilitar QR, reconnect e realtime dentro do runtime consolidado."
                     action={
-                      <Button className="rounded-xl shadow-glow" onClick={() => setIsActivationDialogOpen(true)}>
+                      <Button className="rounded-xl shadow-glow" onClick={() => setIsActivationDialogOpen(true)} disabled={isAtNumberLimit}>
                         Criar primeira sessão
                       </Button>
                     }
@@ -883,17 +986,15 @@ export default function Connections() {
                           {session.linkedAgent ? (
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2.5 min-w-0">
-                                <img
-                                  src={session.linkedAgent.avatar || "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png"}
-                                  alt={session.linkedAgent.name}
-                                  className="h-8 w-8 rounded-full border border-emerald-500/40 object-contain bg-background shrink-0"
-                                  onError={(e) => {
-                                    (e.target as HTMLImageElement).src = "/assets/avatar_factory/catalog/sprite_r2_c1_clean.png";
-                                  }}
+                                <AgentAvatarPortrait
+                                  avatarConfig={session.linkedAgent.avatarConfig}
+                                  name={session.linkedAgent.name}
+                                  state={session.linkedAgent.active ? "WORKING" : "IDLE"}
+                                  className="h-8 w-8 rounded-full border border-emerald-500/40 bg-background"
                                 />
                                 <div className="min-w-0">
                                   <p className="text-xs font-bold text-foreground truncate">{session.linkedAgent.name}</p>
-                                  <p className="text-[10px] text-emerald-400 truncate font-medium">{session.linkedAgent.role || "Especialista em Vendas"}</p>
+                                  <p className="text-[10px] text-emerald-400 truncate font-medium">{session.linkedAgent.role || "Função não definida"}</p>
                                 </div>
                               </div>
 
@@ -942,6 +1043,44 @@ export default function Connections() {
                           )}
                         </div>
 
+                        {isAdmin && (
+                          <div
+                            className="p-2.5 rounded-xl border border-border/50 bg-background/40 space-y-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                                Dono
+                              </span>
+                              <select
+                                aria-label={`Dono do WhatsApp ${session.name || session.id}`}
+                                value={overviewBySessionId[session.id]?.ownerUserId ?? ""}
+                                disabled={updatingOwnerSessionId === session.id}
+                                onChange={(e) => void handleChangeConnectionOwner(session.id, e.target.value)}
+                                className="h-7 flex-1 min-w-0 rounded-lg border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                              >
+                                <option value="">Sem dono definido</option>
+                                {adminUsers.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.username} ({u.role})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={allAgents.length === 0}
+                              onClick={() => handleOpenTemplateModal(session.id)}
+                              className="w-full h-7 rounded-lg text-[11px] gap-1.5 border-emerald-500/30 text-emerald-300 bg-emerald-500/5 hover:bg-emerald-500/15"
+                            >
+                              <ArrowsLeftRight className="h-3.5 w-3.5" />
+                              <span>Usar atendente como molde</span>
+                            </Button>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           <Button 
                             variant="default" 
@@ -979,6 +1118,22 @@ export default function Connections() {
                           
                           {session.status === "connected" ? (
                             <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 rounded-xl px-2.5 gap-1.5 text-[11px] border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const el = document.getElementById("webbridge-card-section");
+                                if (el) {
+                                  el.scrollIntoView({ behavior: 'smooth' });
+                                }
+                              }}
+                              title="Visualizar e gerenciar a Conexão 2 WebBridge (Commerce Engine)"
+                            >
+                              <WhatsappLogo className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>Web Bridge</span>
+                            </Button>
                             <Button
                               variant="outline"
                               size="sm"
@@ -1058,6 +1213,9 @@ export default function Connections() {
                     </Card>
                   );
                 })}
+
+                {/* 2ª Conexão: WebBridge Companion para Catálogo e Comércio Oficial */}
+                <WebBridgeCard sessionId="main" />
               </div>
             }
           />
@@ -1109,6 +1267,8 @@ export default function Connections() {
                 const followupsSent = contact.items.reduce((maximum, item) => Math.max(maximum, Number(item.followupsSent || 0)), 0);
                 const sources = Array.from(new Set(contact.items.flatMap((item) => item.sources || []).filter(Boolean)));
                 const campaignStates = Array.from(new Set(contact.items.flatMap((item) => item.campaignStates || []).filter(Boolean)));
+                const hasFollowup = sources.includes("Follow-up IA");
+                const hasTask = sources.some((source) => source !== "Campanha" && source !== "Follow-up IA");
                 const busy = contactActionKey === contact.key;
                 const selected = selectedReviewContactKeys.includes(contact.key);
                 return (
@@ -1126,8 +1286,8 @@ export default function Connections() {
                         <div className="truncate text-xs text-muted-foreground">{contact.phone || "Telefone indisponível"}</div>
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {campaignStates.map((state) => <Badge key={state} variant="secondary" className="text-[10px]">Campanha: {state}</Badge>)}
-                          <span className="self-center text-[10px] text-muted-foreground">Follow-ups enviados: {followupsSent}</span>
-                          <span className="self-center text-[10px] text-muted-foreground">Tentativas da tarefa: {queueAttempts}</span>
+                          <span className="self-center text-[10px] text-muted-foreground">Follow-ups enviados: {hasFollowup ? followupsSent : "—"}</span>
+                          <span className="self-center text-[10px] text-muted-foreground">Tentativas da tarefa: {hasTask ? queueAttempts : "—"}</span>
                           <span className="self-center text-[10px] text-muted-foreground">Origem: {sources.join(", ") || "—"}</span>
                         </div>
                       </div>
@@ -1154,7 +1314,7 @@ export default function Connections() {
                 const selectedContacts = groupSessionAutomations(reviewItems)
                   .filter((contact) => selectedReviewContactKeys.includes(contact.key))
                   .map((contact) => ({ id: contact.items.find((item) => item.conversationId)?.conversationId || contact.phone, name: contact.name, phone: contact.phone }));
-                navigate("/campaigns", { state: { reactivationContacts: selectedContacts } });
+                navigate("/campaigns", { state: { reactivationContacts: selectedContacts, reactivationSessionId: reviewSessionId } });
                 setReviewSessionId(null);
               }}
             >
@@ -1216,7 +1376,7 @@ export default function Connections() {
                   {sessionNameError && <p className="text-xs text-destructive">{sessionNameError}</p>}
                 </div>
 
-                <Button className="w-full gap-2 rounded-xl" onClick={() => void handleCreateSession()} disabled={!newSessionName.trim() || isCreating}>
+                <Button className="w-full gap-2 rounded-xl" onClick={() => void handleCreateSession()} disabled={!newSessionName.trim() || isCreating || isAtNumberLimit}>
                   {isCreating ? <Spinner weight="bold" className="h-4 w-4 animate-spin" /> : <QrCode weight="bold" className="h-4 w-4" />}
                   {createStatus === "success" ? "Sessão criada" : createStatus === "error" ? "Falha na criação" : isCreating ? "Criando sessão..." : "Gerar QR oficial"}
                 </Button>
@@ -1225,12 +1385,22 @@ export default function Connections() {
               isQrModalVisible && (
                 <div className="space-y-4 rounded-2xl border border-border/70 bg-background/50 p-4 text-center">
                   {showQrImage ? (
-                    <div className="qr-container mx-auto w-fit">
+                    <div className="qr-container mx-auto w-fit relative inline-flex items-center justify-center p-3 bg-white rounded-2xl shadow-xl border border-border">
                       <img
                         src={currentQrImage ?? undefined}
                         alt="QR Code da sessão WhatsApp"
-                        className="mx-auto block h-[260px] w-[260px] rounded-xl border border-border"
+                        className="mx-auto block h-[260px] w-[260px] rounded-xl object-contain"
                       />
+                      {/* Logo ZAI centralizado no meio do QR Code (Black and White) */}
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <div className="h-14 w-14 rounded-2xl bg-white shadow-xl border-2 border-black/85 p-1.5 flex items-center justify-center">
+                          <BrandLogo
+                            size={38}
+                            variant="bw"
+                            className="object-contain"
+                          />
+                        </div>
+                      </div>
                     </div>
                   ) : (
                     <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs text-muted-foreground flex flex-col items-center justify-center min-h-[260px] gap-3">
@@ -1254,18 +1424,18 @@ export default function Connections() {
                 </div>
               )
             )}
-            {activeModalSessionId && currentQrSession?.status === 'connected' && <div className="space-y-3 rounded-2xl border border-primary/30 bg-primary/5 p-4">
-              <p className="font-semibold text-primary">WhatsApp conectado. Preparando histórico e memória.</p>
-              <p className="text-sm text-muted-foreground">{onboardingStatus ? `${onboardingStatus.imported.toLocaleString('pt-BR')} de ${onboardingStatus.total.toLocaleString('pt-BR')} mensagens importadas` : 'Aguardando o primeiro lote do WhatsApp...'}</p>
-              <div className="h-2 rounded-full bg-muted overflow-hidden"><div className="h-full bg-primary transition-all" style={{ width: `${onboardingStatus?.total ? Math.min(100, onboardingStatus.imported / onboardingStatus.total * 100) : 0}%` }} /></div>
-              <p className="text-xs text-muted-foreground">{onboardingStatus?.pending || 0} mensagens aguardando. Você pode acompanhar o progresso ou abrir o painel completo.</p>
-              <div className="grid grid-cols-3 gap-2">
-                <Button variant="outline" className="h-auto min-h-16 flex-col gap-1 text-xs" onClick={() => chooseOnboardingMode('manual')}><PencilSimple className="h-6 w-6" />Manual</Button>
-                <Button variant="outline" className="h-auto min-h-16 flex-col gap-1 text-xs" onClick={() => chooseOnboardingMode('prompt')}><Sparkle className="h-6 w-6" />Com IA</Button>
-                <Button variant="outline" className="h-auto min-h-16 flex-col gap-1 text-xs" onClick={() => chooseOnboardingMode('history')}><Chats className="h-6 w-6" />Conversas</Button>
+            {activeModalSessionId && currentQrSession?.status === 'connected' && (
+              <div className="space-y-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">
+                  <CheckCircle className="h-6 w-6" />
+                </div>
+                <p className="font-semibold text-emerald-400">WhatsApp Conectado com Sucesso!</p>
+                <p className="text-xs text-muted-foreground">Sessão ativa e sincronizada em segundo plano.</p>
+                <Button variant="default" className="w-full rounded-xl" onClick={() => { setIsActivationDialogOpen(false); setActiveModalSessionId(null); }}>
+                  Concluir
+                </Button>
               </div>
-              <Button variant="default" className="w-full shadow-glow" onClick={() => chooseOnboardingMode('history')}>Abrir Central de IA & Histórico</Button>
-            </div>}
+            )}
           </div>
         </DialogContent>
       </Dialog>
@@ -1446,6 +1616,77 @@ export default function Connections() {
             requestedMode={historyModalMode}
             onClose={() => setIsHistoryModalOpen(false)}
           />
+        </DialogContent>
+      </Dialog>
+
+      {/* ============ MODAL: USAR ATENDENTE COMO MOLDE ============ */}
+      <Dialog
+        open={Boolean(templateModalSessionId)}
+        onOpenChange={(open) => {
+          if (!open) setTemplateModalSessionId(null);
+        }}
+      >
+        <DialogContent className="max-w-md border-border/80 bg-card/95 backdrop-blur-xl rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="font-display text-base">Usar atendente como molde</DialogTitle>
+            <DialogDescription className="text-xs">
+              Cria uma cópia independente do atendente escolhido para este WhatsApp.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="template-source-agent" className="text-xs font-semibold">
+                Atendente molde
+              </Label>
+              <select
+                id="template-source-agent"
+                value={templateSourceKey}
+                onChange={(e) => setTemplateSourceKey(e.target.value)}
+                className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+              >
+                {allAgents.map((ag: any) => (
+                  <option key={ag.key} value={ag.key}>
+                    {ag.name} {ag.role ? `(${ag.role})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-border/60 bg-background/40 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={templateCopyStore}
+                onChange={(e) => setTemplateCopyStore(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-border text-emerald-500 focus:ring-emerald-500 cursor-pointer"
+              />
+              <span className="text-xs space-y-0.5">
+                <span className="font-semibold text-foreground block">Copiar loja também</span>
+                <span className="text-[11px] text-muted-foreground block">
+                  Clona a loja vinculada ao molde e todos os seus produtos para este novo WhatsApp.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setTemplateModalSessionId(null)}
+              className="rounded-xl text-xs"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={!templateSourceKey || isApplyingTemplate}
+              onClick={() => void handleConfirmApplyTemplate()}
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+            >
+              {isApplyingTemplate ? "Aplicando molde..." : "Replicar para este WhatsApp"}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

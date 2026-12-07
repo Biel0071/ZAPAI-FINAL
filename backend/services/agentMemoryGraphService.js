@@ -542,6 +542,9 @@ async function learnFromInteraction({
 
   // Persiste nós individualmente para garantir atualização de peso e compatibilidade com o pool
   for (const [nodeKey, nodeType, label, content, searchable, properties] of nodes) {
+    const scopedProperties = activeSessionId
+      ? { ...(properties || {}), sessionId: String(activeSessionId) }
+      : (properties || {});
     await query(`
       INSERT INTO agent_memory_nodes (company_id, agent_key, node_key, node_type, label, content, searchable_text, properties, weight, created_at, last_seen_at)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, 1, $9, $9)
@@ -549,7 +552,7 @@ async function learnFromInteraction({
         SET content = EXCLUDED.content, searchable_text = EXCLUDED.searchable_text,
             properties = EXCLUDED.properties, weight = LEAST(100, agent_memory_nodes.weight + 1),
             last_seen_at = EXCLUDED.last_seen_at
-    `, [cleanCompany, normalizedAgent, nodeKey, nodeType, label, content, searchable, JSON.stringify(properties || {}), now]);
+    `, [cleanCompany, normalizedAgent, nodeKey, nodeType, label, content, searchable, JSON.stringify(scopedProperties), now]);
   }
 
   // Persiste nós de conceito
@@ -703,13 +706,16 @@ async function getGraphSnapshot(agentKey, companyId = 'default', limit = 50, ses
   const cleanCompany = String(companyId || 'default').trim();
   const normalizedAgent = normalizeKey(agentKey, 'agent');
 
-  // Assegura bootstrapping inicial em background sem travar requisições de snapshot
-  setImmediate(() => {
-    bootstrapAgentMemoryGraph({ agentKey: normalizedAgent, companyId: cleanCompany }).catch(() => {});
-  });
-
-  const sessionFilter = sessionId ? "AND (properties->>'sessionId' = $4 OR properties->>'sessionId' IS NULL OR node_type = 'agent')" : "";
+  // Nodes without explicit scope may contain legacy contact/conversation data.
+  // Hide them in a session view instead of treating missing scope as shared data.
+  const sessionFilter = sessionId ? "AND (properties->>'sessionId' = $4 OR node_type = 'agent')" : "";
   const params = sessionId ? [cleanCompany, normalizedAgent, limit, sessionId] : [cleanCompany, normalizedAgent, limit];
+
+  if (!sessionId) {
+    setImmediate(() => {
+      bootstrapAgentMemoryGraph({ agentKey: normalizedAgent, companyId: cleanCompany }).catch(() => {});
+    });
+  }
 
   const [nodesResult, edgesResult, statsResult] = await Promise.all([
     query(`
@@ -723,9 +729,20 @@ async function getGraphSnapshot(agentKey, companyId = 'default', limit = 50, ses
       SELECT source_key, target_key, relation, weight
       FROM agent_memory_edges
       WHERE company_id = $1 AND agent_key = $2
+        ${sessionId ? `AND EXISTS (
+          SELECT 1 FROM agent_memory_nodes n
+          WHERE n.company_id = agent_memory_edges.company_id AND n.agent_key = agent_memory_edges.agent_key
+            AND n.node_key = agent_memory_edges.source_key
+            AND (n.properties->>'sessionId' = $4 OR n.node_type = 'agent')
+        ) AND EXISTS (
+          SELECT 1 FROM agent_memory_nodes n
+          WHERE n.company_id = agent_memory_edges.company_id AND n.agent_key = agent_memory_edges.agent_key
+            AND n.node_key = agent_memory_edges.target_key
+            AND (n.properties->>'sessionId' = $4 OR n.node_type = 'agent')
+        )` : ''}
       ORDER BY weight DESC, last_seen_at DESC
       LIMIT $3
-    `, [cleanCompany, normalizedAgent, limit * 3]),
+    `, params),
     query(`
       SELECT 
         COUNT(*) FILTER (WHERE node_type = 'episode')::int AS episodes,
@@ -740,7 +757,8 @@ async function getGraphSnapshot(agentKey, companyId = 'default', limit = 50, ses
         COUNT(*)::int AS total
       FROM agent_memory_nodes
       WHERE company_id = $1 AND agent_key = $2
-    `, [cleanCompany, normalizedAgent]),
+        ${sessionId ? "AND (properties->>'sessionId' = $3 OR node_type = 'agent')" : ''}
+    `, sessionId ? [cleanCompany, normalizedAgent, sessionId] : [cleanCompany, normalizedAgent]),
   ]);
 
   const rawNodes = nodesResult.rows || [];
@@ -924,10 +942,249 @@ async function getGraphStats(companyId = 'default') {
   };
 }
 
+async function learnSharedCompanyMemory({
+  companyId = 'default',
+  storeId = null,
+  agentKey = 'agent',
+  agentName = '',
+  message = '',
+  reply = '',
+  catalogPricing = null,
+} = {}) {
+  const cleanCompany = String(companyId || '').trim();
+  const cleanMsg = safe(message);
+  if (!cleanCompany || cleanMsg.length < 4) return { stored: 0 };
+
+  let evolutionSvc = null;
+  try {
+    evolutionSvc = require('./aiMemoryEvolutionService');
+  } catch (_) {
+    return { stored: 0 };
+  }
+
+  const normalizedAgent = normalizeKey(agentKey || agentName, 'agent');
+  const candidates = [];
+
+  if (Array.isArray(catalogPricing?.matchedItems)) {
+    for (const item of catalogPricing.matchedItems.slice(0, 2)) {
+      if (!item?.name) continue;
+      candidates.push({
+        category: 'products',
+        nodeType: 'product',
+        memoryLayer: 'products',
+        title: `Produto procurado: ${String(item.name).slice(0, 80)}`,
+        content: `Clientes consultaram ${item.name} (${item.unit || 'un'}) no catálogo da loja.`,
+      });
+    }
+  }
+
+  if (Array.isArray(catalogPricing?.ambiguousMatches)) {
+    for (const amb of catalogPricing.ambiguousMatches.slice(0, 1)) {
+      const label = amb?.group || amb?.query || '';
+      if (!label) continue;
+      candidates.push({
+        category: 'products',
+        nodeType: 'product',
+        memoryLayer: 'products',
+        title: `Variações consultadas: ${String(label).slice(0, 80)}`,
+        content: `Clientes pediram opções de ${label} — confirmar especificação antes de fechar.`,
+      });
+    }
+  }
+
+  if (Array.isArray(catalogPricing?.missingItems)) {
+    for (const missing of catalogPricing.missingItems.slice(0, 1)) {
+      const cleanMissing = safe(missing);
+      if (!cleanMissing) continue;
+      candidates.push({
+        category: 'objections',
+        nodeType: 'objection',
+        memoryLayer: 'patterns',
+        title: `Item fora do catálogo: ${cleanMissing.slice(0, 80)}`,
+        content: `Cliente procurou "${cleanMissing}" que exige verificação humana no balcão.`,
+      });
+    }
+  }
+
+  if (candidates.length < 3) {
+    const lower = cleanMsg.toLowerCase();
+    if (/pix|cart[aã]o|parcel|boleto/.test(lower)) {
+      candidates.push({
+        category: 'preferences',
+        nodeType: 'preference',
+        memoryLayer: 'customer',
+        title: 'Consulta de pagamento (Pix/Cartão)',
+        content: 'Clientes frequentemente validam opções de Pix e parcelamento no cartão antes do fechamento.',
+      });
+    } else if (/entrega|frete|cep|bairro|retira/.test(lower)) {
+      candidates.push({
+        category: 'insights',
+        nodeType: 'topic',
+        memoryLayer: 'operational',
+        title: 'Consulta de entrega e frete',
+        content: 'Clientes consultam condições de frete/prazo por bairro e opção de retirada.',
+      });
+    }
+  }
+
+  const limited = candidates.slice(0, 3);
+  if (limited.length === 0) return { stored: 0 };
+
+  let stored = 0;
+  const provenance = JSON.stringify({
+    source: 'auto_conversation_evolution',
+    agentKey: normalizedAgent,
+    storeId: storeId || null,
+    verified: false,
+  });
+
+  for (const item of limited) {
+    const check = evolutionSvc.sanitizeMemoryCandidate({
+      category: item.category,
+      title: item.title,
+      content: item.content,
+      sourceRole: 'customer',
+      isUntrustedCustomer: true,
+    });
+    if (!check.allowed) continue;
+
+    const nodeKey = `shared:${check.category}:${normalizeKey(check.title, 'item')}`;
+    const props = JSON.stringify({
+      storeId: storeId || null,
+      lastAgentKey: normalizedAgent,
+      category: check.category,
+      sharedSystem: true,
+      sampleReplyPreview: safe(reply).slice(0, 120),
+    });
+
+    try {
+      await query(
+        `INSERT INTO agent_memory_nodes (
+          company_id, agent_key, memory_scope, node_key, node_type, category,
+          label, content, searchable_text, properties, provenance,
+          weight, occurrences, confidence, status, memory_layer, created_at, last_seen_at, updated_at
+        ) VALUES (
+          $1, '_system_', 'company_shared', $2, $3, $4,
+          $5, $6, $7, $8::jsonb, $9::jsonb,
+          1, 1, 0.78, 'active', $10, NOW(), NOW(), NOW()
+        )
+        ON CONFLICT (company_id, agent_key, node_key) DO UPDATE SET
+          label = EXCLUDED.label,
+          content = EXCLUDED.content,
+          searchable_text = EXCLUDED.searchable_text,
+          properties = agent_memory_nodes.properties || EXCLUDED.properties,
+          weight = LEAST(100, agent_memory_nodes.weight + 1),
+          occurrences = COALESCE(agent_memory_nodes.occurrences, 1) + 1,
+          status = 'active',
+          last_seen_at = NOW(),
+          updated_at = NOW()`,
+        [
+          cleanCompany,
+          nodeKey,
+          item.nodeType || 'evolution_insight',
+          check.category,
+          check.title,
+          check.content,
+          `${check.title} ${check.content} ${check.category}`,
+          props,
+          provenance,
+          item.memoryLayer || 'experience',
+        ]
+      );
+      stored += 1;
+    } catch (_) {
+      // Non-fatal persistence
+    }
+  }
+
+  return { stored };
+}
+
+async function recallDualEvolutionaryMemory({
+  companyId = 'default',
+  agentKey = '',
+  storeId = null,
+  message = '',
+  limitPerLayer = 3,
+} = {}) {
+  const cleanCompany = String(companyId || '').trim();
+  if (!cleanCompany) {
+    return { companyShared: [], agentLearnings: [], combinedPrompt: '' };
+  }
+  const normalizedAgent = normalizeKey(agentKey || 'agent', 'agent');
+  const limit = Math.max(1, Math.min(5, Number(limitPerLayer) || 3));
+  const cleanStoreId = storeId ? String(storeId).trim() : null;
+  const msgWords = extractConcepts(safe(message)).slice(0, 4);
+
+  let companyShared = [];
+  let agentLearnings = [];
+
+  try {
+    const sharedRes = await query(
+      `SELECT label, content, weight
+       FROM agent_memory_nodes
+       WHERE company_id = $1
+         AND memory_scope = 'company_shared'
+         AND COALESCE(status, 'active') = 'active'
+         AND ($2::text IS NULL OR COALESCE(properties->>'storeId', '') IN ('', $2))
+       ORDER BY weight DESC, last_seen_at DESC
+       LIMIT $3`,
+      [cleanCompany, cleanStoreId, limit * 2]
+    );
+    const scoredShared = (sharedRes.rows || []).map((row) => {
+      const txt = `${row.label || ''} ${row.content || ''}`.toLowerCase();
+      const hits = msgWords.filter((w) => txt.includes(w)).length;
+      return { text: safe(row.content || row.label), score: hits * 4 + Number(row.weight || 1) };
+    }).sort((a, b) => b.score - a.score).slice(0, limit);
+    companyShared = scoredShared.map((r) => r.text).filter(Boolean);
+  } catch (_) {}
+
+  try {
+    const agentRes = await query(
+      `SELECT label, content, weight
+       FROM agent_memory_nodes
+       WHERE company_id = $1
+         AND agent_key = $2
+         AND COALESCE(memory_scope, 'agent') <> 'company_shared'
+         AND COALESCE(status, 'active') = 'active'
+         AND node_type IN ('evolution_insight', 'learned_pattern', 'topic', 'preference', 'objection', 'product', 'commercial_rule', 'pricing_condition')
+       ORDER BY weight DESC, last_seen_at DESC
+       LIMIT $3`,
+      [cleanCompany, normalizedAgent, limit * 2]
+    );
+    const scoredAgent = (agentRes.rows || []).map((row) => {
+      const txt = `${row.label || ''} ${row.content || ''}`.toLowerCase();
+      const hits = msgWords.filter((w) => txt.includes(w)).length;
+      return { text: safe(row.content || row.label), score: hits * 4 + Number(row.weight || 1) };
+    }).sort((a, b) => b.score - a.score).slice(0, limit);
+    agentLearnings = scoredAgent.map((r) => r.text).filter(Boolean);
+  } catch (_) {}
+
+  const blocks = [];
+  if (companyShared.length > 0) {
+    blocks.push(`Sistema/Loja: ${companyShared.map((s) => s.slice(0, 75)).join(' | ')}`);
+  }
+  if (agentLearnings.length > 0) {
+    blocks.push(`Atendente: ${agentLearnings.map((s) => s.slice(0, 75)).join(' | ')}`);
+  }
+  let combinedPrompt = blocks.join('\n');
+  if (combinedPrompt.length > 240) {
+    combinedPrompt = `${combinedPrompt.slice(0, 237).trim()}...`;
+  }
+
+  return {
+    companyShared,
+    agentLearnings,
+    combinedPrompt,
+  };
+}
+
 module.exports = {
   bootstrapAgentMemoryGraph,
   learnFromInteraction,
+  learnSharedCompanyMemory,
   recallRelevantMemory,
+  recallDualEvolutionaryMemory,
   getGraphSnapshot,
   extractInsightsForEvolution,
   getGraphStats,

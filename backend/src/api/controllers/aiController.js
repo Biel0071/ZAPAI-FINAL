@@ -161,12 +161,54 @@ async function getAiLogs(req, res) {
   }
 }
 
+function resolveVerifiedCompanyId(req, res) {
+  const companyId = String(
+    req?.authTenantId ||
+    req?.auth?.tenantId ||
+    req?.auth?.companyId ||
+    req?.user?.companyId ||
+    ''
+  ).trim();
+  if (!companyId) {
+    if (res && !res.headersSent) {
+      res.status(401).json({ success: false, error: 'Autenticação da empresa obrigatória.' });
+    }
+    return null;
+  }
+  return companyId;
+}
+
 async function getAiMetrics(req, res) {
   try {
-    if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const store = getStore(req);
     const sessionId = req.query.sessionId || req.query.session_id || null;
-    const metrics = await aiLogService.getMetrics(store, sessionId, req.authTenantId);
+    const startDate = req.query.startDate || req.query.start || null;
+    const endDate = req.query.endDate || req.query.end || null;
+    const datePreset = req.query.datePreset || req.query.period || ((startDate || endDate) ? 'custom' : 'today');
+    const agentKey = req.query.agentKey || req.query.agent || null;
+
+    const metrics = await aiLogService.getMetrics(store, sessionId, companyId, {
+      datePreset,
+      startDate,
+      endDate,
+      agentKey,
+    });
+
+    let providerLabel = metrics.providerLabel || null;
+    if (!providerLabel) {
+      try {
+        const aiService = require('../../../services/ai.service');
+        const integration = await aiService.getAIIntegrationStatus(store, companyId);
+        if (integration?.provider) {
+          providerLabel = aiLogService.formatProviderLabel(integration.provider);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
     let conversationsToday = 0;
     let leadsToday = 0;
     let totalConversations = 0;
@@ -178,7 +220,7 @@ async function getAiMetrics(req, res) {
            COUNT(*)::int AS total_conversations
          FROM conversations
          WHERE company_id = $1 AND ($2::text IS NULL OR session_id = $2)`,
-        [req.authTenantId, sessionId]
+        [companyId, sessionId && sessionId !== 'all' ? sessionId : null]
       );
       if (convRes?.rows?.[0]) {
         conversationsToday = Number(convRes.rows[0].conversations_today ?? 0);
@@ -193,6 +235,7 @@ async function getAiMetrics(req, res) {
       leadsToday,
       totalConversations,
       ...metrics,
+      providerLabel: providerLabel || 'Provedor ZAI / API Platform',
     });
   } catch (error) {
     return res.status(500).json({ error: error.message || 'Failed to fetch AI metrics.' });
@@ -258,23 +301,50 @@ async function testReply(req, res) {
       } catch (_) {}
     }
     const store = getStore(req);
-    const result = await testAIConnection({
-      store,
-      companyId: req.authTenantId,
-      sessionId: req.body?.sessionId,
-      providerId: req.body?.providerId,
-      model: req.body?.model,
-      message: req.body?.message,
-      prompt: req.body?.prompt,
-      agentKey: req.body?.agentKey,
-      agentName: req.body?.agentName,
-      agent: req.body?.agent,
-      temperature: req.body?.temperature,
-      responseStyle: req.body?.responseStyle || req.body?.agent?.responseStyle,
-      history: req.body?.history,
-      maxWords: req.body?.maxWords || req.body?.agent?.maxWords,
-      timeoutMs: Number(req.body?.timeoutMs) || 90000,
-    });
+    const abortController = new AbortController();
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    let result;
+    try {
+      result = await testAIConnection({
+        store,
+        companyId: req.authTenantId,
+        userId,
+        role,
+        sessionId: req.body?.sessionId,
+        providerId: req.body?.providerId,
+        model: req.body?.model,
+        routingMode: req.body?.routingMode || req.body?.agent?.routingMode,
+        personalityPreset: req.body?.personalityPreset || req.body?.agent?.personalityPreset,
+        objective: req.body?.objective || req.body?.agent?.objective,
+        tone: req.body?.tone || req.body?.agent?.tone,
+        message: req.body?.message,
+        prompt: req.body?.prompt,
+        agentKey: req.body?.agentKey,
+        agentName: req.body?.agentName,
+        agent: req.body?.agent,
+        temperature: req.body?.temperature,
+        maxTokens: req.body?.maxTokens || req.body?.agent?.maxTokens,
+        responseStyle: req.body?.responseStyle || req.body?.agent?.responseStyle,
+        history: req.body?.history,
+        maxWords: req.body?.maxWords || req.body?.agent?.maxWords,
+        timeoutMs: Number(req.body?.timeoutMs) || 90000,
+        targetMaxLatencyMs: Number(req.body?.targetMaxLatencyMs) || 0,
+        clientSessionId: req.body?.clientSessionId || null,
+        abortSignal: abortController.signal,
+      });
+    } finally {
+      res.off('close', onClientClose);
+    }
+
+    if (res.writableEnded || result?.aborted) {
+      return undefined;
+    }
 
     const quotaInfo = isZai ? await zaiUsageService.getUsage({ companyId: req.authTenantId, userId, role }) : null;
 
@@ -285,9 +355,39 @@ async function testReply(req, res) {
         quotaInfo,
       },
       error: result.ok ? null : result.error || 'AI test failed.',
+      errorCode: result.errorCode || null,
+      requiresApiKey: Boolean(result.requiresApiKey),
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message || 'AI test failed.' });
+  }
+}
+
+async function compareBehaviorReplies(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  try {
+    const role = req.auth?.role || 'user';
+    const userId = req.auth?.sub || req.auth?.username || 'user';
+    const message = String(req.body?.message || '').trim();
+    if (!message) {
+      return res.status(400).json({ success: false, error: 'Pergunta de teste é obrigatória.' });
+    }
+    const store = getStore(req);
+    const { compareAgentBehaviors } = require('../../../services/ai.service');
+    const results = await compareAgentBehaviors({
+      store,
+      companyId: req.authTenantId,
+      userId,
+      role,
+      sessionId: req.body?.sessionId || null,
+      agentKey: req.body?.agentKey || null,
+      message,
+      history: Array.isArray(req.body?.history) ? req.body.history : [],
+      variants: Array.isArray(req.body?.variants) ? req.body.variants : [],
+    });
+    return res.status(200).json({ success: true, message, variants: results });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message || 'Falha ao comparar personalidades.' });
   }
 }
 
@@ -923,35 +1023,14 @@ async function testVoice(req, res) {
     }
 
     const audioGenerationService = require('../../../services/audioGenerationService');
-    const resolvedCompanyId = companyId || 'default';
-    
-    // Fetch default settings to get the Elevenlabs api key
-    let dbSettings = null;
-    try {
-      dbSettings = await audioGenerationService.getVoiceSettingsFromDb(resolvedCompanyId);
-    } catch (e) {
-      console.warn('[VOICE_TEST] Could not load DB voice settings:', e.message);
-    }
-
-    const apiKey = dbSettings?.apiKey || process.env.ELEVENLABS_API_KEY;
-    if (!apiKey) {
-      return res.status(400).json({ error: 'ElevenLabs API Key not configured. Please configure ElevenLabs integration in provider settings.' });
-    }
-
-    const customVoiceSettings = {
-      apiKey,
-      voiceId,
-      model: dbSettings?.model || 'eleven_multilingual_v2',
-      stability: dbSettings?.stability ?? 0.5,
-      similarityBoost: dbSettings?.similarityBoost ?? 0.75,
-      style: dbSettings?.style ?? 0.0,
-      useSpeakerBoost: dbSettings?.useSpeakerBoost ?? true,
-    };
+    const resolvedCompanyId = companyId || req.authTenantId || 'default';
 
     const result = await audioGenerationService.generateVoice({
       text,
       companyId: resolvedCompanyId,
-      customVoiceSettings,
+      customVoiceSettings: {
+        voiceId,
+      },
     });
 
     res.json({
@@ -959,6 +1038,14 @@ async function testVoice(req, res) {
       url: result.url,
     });
   } catch (err) {
+    if (err?.code === 'API_PLATFORM_KEY_REQUIRED' || err?.requiresApiKey) {
+      return res.status(400).json({
+        success: false,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+        error: err.message,
+      });
+    }
     console.error('[VOICE_TEST_ERROR]', err);
     res.status(500).json({ error: err.message });
   }
@@ -966,14 +1053,38 @@ async function testVoice(req, res) {
 
 async function transcribe(req, res) {
   try {
-    const { mediaUrl } = req.body;
+    const mediaUrl = req.body?.mediaUrl || req.body?.media_url || req.body?.url || req.body?.audioUrl || req.body?.path || req.body?.fileName;
     if (!mediaUrl) {
       return res.status(400).json({ error: 'URL do áudio não informada.' });
     }
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.body.companyId || 'default';
+    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.body?.companyId || 'default';
+    const messageId = req.body?.messageId || req.body?.message_id || null;
     const { transcribeAudio } = require('../../../services/ai.service');
     const text = await transcribeAudio({ mediaUrl, companyId });
-    return res.json({ text });
+
+    let savedMessage = null;
+    if (messageId && text && String(text).trim()) {
+      try {
+        const messageRepository = require('../../data/repositories/messageRepository');
+        savedMessage = await messageRepository.updateMessageAnalysis(
+          messageId,
+          { transcription: String(text).trim(), transcribedAt: new Date().toISOString() },
+          companyId
+        );
+        const io = req.app?.locals?.store?.io || global.io;
+        if (io && savedMessage) {
+          io.emit('message:updated', savedMessage);
+        }
+      } catch (persistErr) {
+        console.warn('[Transcription Controller] Non-fatal persistence error:', persistErr?.message || persistErr);
+      }
+    }
+
+    return res.json({
+      text,
+      messageId: savedMessage?.id || messageId || null,
+      saved: Boolean(savedMessage),
+    });
   } catch (error) {
     console.error('[Transcription Controller] Error:', error.message);
     return res.status(500).json({ error: error.message || 'Erro durante a transcrição do áudio.' });
@@ -982,9 +1093,10 @@ async function transcribe(req, res) {
 
 async function evolveAgent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { agentKey, instruction, apply = false, changes = null, sourceDescription = null } = req.body;
     const store = req.app.locals.store;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     
     const agentEvolutionService = require('../../../services/agentEvolutionService');
     
@@ -1013,14 +1125,15 @@ async function evolveAgent(req, res) {
     return res.json({ success: true, preview });
   } catch (err) {
     console.error('[evolveAgent_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function getAgentLearning(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
     
     const pending = await agentLearningRepo.getPendingEvents(key, companyId, 50);
@@ -1028,56 +1141,74 @@ async function getAgentLearning(req, res) {
     
     res.json({ success: true, pending, stats });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function answerLearningEvent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
-    const { answer } = req.body;
-    if (!answer) {
+    const { answer } = req.body || {};
+    if (!answer || !String(answer).trim()) {
       return res.status(400).json({ error: 'A resposta é obrigatória.' });
     }
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.answerEvent(id, answer);
+    const updated = await agentLearningRepo.answerEvent(id, String(answer).trim(), companyId);
+    if (!updated) {
+      return res.status(404).json({ error: 'Evento de aprendizado não encontrado nesta empresa.' });
+    }
     res.json({ success: true, event: updated });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function applyLearningAnswer(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
     const store = req.app.locals.store;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     
     const agentEvolutionService = require('../../../services/agentEvolutionService');
-    const result = await agentEvolutionService.learnFromAnswer(id, req.body.answer || '', store, companyId);
+    const result = await agentEvolutionService.learnFromAnswer(
+      id,
+      req.body?.answer || '',
+      store,
+      companyId,
+      req.body?.targetField || null
+    );
     
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('[applyLearningAnswer_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function ignoreLearningEvent(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { id } = req.params;
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.ignoreEvent(id);
+    const updated = await agentLearningRepo.ignoreEvent(id, companyId);
+    if (!updated) {
+      return res.status(404).json({ error: 'Evento de aprendizado não encontrado nesta empresa.' });
+    }
     res.json({ success: true, event: updated });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
 async function getAgentEvolution(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
     const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
     setImmediate(() => {
@@ -1231,15 +1362,16 @@ async function getAgentEvolution(req, res) {
 
 async function detectAgentGaps(req, res) {
   try {
+    const companyId = resolveVerifiedCompanyId(req, res);
+    if (!companyId) return;
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
     const agentEvolutionService = require('../../../services/agentEvolutionService');
     
     const createdCount = await agentEvolutionService.detectUnansweredQuestions(key, companyId);
     res.json({ success: true, createdCount });
   } catch (err) {
     console.error('[detectAgentGaps_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 }
 
@@ -1394,6 +1526,7 @@ module.exports = {
   getZaiUsage,
   rechargeZaiUsage,
   testReply,
+  compareBehaviorReplies,
   testProviders,
   refinePrompt,
   analyzeUploadedMedia,

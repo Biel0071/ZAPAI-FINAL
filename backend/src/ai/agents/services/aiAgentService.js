@@ -61,6 +61,9 @@ function normalizeAgent(agent = {}) {
     storeId: String(agent.storeId || agent.store_id || '').trim() || null,
     inheritStoreProfile: agent.inheritStoreProfile !== false,
     storeOverrides: typeof agent.storeOverrides === 'object' && agent.storeOverrides !== null ? agent.storeOverrides : {},
+    promptTemplate: typeof agent.promptTemplate === 'object' && agent.promptTemplate !== null
+      ? { id: String(agent.promptTemplate.id || ''), versionId: String(agent.promptTemplate.versionId || ''), version: Number(agent.promptTemplate.version) || null }
+      : null,
     segment: String(agent.segment || '').slice(0,200),
     serviceType: String(agent.serviceType || '').slice(0,200),
     name: String(agent.name || key).trim(),
@@ -123,12 +126,38 @@ function normalizeAgent(agent = {}) {
       ? agent.stats
       : {},
     isPlatformAssistant: Boolean(agent.isPlatformAssistant || key === 'zaibot'),
-    responseStyle: String(agent.responseStyle || 'short_natural').trim(),
-    tone: String(agent.tone || 'professional').trim(),
-    objective: String(agent.objective || '').trim(),
+    personalityPreset: (() => {
+      const { resolvePersonalityId } = require('../engine/agentBehaviorCompiler');
+      return resolvePersonalityId(agent.personalityPreset || agent.personality_preset, agent.tone, agent.personalityType);
+    })(),
+    responseStyle: String(agent.responseStyle || agent.response_style || 'balanced').trim(),
+    tone: String(agent.tone || 'acolhedor').trim(),
+    objective: (() => {
+      const { resolveObjectiveId } = require('../engine/agentBehaviorCompiler');
+      return resolveObjectiveId(agent.objective);
+    })(),
+    ...(String(agent.objective || '').trim().length > 64 || agent.customObjective
+      ? { customObjective: String(agent.customObjective || agent.objective || '').trim() }
+      : {}),
     temperature: typeof agent.temperature === 'number'
       ? agent.temperature
       : (isNaN(Number(agent.temperature)) ? 0.7 : Number(agent.temperature)),
+    maxTokens: Math.max(64, Number(agent.maxTokens || agent.max_tokens) || 600),
+    providerId: String(agent.providerId || agent.provider || agent.aiProvider || agent.ai_provider || 'zai').trim().toLowerCase(),
+    provider: String(agent.providerId || agent.provider || agent.aiProvider || agent.ai_provider || 'zai').trim().toLowerCase(),
+    modelId: String(agent.modelId || agent.model || agent.aiModel || agent.ai_model || 'auto').trim(),
+    model: String(agent.modelId || agent.model || agent.aiModel || agent.ai_model || 'auto').trim(),
+    routingMode: String(agent.routingMode || agent.routing_mode || 'AUTO').trim().toUpperCase(),
+    whatsappConnectionId: String(agent.whatsappConnectionId || agent.whatsapp_connection_id || (Array.isArray(agent.sessionIds) && agent.sessionIds[0]) || '').trim() || null,
+    systemPromptVersion: Math.max(1, Number(agent.systemPromptVersion || agent.system_prompt_version) || 1),
+    knowledgeConfiguration: typeof (agent.knowledgeConfiguration || agent.knowledge_configuration) === 'object' && (agent.knowledgeConfiguration || agent.knowledge_configuration) !== null
+      ? (agent.knowledgeConfiguration || agent.knowledge_configuration)
+      : { inheritStoreKnowledge: agent.inheritStoreProfile !== false, sharedCompanyScopes: ['commercial_rules', 'products', 'pricing_conditions'] },
+    enabledFeatures: typeof (agent.enabledFeatures || agent.enabled_features) === 'object' && (agent.enabledFeatures || agent.enabled_features) !== null
+      ? (agent.enabledFeatures || agent.enabled_features)
+      : { autoReply: agent.active !== false, mediaReplies: true, followUp: agent.followUp?.active !== false, memoryEvolution: true },
+    updatedBy: String(agent.updatedBy || agent.updated_by || '').trim() || null,
+    updatedAt: agent.updatedAt || new Date().toISOString(),
     sector: String(agent.sector || agent.role || '').trim(),
     avatar: String(agent.avatar || '').trim(),
     hours: String(agent.hours || '').trim(),
@@ -251,8 +280,8 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
         console.log(`[AI AGENT SERVICE] Found v1 agents config. Migrating to v2 for tenant: ${normalizedTenantId}`);
         parsed = JSON.parse(v1Row.value);
         shouldPersist = true;
-      } else if (normalizedTenantId === DEFAULT_TENANT_ID) {
-        // Fallback 2: seed only primary attendant Camila from disk if database has no configuration (default tenant only)
+      } else if (normalizedTenantId === DEFAULT_TENANT_ID && process.env.SEED_DEFAULT_CAMILA === 'true') {
+        // Seed Camila only when explicitly requested via SEED_DEFAULT_CAMILA=true on initial empty bootstrap
         console.log(`[AI AGENT SERVICE] No database agents config found. Seeding primary store attendant for tenant: ${normalizedTenantId}`);
         const defaultAgents = [];
         try {
@@ -273,7 +302,7 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
 
     const normalizedAgents = Array.isArray(parsed) ? parsed.map((agent) => normalizeAgent(agent)) : [];
     
-    // Ensure native ZAIBOT (System Assistant) and Camila (Sales Store Attendant) are always available for default tenant
+    // Ensure native ZAIBOT (System Assistant) is available for default tenant; never force-inject Camila if already configured
     if (normalizedTenantId === DEFAULT_TENANT_ID) {
       const hasZaibot = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'zaibot');
       if (!hasZaibot) {
@@ -286,15 +315,17 @@ async function hydrateFromSettings(tenantId = DEFAULT_TENANT_ID) {
         } catch (_) {}
       }
 
-      const hasCamila = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'camila');
-      if (!hasCamila) {
-        try {
-          const camilaObj = require('../agents/camilaAgent');
-          if (camilaObj) {
-            normalizedAgents.push(normalizeAgent(camilaObj));
-            shouldPersist = true;
-          }
-        } catch (_) {}
+      if (process.env.SEED_DEFAULT_CAMILA === 'true' && !row?.value) {
+        const hasCamila = normalizedAgents.some((a) => (a.key || '').toLowerCase() === 'camila');
+        if (!hasCamila) {
+          try {
+            const camilaObj = require('../agents/camilaAgent');
+            if (camilaObj) {
+              normalizedAgents.push(normalizeAgent(camilaObj));
+              shouldPersist = true;
+            }
+          } catch (_) {}
+        }
       }
     }
 
@@ -318,46 +349,93 @@ async function listAgents(tenantId = DEFAULT_TENANT_ID) {
   return getAgentsSync(tenantId);
 }
 
-async function mutateAgents(companyId, change, reason) {
+async function mutateAgents(companyId, change, reason, options = {}) {
   if (!companyId) throw new Error('Empresa obrigatória.');
-  const {pool}=require('../../../infrastructure/config/database');
-  const client=await pool.connect();
+  const { pool } = require('../../../infrastructure/config/database');
+  const actorName = String(options.actorName || options.actor?.username || options.actor?.name || 'system').slice(0, 120);
+  const changeScope = String(options.changeScope || reason || 'configuration').slice(0, 32);
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[settingsKey(companyId)]);
-    const row=(await client.query('SELECT value FROM system_settings WHERE key=$1 FOR UPDATE',[settingsKey(companyId)])).rows[0];
-    const all=row?.value ? JSON.parse(row.value) : [];
-    const result=await change(all,client);
-    await client.query(`INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()`,[settingsKey(companyId),JSON.stringify(all)]);
-    if(reason && result) for(const sessionId of result.sessionIds || []) {
-      await client.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,reason) VALUES($1,$2,$3,$4,$5)`,[companyId,sessionId,result.key,JSON.stringify(result),reason]);
-    }
-    await client.query('COMMIT'); resetCache(companyId);return result;
-  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
-}
-async function createAgent(payload={},tenantId) {
-  const unassignedDraft = payload.active === false && Array.isArray(payload.sessionIds) && payload.sessionIds.length === 0;
-  if (!unassignedDraft) await validateSessions(tenantId,payload.sessionIds);
-  const next=normalizeAgent({...payload,active:payload.active===true});
-  return mutateAgents(tenantId,async(all,client)=>{
-    if(all.some(a=>a.key===next.key))throw new Error('Atendente já existe.');
-    for(const sessionId of next.sessionIds || []) await preserveSessionOwnership(all,next,sessionId,tenantId,client);
-    all.push(next);return next;
-  },'configuration');
-}
-async function updateAgent(agentKey,payload={},tenantId) {
-  return mutateAgents(tenantId,async (all,client)=>{
-    const index=all.findIndex(a=>a.key===agentKey);if(index<0)throw new Error('Atendente não encontrado.');
-    const next=normalizeAgent({...all[index],...payload,key:agentKey});
-    if (payload.sessionIds !== undefined) {
-      await validateSessions(tenantId,next.sessionIds,client);
-      for(const sessionId of all[index].sessionIds || []) {
-        if(!next.sessionIds.includes(sessionId)) await preserveSessionOwnership(all,null,sessionId,tenantId,client,false);
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [settingsKey(companyId)]);
+    const row = (await client.query('SELECT value FROM system_settings WHERE key=$1 FOR UPDATE', [settingsKey(companyId)])).rows[0];
+    const all = row?.value ? JSON.parse(row.value) : [];
+    const result = await change(all, client);
+    await client.query(`INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()`, [settingsKey(companyId), JSON.stringify(all)]);
+    if (reason && result) {
+      const targetSessions = Array.isArray(result.sessionIds) && result.sessionIds.length > 0 ? result.sessionIds : ['__global__'];
+      const verNum = Math.max(1, Number(result.systemPromptVersion) || 1);
+      for (const sessionId of targetSessions) {
+        await client.query(
+          `INSERT INTO ai_agent_versions(company_id, session_id, agent_key, snapshot, reason, version_number, change_scope, created_by)
+           VALUES($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [companyId, sessionId, result.key, JSON.stringify(result), reason, verNum, changeScope, actorName]
+        );
       }
-      for(const sessionId of next.sessionIds) await preserveSessionOwnership(all,next,sessionId,tenantId,client);
     }
-    all[index]=next;return next;
-  },'configuration');
+    await client.query('COMMIT');
+    resetCache(companyId);
+    try {
+      const aiSvc = require('../../../../services/ai.service');
+      if (typeof aiSvc.clearResponseCache === 'function') aiSvc.clearResponseCache();
+    } catch (_) {}
+    try {
+      const localBrain = require('../../../../services/aiLocalBrainService');
+      if (typeof localBrain.clearCache === 'function') localBrain.clearCache(companyId);
+    } catch (_) {}
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+async function createAgent(payload = {}, tenantId, options = {}) {
+  const sessionIds = Array.isArray(payload.sessionIds) ? payload.sessionIds : [];
+  if (payload.active !== false && sessionIds.length === 0) {
+    throw new Error('Selecione pelo menos um WhatsApp antes de ativar o atendente.');
+  }
+  if (sessionIds.length > 0) {
+    await validateSessions(tenantId, sessionIds);
+  }
+  const actorName = String(options.actor?.username || options.actor?.name || payload.updatedBy || 'system');
+  const next = normalizeAgent({ ...payload, sessionIds, active: payload.active !== false, updatedBy: actorName, systemPromptVersion: 1 });
+  return mutateAgents(tenantId, async (all, client) => {
+    if (all.some(a => a.key === next.key)) throw new Error('Atendente já existe.');
+    for (const sessionId of next.sessionIds || []) await preserveSessionOwnership(all, next, sessionId, tenantId, client);
+    all.push(next);
+    await require('../../../data/repositories/attendantRepository').syncAgent(tenantId, next, null, client);
+    return next;
+  }, 'configuration', { actor: options.actor, actorName, changeScope: 'creation' });
+}
+async function updateAgent(agentKey, payload = {}, tenantId, options = {}) {
+  const actorName = String(options.actor?.username || options.actor?.name || payload.updatedBy || 'system');
+  return mutateAgents(tenantId, async (all, client) => {
+    const index = all.findIndex(a => a.key === agentKey); if (index < 0) throw new Error('Atendente não encontrado.');
+    const previous = all[index];
+    const nextVersion = (Number(previous.systemPromptVersion) || 1) + (options.bumpVersion === false ? 0 : 1);
+    const next = normalizeAgent({
+      ...previous,
+      ...payload,
+      key: agentKey,
+      systemPromptVersion: nextVersion,
+      updatedBy: actorName,
+      updatedAt: new Date().toISOString(),
+    });
+    if (payload.sessionIds !== undefined) {
+      if (Array.isArray(next.sessionIds) && next.sessionIds.length > 0) {
+        await validateSessions(tenantId, next.sessionIds, client);
+      }
+      for (const sessionId of all[index].sessionIds || []) {
+        if (!next.sessionIds.includes(sessionId)) await preserveSessionOwnership(all, null, sessionId, tenantId, client, false);
+      }
+      for (const sessionId of next.sessionIds) await preserveSessionOwnership(all, next, sessionId, tenantId, client);
+    }
+    all[index] = next;
+    await require('../../../data/repositories/attendantRepository').syncAgent(tenantId, next, previous, client);
+    return next;
+  }, options.reason || 'configuration', { actor: options.actor, actorName, changeScope: options.changeScope || 'configuration' });
 }
 async function setAgentActive(agentKey, active, tenantId) {
   const isActive = Boolean(active);
@@ -366,13 +444,7 @@ async function setAgentActive(agentKey, active, tenantId) {
   const updatedAgent = await mutateAgents(normalizedTenantId, async (all, client) => {
     const index = all.findIndex(a => a.key === agentKey);
     if (index < 0) throw new Error('Atendente não encontrado.');
-
-    let sessionIds = all[index].sessionIds;
-    if (isActive && (!Array.isArray(sessionIds) || sessionIds.length === 0)) {
-      const rows = (await client.query('SELECT session_id FROM sessions WHERE company_id=$1', [normalizedTenantId])).rows;
-      sessionIds = rows.length > 0 ? [rows[0].session_id] : ['main'];
-      all[index].sessionIds = sessionIds;
-    }
+    const previous = all[index];
 
     const next = normalizeAgent({
       ...all[index],
@@ -382,28 +454,260 @@ async function setAgentActive(agentKey, active, tenantId) {
       key: agentKey,
     });
     all[index] = next;
+    await require('../../../data/repositories/attendantRepository').syncAgent(normalizedTenantId, next, previous, client);
+    await client.query(
+      `UPDATE connection_attendant_assignments
+       SET ai_active = $3, updated_at = NOW()
+       WHERE company_id = $1
+         AND attendant_id = (SELECT id FROM digital_attendants WHERE company_id = $1 AND key = $2 LIMIT 1)`,
+      [normalizedTenantId, agentKey, isActive]
+    );
     return next;
   }, 'status_toggle');
 
-  const { setAIEnabled } = require('../../../infrastructure/config/aiToggle');
-  await setAIEnabled(isActive, normalizedTenantId).catch(() => {});
-
-  const systemSettingsRepository = require('../../../data/repositories/systemSettingsRepository');
-  await systemSettingsRepository.setSetting('ai_enabled', String(isActive)).catch(() => {});
+  if (isActive) {
+    const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+    const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+    if (!globalEnabled) {
+      await setAIEnabled(true, normalizedTenantId).catch(() => {});
+    }
+  }
 
   const io = global.io;
   if (io) {
     io.emit('ai_agent:updated', { agent: updatedAgent, tenantId: normalizedTenantId });
     io.emit('agent:status', { agentKey, active: isActive, status: isActive ? 'active' : 'paused' });
-    io.emit('ai:status', { enabled: isActive, active: isActive });
   }
 
   return updatedAgent;
 }
+
+async function setAgentConnectionActive(companyId, sessionId, active) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanSessionId) throw new Error('Conexão WhatsApp obrigatória.');
+  const isActive = Boolean(active);
+
+  const { query } = require('../../../infrastructure/config/database');
+  const updated = (await query(
+    `UPDATE connection_attendant_assignments ca
+     SET ai_active = $3, updated_at = NOW()
+     FROM digital_attendants da
+     WHERE ca.company_id = $1
+       AND ca.session_id = $2
+       AND ca.is_primary = true
+       AND da.company_id = ca.company_id
+       AND da.id = ca.attendant_id
+     RETURNING ca.session_id, ca.ai_active, da.key AS attendant_key`,
+    [normalizedTenantId, cleanSessionId, isActive]
+  )).rows[0];
+
+  if (!updated) {
+    throw new Error('Este WhatsApp não tem atendente responsável.');
+  }
+
+  if (isActive) {
+    const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+    const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+    if (!globalEnabled) {
+      await setAIEnabled(true, normalizedTenantId).catch(() => {});
+    }
+  }
+
+  const io = global.io;
+  if (io) {
+    io.emit('ai_agent:connection_status', {
+      tenantId: normalizedTenantId,
+      sessionId: cleanSessionId,
+      active: isActive,
+      attendantKey: updated.attendant_key,
+    });
+  }
+
+  return {
+    success: true,
+    sessionId: cleanSessionId,
+    active: isActive,
+    attendantKey: updated.attendant_key,
+  };
+}
+
+async function cloneStoreAndProducts(client, normalizedTenantId, sourceStoreId, suffixLabel) {
+  const crypto = require('crypto');
+  const srcStore = (await client.query(
+    `SELECT * FROM ai_stores WHERE company_id = $1 AND id = $2 LIMIT 1`,
+    [normalizedTenantId, sourceStoreId]
+  )).rows[0];
+  if (!srcStore) return null;
+
+  const newStoreId = `store_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  const cleanSuffix = String(suffixLabel || '').trim() || newStoreId;
+  const newStoreName = `${srcStore.name} – ${cleanSuffix}`.slice(0, 120);
+
+  await client.query(
+    `INSERT INTO ai_stores (
+       company_id, id, name, segment, address, phone, website, business_hours,
+       policies, catalog_summary, knowledge, theme_color, attendant_name, attendant_role,
+       attendant_config, settings
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb)`,
+    [
+      normalizedTenantId,
+      newStoreId,
+      newStoreName,
+      srcStore.segment || '',
+      srcStore.address || '',
+      srcStore.phone || '',
+      srcStore.website || '',
+      srcStore.business_hours || '',
+      srcStore.policies || '',
+      srcStore.catalog_summary || '',
+      srcStore.knowledge || '',
+      srcStore.theme_color || '#10b981',
+      srcStore.attendant_name || '',
+      srcStore.attendant_role || 'Assistente de Vendas',
+      JSON.stringify(srcStore.attendant_config || {}),
+      JSON.stringify(srcStore.settings || {}),
+    ]
+  );
+
+  const srcProducts = (await client.query(
+    `SELECT * FROM products WHERE company_id = $1 AND store_id = $2`,
+    [normalizedTenantId, sourceStoreId]
+  )).rows;
+
+  for (const prod of srcProducts) {
+    const newProdId = `prod_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const cols = Object.keys(prod).filter((c) => !['id', 'created_at', 'updated_at'].includes(c));
+    const colNames = ['id', ...cols, 'created_at', 'updated_at'];
+    const placeholders = ['$1', ...cols.map((_, idx) => `$${idx + 2}`), 'NOW()', 'NOW()'];
+    const values = [
+      newProdId,
+      ...cols.map((c) => (c === 'store_id' ? newStoreId : c === 'company_id' ? normalizedTenantId : prod[c])),
+    ];
+    await client.query(
+      `INSERT INTO products (${colNames.join(', ')}) VALUES (${placeholders.join(', ')})`,
+      values
+    );
+  }
+
+  return newStoreId;
+}
+
+async function applyAgentTemplateToSession(companyId, sourceKey, targetSessionId, { copyStore = true, actor = {} } = {}) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSourceKey = String(sourceKey || '').trim().toLowerCase();
+  const cleanTargetSession = String(targetSessionId || '').trim();
+  if (!cleanSourceKey) throw new Error('Atendente molde obrigatório.');
+  if (!cleanTargetSession) throw new Error('Conexão WhatsApp de destino obrigatória.');
+
+  let resolvedStoreId = null;
+  const clonedAgent = await mutateAgents(normalizedTenantId, async (agents, client) => {
+    await require('../../../../services/aiMemoryEngine').assertSession(normalizedTenantId, cleanTargetSession, client);
+    const source = agents.find((a) => String(a.key || '').toLowerCase() === cleanSourceKey);
+    if (!source) throw new Error('Atendente molde não encontrado.');
+
+    const targetSessRow = (await client.query(
+      `SELECT session_name FROM sessions WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+      [normalizedTenantId, cleanTargetSession]
+    )).rows[0];
+    const targetSessionLabel = String(targetSessRow?.session_name || cleanTargetSession).trim();
+
+    const targetProfile = (await client.query(
+      `SELECT store_id FROM session_ai_profiles WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+      [normalizedTenantId, cleanTargetSession]
+    )).rows[0];
+    resolvedStoreId = targetProfile?.store_id || null;
+
+    if (copyStore) {
+      let sourceStoreId = null;
+      const sourcePrimarySession = Array.isArray(source.sessionIds) && source.sessionIds[0] ? source.sessionIds[0] : null;
+      if (sourcePrimarySession) {
+        const srcProf = (await client.query(
+          `SELECT store_id FROM session_ai_profiles WHERE company_id = $1 AND session_id = $2 LIMIT 1`,
+          [normalizedTenantId, sourcePrimarySession]
+        )).rows[0];
+        sourceStoreId = srcProf?.store_id || null;
+      }
+      sourceStoreId = sourceStoreId || source.storeId || null;
+
+      if (sourceStoreId) {
+        const clonedStoreId = await cloneStoreAndProducts(client, normalizedTenantId, sourceStoreId, targetSessionLabel);
+        if (clonedStoreId) resolvedStoreId = clonedStoreId;
+      }
+    }
+
+    const crypto = require('crypto');
+    const actorName = String(actor?.username || actor?.name || 'system').slice(0, 120);
+    const nextKey = crypto.randomUUID();
+    const cloned = normalizeAgent({
+      ...source,
+      key: nextKey,
+      name: `${source.name} – ${targetSessionLabel}`.slice(0, 100),
+      sessionIds: [cleanTargetSession],
+      storeId: resolvedStoreId,
+      active: true,
+      status: 'active',
+      isPlatformAssistant: false,
+      systemPromptVersion: 1,
+      updatedBy: actorName,
+    });
+
+    await preserveSessionOwnership(agents, cloned, cleanTargetSession, normalizedTenantId, client, true);
+    if (resolvedStoreId) {
+      await client.query(
+        `INSERT INTO session_ai_profiles (company_id, session_id, store_id, segment, service_type, evolution_mode)
+         VALUES ($1, $2, $3, $4, $5, 'limited')
+         ON CONFLICT (company_id, session_id) DO UPDATE SET store_id = EXCLUDED.store_id`,
+        [normalizedTenantId, cleanTargetSession, resolvedStoreId, cloned.segment || '', cloned.role || '']
+      );
+    }
+
+    agents.push(cloned);
+    const attendantRepo = require('../../../data/repositories/attendantRepository');
+    const attendant = await attendantRepo.upsertAttendant(normalizedTenantId, {
+      ...cloned,
+      avatar_url: cloned.avatar,
+      avatar_config: cloned.avatarConfig,
+    }, client);
+    if (resolvedStoreId) {
+      await attendantRepo.assignToStore(normalizedTenantId, resolvedStoreId, attendant.id, false, client);
+    }
+    await attendantRepo.assignToConnection(normalizedTenantId, cleanTargetSession, attendant.id, resolvedStoreId, true, client);
+    await client.query(
+      `UPDATE connection_attendant_assignments
+       SET ai_active = true, updated_at = NOW()
+       WHERE company_id = $1 AND session_id = $2 AND attendant_id = $3`,
+      [normalizedTenantId, cleanTargetSession, attendant.id]
+    );
+
+    return cloned;
+  }, 'template_clone', { actor });
+
+  const { getAIEnabled, setAIEnabled } = require('../../../infrastructure/config/aiToggle');
+  const globalEnabled = await getAIEnabled(normalizedTenantId).catch(() => true);
+  if (!globalEnabled) {
+    await setAIEnabled(true, normalizedTenantId).catch(() => {});
+  }
+
+  const io = global.io;
+  if (io) {
+    io.emit('ai_agent:updated', { agent: clonedAgent, tenantId: normalizedTenantId });
+    io.emit('ai_agent:connection_status', {
+      tenantId: normalizedTenantId,
+      sessionId: cleanTargetSession,
+      active: true,
+      attendantKey: clonedAgent.key,
+    });
+  }
+
+  return { success: true, agent: clonedAgent, storeId: resolvedStoreId };
+}
 async function deleteAgent(agentKey,tenantId){
   return mutateAgents(tenantId,async(all,client)=>{
     const index=all.findIndex(agent=>agent.key===agentKey);if(index<0)throw new Error('Atendente não encontrado.');
-    for(const sessionId of all[index].sessionIds || []) await preserveSessionOwnership(all,null,sessionId,tenantId,client,false);
+    const removed = all[index];
+    for(const sessionId of removed.sessionIds || []) await preserveSessionOwnership(all,null,sessionId,tenantId,client,false);
+    await require('../../../data/repositories/attendantRepository').deleteAttendant(tenantId, agentKey, client);
     return all.splice(index,1)[0];
   },'deleted');
 }
@@ -464,7 +768,9 @@ async function publishHistoryCandidate({ companyId, sessionId, draftId, reviewed
 
 
 async function validateSessions(companyId,sessionIds,client) {
-  if (!Array.isArray(sessionIds) || !sessionIds.length || sessionIds.length > 50) throw new Error('Selecione pelo menos um WhatsApp.');
+  if (!Array.isArray(sessionIds)) throw new Error('Sessões inválidas.');
+  if (sessionIds.length === 0) return;
+  if (sessionIds.length > 50) throw new Error('Limite de WhatsApp excedido.');
   const memory = require('../../../../services/aiMemoryEngine');
   for (const sessionId of sessionIds) {
     try {
@@ -558,6 +864,23 @@ async function assignAgentToSession({ companyId, agentKey, sessionId }) {
 
     await preserveSessionOwnership(agents, target, sessionId, normalizedTenantId, client);
     if (target) target.sessionIds = [...new Set([...(target.sessionIds || []), sessionId])];
+    const attendantRepo = require('../../../data/repositories/attendantRepository');
+    if (target) {
+      const attendant = await attendantRepo.upsertAttendant(normalizedTenantId, {
+        ...target,
+        avatar_url: target.avatar,
+        avatar_config: target.avatarConfig,
+      }, client);
+      const profile = (await client.query(
+        'SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2',
+        [normalizedTenantId, sessionId]
+      )).rows[0];
+      const storeId = profile?.store_id || target.storeId || null;
+      if (storeId) await attendantRepo.assignToStore(normalizedTenantId, storeId, attendant.id, false, client);
+      await attendantRepo.assignToConnection(normalizedTenantId, sessionId, attendant.id, storeId, true, client);
+    } else {
+      await attendantRepo.removeSessionAssignments(normalizedTenantId, sessionId, client);
+    }
     return target;
   }, 'connection_assignment');
 
@@ -568,6 +891,30 @@ function validateStyle(value) {
   if (['professional','friendly','neutral'].includes(value?.tone)) result.tone=value.tone;
   if (['short_natural','elaborate'].includes(value?.responseStyle)) result.responseStyle=value.responseStyle;
   return result;
+}
+function inferValidatedLowRiskTone(samples) {
+  const byConversation = new Map();
+  for (const sample of samples || []) {
+    const conversationId = String(sample?.conversation_id || '').trim();
+    const correction = String(sample?.human_correction_text || '').toLowerCase();
+    if (!conversationId || !correction) continue;
+
+    let tone = null;
+    if (/\b(?:mais simp[aá]tic[oa]|mais amig[aá]vel|tom amig[aá]vel|mais acolhedor[oa])\b/.test(correction)) tone = 'friendly';
+    else if (/\b(?:mais profissional|tom profissional|mais formal|tom formal)\b/.test(correction)) tone = 'professional';
+    else if (/\b(?:mais neutr[oa]|tom neutro|sem emojis?)\b/.test(correction)) tone = 'neutral';
+    if (tone) byConversation.set(conversationId, { tone, eventId: sample.id });
+  }
+
+  const evidence = [...byConversation.entries()];
+  if (evidence.length < 3) return null;
+  const tones = new Set(evidence.map(([, item]) => item.tone));
+  if (tones.size !== 1) return null;
+  return {
+    tone: evidence[0][1].tone,
+    conversationCount: evidence.length,
+    eventIds: evidence.map(([, item]) => item.eventId),
+  };
 }
 async function withSessionStyle(agent,companyId,sessionId) {
   const {query}=require('../../../infrastructure/config/database');
@@ -590,7 +937,10 @@ async function restoreSessionStyle(companyId,sessionId,agentKey,versionId) {
       await client.query("UPDATE session_ai_profiles SET evolution_mode='paused' WHERE company_id=$1 AND session_id=ANY($2::text[])",[companyId,validSessions]);
       await client.query("DELETE FROM ai_session_agent_styles WHERE company_id=$1 AND agent_key=$2",[companyId,agentKey]);
       const index=all.findIndex(a=>a.key===agentKey);if(index<0)throw new Error('Atendente não encontrado.');
-      all[index]=normalizeAgent({...version.snapshot,key:agentKey,sessionIds:validSessions});return all[index];
+      const previous = all[index];
+      all[index]=normalizeAgent({...version.snapshot,key:agentKey,sessionIds:validSessions});
+      await require('../../../data/repositories/attendantRepository').syncAgent(companyId, all[index], previous, client);
+      return all[index];
     },'configuration_restore');
   }
   const c=await pool.connect();
@@ -622,25 +972,33 @@ async function evolveSessionStyles() {
         await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify(scope)]);
         const enabled=(await c.query(`SELECT evolution_mode FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2 FOR UPDATE`,scope.slice(0,2))).rows[0];
         if(enabled?.evolution_mode!=='limited'){await c.query('COMMIT');continue;}
-        const rows=(await c.query(`SELECT id,text,content FROM messages WHERE company_id=$1 AND session_id=$2
-          AND from_me=TRUE AND (message_origin='human' OR message_origin='unknown') AND memory_projected=TRUE ORDER BY id DESC LIMIT 100`,scope.slice(0,2))).rows;
-        const count=Number((await c.query(`SELECT COUNT(*) AS n FROM messages WHERE company_id=$1 AND session_id=$2 AND from_me=TRUE AND (message_origin='human' OR message_origin='unknown') AND memory_projected=TRUE`,scope.slice(0,2))).rows[0].n);
+        const rows=(await c.query(`SELECT DISTINCT ON (conversation_id) id,conversation_id,human_correction_text
+          FROM ai_experience_events
+          WHERE company_id=$1 AND metadata->>'sessionId'=$2 AND LOWER(metadata->>'agentKey')=LOWER($3)
+            AND feedback_rating='corrected' AND feedback_category='tone'
+            AND COALESCE(human_correction_text,'')<>''
+          ORDER BY conversation_id,id DESC
+          LIMIT 500`,scope.slice(0,3))).rows;
+        const evidence=inferValidatedLowRiskTone(rows);
         const previous=(await c.query('SELECT * FROM ai_session_agent_styles WHERE company_id=$1 AND session_id=$2 AND agent_key=$3',scope)).rows[0];
-        if(count-(previous?.observed_count || 0)<10){await c.query('COMMIT');continue;}
-        const lengths=rows.map(r=>String(r.content || r.text || '').split(/\s+/).length);
-        const style={responseStyle:lengths.reduce((a,b)=>a+b,0)/lengths.length>60 ? 'elaborate':'short_natural'};
+        if(!evidence || validateStyle(previous?.style).tone===evidence.tone){await c.query('COMMIT');continue;}
+        const style={...validateStyle(previous?.style),tone:evidence.tone};
         if(!previous) await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,reason) VALUES($1,$2,$3,$4,'baseline')`,[...scope,JSON.stringify(validateStyle(agent))]);
         await c.query(`INSERT INTO ai_session_agent_styles(company_id,session_id,agent_key,style,observed_count) VALUES($1,$2,$3,$4,$5)
-          ON CONFLICT(company_id,session_id,agent_key) DO UPDATE SET style=EXCLUDED.style,observed_count=EXCLUDED.observed_count`,[...scope,JSON.stringify(style),count]);
-        if(JSON.stringify(previous?.style)!==JSON.stringify(style)) await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,evidence,reason)
-          VALUES($1,$2,$3,$4,$5,'automatic_style')`,[...scope,JSON.stringify(style),JSON.stringify(rows.map(r=>r.id))]);
+          ON CONFLICT(company_id,session_id,agent_key) DO UPDATE SET style=EXCLUDED.style,observed_count=EXCLUDED.observed_count`,[...scope,JSON.stringify(style),evidence.conversationCount]);
+        await c.query(`INSERT INTO ai_agent_versions(company_id,session_id,agent_key,snapshot,evidence,reason)
+          VALUES($1,$2,$3,$4,$5,'automatic_style')`,[
+          ...scope,
+          JSON.stringify(style),
+          JSON.stringify({ distinctConversations: evidence.conversationCount, experienceEventIds: evidence.eventIds }),
+        ]);
         await c.query('COMMIT');
       }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
     }
   }
 }
 
-async function updateAgentAvatar(tenantId, key, avatarConfig, personalityVisual) {
+async function updateAgentAvatar(tenantId, key, avatarConfigOrPayload, personalityVisualParam, options = {}) {
   const normalizedTenantId = normalizeTenantId(tenantId);
   const agents = await listAgents(normalizedTenantId);
   const normalizedKey = String(key || '').trim().toLowerCase();
@@ -649,19 +1007,147 @@ async function updateAgentAvatar(tenantId, key, avatarConfig, personalityVisual)
     throw new Error(`Agente "${key}" não encontrado.`);
   }
 
+  const isPayload = avatarConfigOrPayload && typeof avatarConfigOrPayload === 'object' && ('avatarConfig' in avatarConfigOrPayload || 'avatar' in avatarConfigOrPayload);
+  const avatarConfig = isPayload ? (avatarConfigOrPayload.avatarConfig || {}) : (avatarConfigOrPayload || {});
+  const personalityVisual = isPayload ? (avatarConfigOrPayload.personalityVisual || personalityVisualParam) : personalityVisualParam;
+  const newAvatar = isPayload && avatarConfigOrPayload.avatar ? avatarConfigOrPayload.avatar : (avatarConfig.catalogSpriteId ? `/assets/avatar_factory/catalog/${avatarConfig.catalogSpriteId}_clean.png` : existing.avatar);
+  const appearance = isPayload ? avatarConfigOrPayload.appearance : undefined;
+  const character = isPayload ? avatarConfigOrPayload.character : undefined;
+
+  const mergedAvatarConfig = {
+    ...(existing.avatarConfig || {}),
+    ...avatarConfig,
+    ...(avatarConfig?.version || existing.avatarConfig?.version ? { version: Math.max(2, Number(avatarConfig?.version || existing.avatarConfig?.version || 2)) } : {}),
+  };
+
   const updatedAgent = {
     ...existing,
-    avatarConfig: {
-      ...(existing.avatarConfig || {}),
-      ...(avatarConfig || {}),
-    },
+    avatar: newAvatar || existing.avatar,
+    avatarConfig: mergedAvatarConfig,
     personalityVisual: personalityVisual ? {
       ...(existing.personalityVisual || {}),
       ...personalityVisual,
     } : existing.personalityVisual,
+    appearance: {
+      ...(existing.appearance || {}),
+      ...(appearance || {}),
+      outfit: mergedAvatarConfig.upperBody || mergedAvatarConfig.outfit || mergedAvatarConfig.clothing || existing.appearance?.outfit,
+      hair: mergedAvatarConfig.hair || existing.appearance?.hair,
+      face: mergedAvatarConfig.face || existing.appearance?.face,
+      style: mergedAvatarConfig.style || existing.appearance?.style,
+    },
+    character: {
+      ...(existing.character || {}),
+      ...(character || {}),
+      clothingStyle: mergedAvatarConfig.upperBody || mergedAvatarConfig.outfit || mergedAvatarConfig.clothing || existing.character?.clothingStyle,
+    },
   };
 
-  return updateAgent(key, updatedAgent, normalizedTenantId);
+  const result = await updateAgent(key, updatedAgent, normalizedTenantId, {
+    actor: options.actor,
+    reason: 'avatar_update',
+    changeScope: 'avatar',
+    bumpVersion: false,
+  });
+
+  const attendantRepo = require('../../../data/repositories/attendantRepository');
+  await attendantRepo.upsertAttendant(normalizedTenantId, {
+    key: normalizedKey,
+    name: updatedAgent.name,
+    role: updatedAgent.role,
+    avatar_url: updatedAgent.avatar,
+    avatar_config: updatedAgent.avatarConfig,
+    appearance: updatedAgent.appearance,
+    character: updatedAgent.character,
+    settings: { personalityVisual: updatedAgent.personalityVisual },
+  });
+
+  return result;
+}
+
+async function listAgentVersions(companyId, agentKey, limit = 30, sessionId = null) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const normalizedKey = String(agentKey || '').trim().toLowerCase();
+  const { query } = require('../../../infrastructure/config/database');
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 30));
+  const normalizedSessionId = sessionId ? String(sessionId).trim() : null;
+  if (normalizedSessionId) {
+    const res = await query(
+      `SELECT id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
+              jsonb_build_object(
+                'name', snapshot->>'name',
+                'personalityPreset', snapshot->>'personalityPreset',
+                'objective', snapshot->>'objective',
+                'tone', snapshot->>'tone',
+                'responseStyle', snapshot->>'responseStyle',
+                'temperature', snapshot->>'temperature',
+                'maxTokens', snapshot->>'maxTokens',
+                'providerId', COALESCE(snapshot->>'providerId', snapshot->>'provider'),
+                'modelId', COALESCE(snapshot->>'modelId', snapshot->>'model'),
+                'routingMode', snapshot->>'routingMode'
+              ) AS summary
+       FROM ai_agent_versions
+       WHERE company_id = $1 AND agent_key = $2 AND session_id = $3
+       ORDER BY created_at DESC, id DESC
+       LIMIT $4`,
+      [normalizedTenantId, normalizedKey, normalizedSessionId, safeLimit]
+    );
+    return res.rows || [];
+  }
+
+  // Deduplicate versions persisted across multiple assigned WhatsApp sessions in the same save
+  const res = await query(
+    `SELECT * FROM (
+       SELECT DISTINCT ON (COALESCE(version_number::text, id::text), COALESCE(reason, ''))
+              id, company_id, session_id, agent_key, reason, version_number, change_scope, created_by, created_at, evidence,
+              jsonb_build_object(
+                'name', snapshot->>'name',
+                'personalityPreset', snapshot->>'personalityPreset',
+                'objective', snapshot->>'objective',
+                'tone', snapshot->>'tone',
+                'responseStyle', snapshot->>'responseStyle',
+                'temperature', snapshot->>'temperature',
+                'maxTokens', snapshot->>'maxTokens',
+                'providerId', COALESCE(snapshot->>'providerId', snapshot->>'provider'),
+                'modelId', COALESCE(snapshot->>'modelId', snapshot->>'model'),
+                'routingMode', snapshot->>'routingMode'
+              ) AS summary
+       FROM ai_agent_versions
+       WHERE company_id = $1 AND agent_key = $2
+       ORDER BY COALESCE(version_number::text, id::text), COALESCE(reason, ''), id DESC
+     ) deduped
+     ORDER BY created_at DESC, id DESC
+     LIMIT $3`,
+    [normalizedTenantId, normalizedKey, safeLimit]
+  );
+  return res.rows || [];
+}
+
+async function restoreAgentVersion(companyId, agentKey, versionId, actor = {}) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const normalizedKey = String(agentKey || '').trim().toLowerCase();
+  const { query } = require('../../../infrastructure/config/database');
+  const res = await query(
+    `SELECT * FROM ai_agent_versions WHERE company_id = $1 AND agent_key = $2 AND id = $3 LIMIT 1`,
+    [normalizedTenantId, normalizedKey, Number(versionId)]
+  );
+  const row = res.rows[0];
+  if (!row || !row.snapshot) {
+    throw new Error('Versão do atendente não encontrada.');
+  }
+  const snap = row.snapshot;
+  const restoredPayload = snap.name
+    ? {
+        ...snap,
+        key: normalizedKey,
+      }
+    : validateStyle(snap);
+
+  return updateAgent(normalizedKey, restoredPayload, normalizedTenantId, {
+    actor,
+    reason: 'configuration_restore',
+    changeScope: 'rollback',
+  });
 }
 
 async function equipAgentItem(tenantId, key, slot, item) {
@@ -713,7 +1199,7 @@ async function unequipAgentItem(tenantId, key, slot) {
 }
 
 const serviceExports = {
-  validateSessions, sessionKnowledge, getStoreKnowledge, assignAgentToSession, validateStyle, withSessionStyle, restoreSessionStyle, evolveSessionStyles,
+  validateSessions, sessionKnowledge, getStoreKnowledge, assignAgentToSession, validateStyle, inferValidatedLowRiskTone, withSessionStyle, restoreSessionStyle, evolveSessionStyles,
   buildPersonalityPrompt,
   cloneAgent,
   createAgent,
@@ -731,7 +1217,11 @@ const serviceExports = {
   equipAgentItem,
   unequipAgentItem,
   setAgentActive,
+  setAgentConnectionActive,
+  applyAgentTemplateToSession,
   updateAgent,
+  listAgentVersions,
+  restoreAgentVersion,
   wait,
 };
 serviceExports.aiAgentService = serviceExports;

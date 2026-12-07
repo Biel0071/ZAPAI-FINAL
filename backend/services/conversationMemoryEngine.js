@@ -27,6 +27,10 @@
 
 const { query } = require('../src/infrastructure/config/database');
 
+function getContextTokenService() {
+  return require('./contextTokenService');
+}
+
 const MEMORY_CATEGORIES = {
   TEMPORARY_CONTEXT: 'temporary_context',
   CONVERSATION_CONTEXT: 'conversation_context',
@@ -63,10 +67,11 @@ async function getConversationMemory({ contactId, phone, companyId = 'default', 
   const cleanSessionId = sessionId ? String(sessionId).trim() : null;
 
   try {
+    const tokenService = getContextTokenService();
     let res;
     if (cleanSessionId) {
       res = await query(
-        `SELECT contact_id, company_id, phone, name, intent, sentiment, session_id, tags, summary, metrics, messages, last_updated, updated_at
+        `SELECT contact_id, company_id, phone, name, intent, sentiment, session_id, tags, summary, metrics, messages, context_token, last_updated, updated_at
          FROM ai_conversation_memory
          WHERE (contact_id = $1 OR phone = $2) AND company_id = $3 AND session_id = $4
          LIMIT 1`,
@@ -74,7 +79,7 @@ async function getConversationMemory({ contactId, phone, companyId = 'default', 
       );
     } else {
       res = await query(
-        `SELECT contact_id, company_id, phone, name, intent, sentiment, session_id, tags, summary, metrics, messages, last_updated, updated_at
+        `SELECT contact_id, company_id, phone, name, intent, sentiment, session_id, tags, summary, metrics, messages, context_token, last_updated, updated_at
          FROM ai_conversation_memory
          WHERE (contact_id = $1 OR phone = $2) AND company_id = $3
          ORDER BY updated_at DESC
@@ -83,38 +88,65 @@ async function getConversationMemory({ contactId, phone, companyId = 'default', 
       );
     }
 
-    if (res.rows.length > 0) {
-      const row = res.rows[0];
-      const metrics = typeof row.metrics === 'object' && row.metrics !== null ? row.metrics : {};
-      
-      // Níveis de memória estruturados armazenados em metrics
-      const facts = metrics.facts || {};
-      const commercial = metrics.commercial || {
-        activeProduct: null,
-        capacity: null,
-        quantity: null,
-        quotedPrice: null,
-        deliveryCity: null,
-        paymentPreference: null,
+    const row = res.rows[0] || null;
+    let convTokenRow = null;
+    if (!row?.context_token) {
+      const convRes = await query(
+        `SELECT conv.context_token, conv.context_token_meta, conv.summary, conv.lead_intent, conv.funnel_stage, l.name, l.phone
+         FROM conversations conv
+         LEFT JOIN leads l ON l.id = conv.lead_id
+         WHERE conv.company_id = $1
+           AND (conv.remote_jid = $2 OR l.phone = $3 OR conv.remote_jid = $3)
+           AND conv.context_token IS NOT NULL
+         ORDER BY conv.last_message_at DESC NULLS LAST, conv.updated_at DESC
+         LIMIT 1`,
+        [cleanCompany, normalizedId, normalizedPhone]
+      ).catch(() => ({ rows: [] }));
+      convTokenRow = convRes.rows[0] || null;
+    }
+
+    const rawContextToken = row?.context_token || convTokenRow?.context_token || null;
+    const contextTokenDecoded = rawContextToken
+      ? tokenService.decodeContextToken(rawContextToken, cleanCompany)
+      : null;
+
+    if (row || contextTokenDecoded) {
+      const metrics = typeof row?.metrics === 'object' && row?.metrics !== null ? row.metrics : {};
+      const tokenFacts = contextTokenDecoded?.facts || {};
+      const tokenCommercial = contextTokenDecoded?.commercial || {};
+
+      // Níveis de memória estruturados armazenados em metrics (live overrides historical token)
+      const facts = { ...tokenFacts, ...(metrics.facts || {}) };
+      const commercial = {
+        activeProduct: tokenCommercial.activeProduct || null,
+        capacity: tokenCommercial.capacity || null,
+        quantity: tokenCommercial.quantity || null,
+        quotedPrice: tokenCommercial.quotedPrice || null,
+        deliveryCity: tokenCommercial.deliveryCity || null,
+        paymentPreference: tokenCommercial.paymentPreference || null,
+        ...(metrics.commercial || {}),
       };
       const pendingQuestions = metrics.pendingQuestions || [];
 
       return {
-        contactId: row.contact_id,
-        phone: row.phone,
-        name: row.name,
-        companyId: row.company_id,
+        contactId: row?.contact_id || normalizedId,
+        phone: row?.phone || convTokenRow?.phone || normalizedPhone,
+        name: row?.name || contextTokenDecoded?.name || convTokenRow?.name || 'Cliente',
+        companyId: row?.company_id || cleanCompany,
         sessionId,
-        intent: row.intent || 'information',
-        sentiment: row.sentiment || 'neutral',
-        tags: Array.isArray(row.tags) ? row.tags : [],
-        summary: row.summary || '',
-        messages: Array.isArray(row.messages) ? row.messages : [],
-        lastUpdated: row.last_updated,
+        intent: row?.intent || contextTokenDecoded?.intent || convTokenRow?.lead_intent || 'information',
+        sentiment: row?.sentiment || contextTokenDecoded?.sentiment || 'neutral',
+        tags: Array.isArray(row?.tags) ? row.tags : (contextTokenDecoded?.tags || []),
+        summary: row?.summary || convTokenRow?.summary || '',
+        messages: Array.isArray(row?.messages) ? row.messages : [],
+        lastUpdated: row?.last_updated || null,
         facts, // Nível 3
         commercial, // Nível 4
         pendingQuestions, // Nível 2
         metrics,
+        contextToken: rawContextToken,
+        contextTokenDecoded,
+        contextTokenMeta: metrics.contextTokenMeta || convTokenRow?.context_token_meta || null,
       };
     }
   } catch (err) {
@@ -495,7 +527,13 @@ async function persistConversationMemory(memory, companyId = 'default') {
         metrics = EXCLUDED.metrics,
         messages = EXCLUDED.messages,
         last_updated = NOW(),
-        updated_at = NOW()`,
+        updated_at = NOW()
+      WHERE ai_conversation_memory.messages IS DISTINCT FROM EXCLUDED.messages
+        OR ai_conversation_memory.summary IS DISTINCT FROM EXCLUDED.summary
+        OR ai_conversation_memory.intent IS DISTINCT FROM EXCLUDED.intent
+        OR ai_conversation_memory.sentiment IS DISTINCT FROM EXCLUDED.sentiment
+        OR ai_conversation_memory.tags IS DISTINCT FROM EXCLUDED.tags
+        OR (ai_conversation_memory.metrics - 'memoriesUpdatedCount') IS DISTINCT FROM (EXCLUDED.metrics - 'memoriesUpdatedCount')`,
       [
         contactId,
         cleanCompany,
@@ -553,6 +591,13 @@ function buildContextualPrompt(memory) {
     sections.push(factsList.join('\n'));
   }
 
+  if (memory.contextTokenDecoded) {
+    const tokenBlock = getContextTokenService().formatContextTokenForPrompt(memory.contextTokenDecoded);
+    if (tokenBlock) {
+      sections.push(tokenBlock);
+    }
+  }
+
   if (memory.metrics?.algorithm || memory.algorithm) {
     const algo = memory.metrics?.algorithm || memory.algorithm;
     let algoBlock = `ALGORITMO VINCULADO AO CLIENTE (${algo.code || algo.algorithmCode || 'ALGO-01'} - ${algo.name || algo.algorithmName || 'Padrão'}):\n` +
@@ -561,7 +606,7 @@ function buildContextualPrompt(memory) {
       algoBlock += `- Arquétipo do Comprador: ${algo.customerArchetypeLabel} (${algo.customerArchetype})\n` +
         `- Conduta Recomendada: ${algo.archetypeGuidance}\n`;
     }
-    algoBlock += `- Diretriz Estrita Anti-Delírio: ${algo.directive || 'Atenha-se 100% aos dados oficiais da loja Depósito Mais.'}`;
+    algoBlock += `- Diretriz Estrita Anti-Delírio: ${algo.directive || 'Atenha-se 100% aos dados oficiais cadastrados da loja.'}`;
     sections.push(algoBlock);
   }
 
@@ -572,12 +617,112 @@ function buildContextualPrompt(memory) {
   // Regras de Ouro de Continuidade, Verdade Oficial e Concisão
   sections.push(
     'REGRA CRÍTICA DE CONTINUIDADE E SEGUIMENTO REAL: Você JAMAIS deve pedir informações que já constam na memória acima. ' +
-    'Se o cliente fornecer um dado ou responder sua pergunta (como "De 5 mil litros", "no pix" ou o bairro dele), você DEVE responder e confirmar diretamente esse dado primeiro, e só então fazer uma pergunta de próximo passo. ' +
-    'Mantenha as respostas estritamente concisas (1 a 3 frases curtas, no padrão natural do WhatsApp pelo celular). ' +
-    'NUNCA invente preços, descontos, estoques ou prazos não cadastrados; atenha-se aos dados reais da loja Depósito Mais!'
+    'Se o cliente fornecer um dado ou responder sua pergunta, você DEVE confirmar diretamente esse dado primeiro, e só então fazer uma pergunta de próximo passo. ' +
+    'Mantenha a resposta alinhada ao estilo e extensão configurados para o atendente. ' +
+    'NUNCA invente preços, descontos, estoques ou prazos não cadastrados; atenha-se aos dados oficiais da loja.'
   );
 
   return sections.join('\n');
+}
+
+/**
+ * Compacta conversas longas preservando fatos do cliente e resumo rolante dos turnos antigos,
+ * mantendo apenas os últimos N turnos na janela direta para economizar tokens e manter velocidade em CPU.
+ */
+function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSummaryChars = 360 } = {}) {
+  const safeLimit = Math.max(2, Number(maxRecentMessages) || 6);
+  const safeSummaryMax = Math.max(120, Number(maxSummaryChars) || 360);
+  const normalized = (Array.isArray(history) ? history : [])
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const isAssistant = entry.role === 'assistant' || entry.role === 'bot' || entry.role === 'system'
+        || entry.from === 'agent' || entry.from === 'bot' || entry.from === 'system'
+        || Boolean(entry.fromMe || entry.from_me);
+      const content = String(entry.content ?? entry.text ?? '').trim();
+      if (!content) return null;
+      return { role: isAssistant ? 'assistant' : 'user', content };
+    })
+    .filter(Boolean);
+
+  if (normalized.length <= safeLimit) {
+    return {
+      recentMessages: normalized,
+      olderMessages: [],
+      compactedCount: 0,
+      rollingSummary: '',
+      extractedFacts: {},
+    };
+  }
+
+  const olderMessages = normalized.slice(0, normalized.length - safeLimit);
+  const recentMessages = normalized.slice(-safeLimit);
+  const scratchMemory = { facts: {}, commercial: {}, metrics: {} };
+  const productMentions = [];
+  const productQtyRegex = /\b(\d+(?:[.,]\d+)?)\s*(?:x\s*|sacos?\s+de\s+|un(?:idades?)?\s+de\s+)?(cimentos?|tijolos?(?:\s+\d+\s+furos)?|churrasqueiras?(?:\s+trio)?|betoneiras?|areias?|britas?|telhas?|blocos?|caixas?\s*d['’]?\s*[aá]gua)\b/gi;
+  const genericProductRegex = /\b(cimento|tijolo(?:\s+\d+\s+furos)?|churrasqueira(?:\s+trio)?|betoneira|areia|brita|telha|bloco|caixa\s*d['’]?\s*[aá]gua)\b/gi;
+
+  for (const msg of olderMessages) {
+    if (msg.role !== 'user') continue;
+    try {
+      extractFactsFromContext(msg.content, {}, scratchMemory);
+    } catch (_) {}
+    let match;
+    while ((match = productQtyRegex.exec(msg.content)) !== null) {
+      const label = `${match[1]} ${match[2].replace(/\s+/g, ' ').trim()}`;
+      if (!productMentions.some((item) => item.toLowerCase() === label.toLowerCase())) {
+        productMentions.push(label);
+      }
+    }
+    if (productMentions.length < 4) {
+      let gm;
+      while ((gm = genericProductRegex.exec(msg.content)) !== null) {
+        const word = gm[1].replace(/\s+/g, ' ').trim();
+        if (!productMentions.some((item) => item.toLowerCase().includes(word.toLowerCase()))) {
+          productMentions.push(word);
+        }
+      }
+    }
+  }
+
+  const parts = [];
+  if (scratchMemory.facts?.nome?.value) parts.push(`Nome: ${scratchMemory.facts.nome.value}`);
+  if (productMentions.length > 0) {
+    parts.push(`Itens citados: ${productMentions.slice(0, 5).join(', ')}`);
+  } else if (scratchMemory.commercial?.activeProduct) {
+    parts.push(`Produto: ${scratchMemory.commercial.activeProduct}`);
+  }
+  if (scratchMemory.commercial?.capacity) parts.push(`Medida: ${scratchMemory.commercial.capacity}`);
+  if (scratchMemory.commercial?.deliveryCity || scratchMemory.commercial?.neighborhood) {
+    parts.push(`Entrega: ${scratchMemory.commercial.neighborhood || scratchMemory.commercial.deliveryCity}`);
+  }
+  if (scratchMemory.commercial?.paymentPreference) {
+    parts.push(`Pagamento: ${scratchMemory.commercial.paymentPreference}`);
+  }
+
+  const lastOlderAssistant = [...olderMessages].reverse().find((m) => m.role === 'assistant');
+  if (lastOlderAssistant && /\?/.test(lastOlderAssistant.content)) {
+    const firstQ = lastOlderAssistant.content.split(/\n/)[0].trim().slice(0, 100);
+    if (firstQ) parts.push(`Último tópico: ${firstQ}`);
+  }
+
+  let rollingSummary = parts.join(' | ');
+  if (!rollingSummary) {
+    const lastOlderUser = [...olderMessages].reverse().find((m) => m.role === 'user');
+    rollingSummary = lastOlderUser
+      ? `Histórico anterior (${olderMessages.length} msgs): cliente tratou de "${lastOlderUser.content.slice(0, 120)}"`
+      : `Conversa com ${olderMessages.length} mensagens anteriores já registradas.`;
+  }
+  if (rollingSummary.length > safeSummaryMax) {
+    rollingSummary = `${rollingSummary.slice(0, safeSummaryMax - 3).trim()}...`;
+  }
+
+  return {
+    recentMessages,
+    olderMessages,
+    compactedCount: olderMessages.length,
+    rollingSummary,
+    extractedFacts: scratchMemory.facts,
+  };
 }
 
 module.exports = {
@@ -588,4 +733,5 @@ module.exports = {
   normalizeCapacity,
   persistConversationMemory,
   buildContextualPrompt,
+  compactConversationHistory,
 };

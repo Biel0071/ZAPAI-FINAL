@@ -103,6 +103,17 @@ async function persistOutgoingMessageRecord(store, payload) {
     updatedAt: new Date().toISOString(),
   };
 
+  const isHumanReply = !['ai', 'campaign', 'campaign_flow'].includes(String(payload.source || '').toLowerCase());
+  const wasNeedingHuman = Boolean(
+    conversation.aiEnabled === false ||
+    conversation.ai_enabled === false ||
+    conversation.status === 'pending_human' ||
+    conversation.funnel_stage === 'intervencao_humana' ||
+    (Array.isArray(conversation.tags) && conversation.tags.some((t) =>
+      ['intervencao_humana', 'precisa_humano', 'delirio_evitado', 'atencao_humana', 'needs_human', 'ai_paused'].some((k) => String(t).toLowerCase().includes(k))
+    ))
+  );
+
   if (payload.source !== 'ai' && Array.isArray(conversation.tags)) {
     const cleanedTags = conversation.tags.filter((t) => {
       const l = String(t).toLowerCase();
@@ -136,6 +147,83 @@ async function persistOutgoingMessageRecord(store, payload) {
     } else {
       store.conversations.push(updatedConversation);
     }
+  }
+
+  // Real-time continuous evolution from human Inbox replies (non-blocking)
+  if (isHumanReply && exactText && exactText.length >= 4) {
+    const effectiveCompanyId = payload.companyId || conversation.companyId || conversation.company_id || 'default';
+    const effectiveSessionId = payload.sessionId || conversation.sessionId || conversation.session_id || sessionManager.DEFAULT_SESSION;
+    setImmediate(async () => {
+      try {
+        const experienceEngine = require('../../../../ai/evolutionary/experienceEngine');
+        const interventionRes = await experienceEngine.registerHumanIntervention({
+          conversationId: conversation.id,
+          companyId: effectiveCompanyId,
+          sessionId: effectiveSessionId,
+          humanText: exactText,
+          reason: wasNeedingHuman ? 'human_inbox_resolution' : 'operator_reply',
+        });
+
+        let lastCustomerUtterance = '';
+        if (wasNeedingHuman || interventionRes?.skipped === 'experience_not_found') {
+          try {
+            const { query } = require('../../../../infrastructure/config/database');
+            const lastIn = await query(
+              `SELECT COALESCE(content, text, '') AS body
+               FROM messages
+               WHERE conversation_id = $1 AND company_id = $2 AND from_me = FALSE
+               ORDER BY COALESCE(timestamp, created_at) DESC, id DESC
+               LIMIT 1`,
+              [conversation.id, effectiveCompanyId]
+            );
+            lastCustomerUtterance = String(lastIn.rows?.[0]?.body || '').trim();
+          } catch (_) {}
+        }
+
+        if (interventionRes?.skipped === 'experience_not_found' && wasNeedingHuman && lastCustomerUtterance) {
+          const expId = await experienceEngine.recordExperienceEvent({
+            conversationId: conversation.id,
+            leadId: conversation.lead_id || conversation.leadId || null,
+            companyId: effectiveCompanyId,
+            customerUtterance: lastCustomerUtterance,
+            intentDetected: 'human_takeover',
+            strategyApplied: 'human_inbox_resolution',
+            aiReply: exactText,
+            metadata: {
+              agentKey: conversation.agent_name || 'default',
+              sessionId: effectiveSessionId,
+              provenance: 'human_inbox_reply',
+            },
+          });
+          if (expId) {
+            await experienceEngine.registerHumanIntervention({
+              conversationId: conversation.id,
+              companyId: effectiveCompanyId,
+              sessionId: effectiveSessionId,
+              humanText: exactText,
+              reason: 'human_inbox_resolution',
+            });
+          }
+        }
+
+        if (wasNeedingHuman && lastCustomerUtterance) {
+          const agentMemoryGraphService = require('../../../../../services/agentMemoryGraphService');
+          await agentMemoryGraphService.learnFromInteraction({
+            agentKey: conversation.agent_name || 'default',
+            companyId: effectiveCompanyId,
+            contact: {
+              phone: payload.phone,
+              name: payload.name || conversation.name || payload.phone,
+              conversationId: conversation.id,
+            },
+            message: lastCustomerUtterance,
+            reply: exactText,
+          }).catch(() => {});
+        }
+      } catch (_) {
+        // Never block outbound message delivery on background learning failure
+      }
+    });
   }
 
   try {

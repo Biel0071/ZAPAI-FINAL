@@ -19,6 +19,12 @@ const experienceEngine = require('./experienceEngine');
 const learningEngine = require('./learningEngine');
 const crossConversationMemory = require('./crossConversationMemory');
 
+function requireCompanyContext(companyId) {
+  const cleanCompany = String(companyId ?? '').trim();
+  if (!cleanCompany) throw new Error('Empresa obrigatória para executar o pipeline evolutivo.');
+  return cleanCompany;
+}
+
 class EvolutionaryAgentOrchestrator {
   constructor() {
     this.knowledgeEngine = knowledgeEngine;
@@ -32,16 +38,19 @@ class EvolutionaryAgentOrchestrator {
    * Synthesizes the unified 5-layer evolutionary prompt section
    */
   async buildEvolutionaryPrompt({
-    companyId = 'default',
+    companyId,
     contact = {},
     message = '',
     conversationId = null,
+    agentKey = null,
+    sessionId: requestedSessionId = null,
     leadIntent = null,
     history = [],
-  }) {
-    const cleanCompany = String(companyId || 'default');
+  } = {}) {
+    const cleanCompany = requireCompanyContext(companyId);
     const cleanMsg = String(message || '').trim();
-    const sessionId = contact.sessionId || null;
+    const cleanAgentKey = String(agentKey || contact.agentKey || '').trim();
+    const sessionId = String(requestedSessionId || contact.sessionId || '').trim() || null;
 
     // 1. Layer 1: Official Knowledge (Store or Session Knowledge)
     let officialKnowledgePrompt = '';
@@ -87,10 +96,11 @@ class EvolutionaryAgentOrchestrator {
     // Active Agent Memory Graph Recall (Semantic & Graphify representation)
     let graphMemoryPrompt = '';
     try {
+      if (!cleanAgentKey) throw new Error('Agent scope unavailable');
       const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
       const graphRecall = await agentMemoryGraphService.recallRelevantMemory({
-        agentKey: contact.agentKey || 'camila',
-        agentName: contact.agentName || 'Camila',
+        agentKey: cleanAgentKey,
+        agentName: contact.agentName || cleanAgentKey,
         companyId: cleanCompany,
         contact: { ...contact, hasSessionPrompt: Boolean(customerMemoryPrompt) },
         message: cleanMsg,
@@ -121,6 +131,8 @@ class EvolutionaryAgentOrchestrator {
     try {
       pastExperiences = await this.experienceEngine.findSimilarExperiences({
         companyId: cleanCompany,
+        agentKey: cleanAgentKey,
+        sessionId,
         message: cleanMsg,
         intent: leadIntent || customerContext.leadIntent,
         limit: 2,
@@ -133,6 +145,8 @@ class EvolutionaryAgentOrchestrator {
     try {
       const crossExamples = await crossConversationMemory.recallCrossConversationExamples({
         companyId: cleanCompany,
+        agentKey: cleanAgentKey,
+        sessionId,
         message: cleanMsg,
         intent: leadIntent || customerContext.leadIntent,
         limit: 2,
@@ -227,14 +241,15 @@ class EvolutionaryAgentOrchestrator {
     salesStrategy = {},
     store = {},
     sessionId = null,
-    companyId = 'default',
-  }) {
-    const cleanCompany = String(companyId || store?.activeCompanyId || 'default');
-    const convId = conversation?.id || conversation?.phone || 'unknown';
+    companyId,
+  } = {}) {
+    const cleanCompany = requireCompanyContext(companyId || store?.activeCompanyId);
+    const convId = conversation?.id || store?.contact?.conversationId || null;
     const phone = conversation?.phone || store?.contact?.phone || '';
 
     // Step 1: Extract customer facts from customerMessage (Layer 2)
     try {
+      if (!cleanCompany || !convId) throw new Error('Conversation scope unavailable');
       await this.customerMemoryEngine.extractAndSaveFacts({
         companyId: cleanCompany,
         phone,
@@ -251,6 +266,8 @@ class EvolutionaryAgentOrchestrator {
       contact: { ...store?.contact, phone, conversationId: convId, sessionId: sessionId || conversation?.sessionId },
       message: customerMessage,
       conversationId: convId,
+      agentKey: agent?.key || store?.contact?.agentKey || null,
+      sessionId: sessionId || conversation?.sessionId,
       leadIntent: leadAnalysis?.intent || conversation?.lead_intent,
       history: conversationHistory,
     });
@@ -297,6 +314,21 @@ class EvolutionaryAgentOrchestrator {
 
       if (aiResult) {
         aiResultData = aiResult;
+        if (aiResult.action === 'error' || aiResult.requiresApiKey) {
+          return {
+            ok: false,
+            action: 'error',
+            errorCode: aiResult.errorCode || 'API_PLATFORM_ERROR',
+            requiresApiKey: Boolean(aiResult.requiresApiKey),
+            error: aiResult.error || 'Motor API Platform indisponível.',
+            response: '',
+            reply: '',
+            provider: 'api_platform',
+            model: aiResult.model || 'auto',
+            responseTimeMs,
+            agentName: agent?.name || 'Camila',
+          };
+        }
         if (aiResult.reply) responseText = aiResult.reply;
         providerUsed = aiResult.provider || providerUsed;
         modelUsed = aiResult.model || modelUsed;
@@ -309,6 +341,19 @@ class EvolutionaryAgentOrchestrator {
       }
     } catch (aiErr) {
       console.warn('[Orchestrator] processAI call encountered error:', aiErr.message);
+      return {
+        ok: false,
+        action: 'error',
+        errorCode: aiErr?.code || 'API_PLATFORM_ERROR',
+        requiresApiKey: Boolean(aiErr?.requiresApiKey),
+        error: aiErr?.message || 'Motor API Platform indisponível.',
+        response: '',
+        reply: '',
+        provider: 'api_platform',
+        model: 'auto',
+        responseTimeMs,
+        agentName: agent?.name || 'Camila',
+      };
     }
 
     // Multimodal Autonomous Matching (Camila's Quick Reply Skills)
@@ -456,59 +501,37 @@ class EvolutionaryAgentOrchestrator {
         lowerMsg.includes('demora quanto tempo');
 
       if (isAskingLocation) {
+        const storeAddr = store?.address || store?.location || 'nossa loja';
         responseText = hasPastBotMessages
-          ? `Nossa loja e centro de distribuição ficam em Minas Gerais (Região Metropolitana de BH/Betim/Contagem). Atendemos toda a nossa região com frete próprio e entregamos também em regiões vizinhas. Qual é a sua cidade ou bairro para eu consultar a rota para você?`
-          : `Olá! Aqui é a ${agentName}. Nossa loja e centro de distribuição ficam em Minas Gerais (Região Metropolitana de BH/Betim/Contagem). Atendemos toda a região metropolitana com entrega própria. Qual é a sua cidade ou bairro para eu consultar nossa rota de entrega?`;
-      } else if (isAdOrLeadTime) {
-        responseText = hasPastBotMessages
-          ? `Temos a Churrasqueira Trio a pronta entrega com saída rápida em até 2 a 4 dias úteis! O frete é grátis até 15km da loja. Qual é o seu bairro ou cidade para eu consultar a data exata do caminhão para você?`
-          : `Olá! Aqui é a ${agentName} da loja. Temos a Churrasqueira Trio a pronta entrega com saída rápida em até 2 a 4 dias úteis! O frete é grátis num raio de até 15km da loja. Qual é o seu bairro ou cidade para eu consultar a rota do caminhão para você?`;
-      } else if (lowerMsg.includes('frete') || lowerMsg.includes('entrega')) {
+          ? `Atendemos a região a partir de ${storeAddr}. Qual é a sua cidade ou bairro para eu consultar a rota e o frete para você?`
+          : `Olá! Aqui é ${agentName}${store?.name ? ` da ${store.name}` : ''}. Me informe sua cidade ou bairro para eu consultar a rota e o prazo de entrega.`;
+      } else if (isAdOrLeadTime || lowerMsg.includes('frete') || lowerMsg.includes('entrega')) {
         const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
         const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
         responseText = hasPastBotMessages
-          ? `Nosso frete é grátis para pedidos acima de R$ 500 num raio de até 15km da loja. ${nextCta}`
-          : `Olá! Aqui é a ${agentName} da loja. Nosso frete é grátis para pedidos acima de R$ 500 num raio de até 15km. ${nextCta}`;
-      } else if (extractedFacts.capacity || lowerMsg.includes('caixa') || lowerMsg.includes('litros') || lowerMsg.includes('reservatorio')) {
-        const capLabel = extractedFacts.capacity || evoData.customerContext?.capacity || "5 mil litros";
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `Temos a caixa d'água de ${capLabel} em polietileno com tampa de rosca pronta para entrega. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. Temos a caixa d'água de ${capLabel} em polietileno com tampa de rosca pronta para entrega. ${nextCta}`;
+          ? `Vou consultar o prazo e o frete exatos conforme o catálogo oficial da loja. ${nextCta}`
+          : `Olá! Aqui é ${agentName}${store?.name ? ` da ${store.name}` : ''}. ${nextCta}`;
       } else if (extractedFacts.neighborhood || lowerMsg.includes('bairro') || lowerMsg.includes('cep')) {
         const bairro = extractedFacts.neighborhood || evoData.customerContext?.neighborhood || 'seu bairro';
         const topic = !paymentPref ? 'payment' : 'closing_advance';
         const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
         responseText = hasPastBotMessages
-          ? `Perfeito! Para entrega no ${bairro} temos rota rápida e conseguimos agilizar o frete. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. Para entrega no ${bairro} temos rota rápida e conseguimos agilizar o frete. ${nextCta}`;
+          ? `Perfeito! Anotei ${bairro} para verificar disponibilidade de rota e envio. ${nextCta}`
+          : `Olá! Aqui é ${agentName}${store?.name ? ` da ${store.name}` : ''}. Anotei ${bairro} para consultar o envio. ${nextCta}`;
       } else if (extractedFacts.paymentPreference || lowerMsg.includes('pix') || lowerMsg.includes('cartao') || lowerMsg.includes('cartão') || lowerMsg.includes('pagar')) {
         const isPix = lowerMsg.includes('pix') || (extractedFacts.paymentPreference && extractedFacts.paymentPreference.includes('PIX'));
         const topic = !neighborhood ? 'freight_location' : 'closing_advance';
         const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
         responseText = hasPastBotMessages
-          ? `Excelente! No ${isPix ? 'PIX' : 'cartão'} conseguimos as melhores condições comerciais à vista. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. No ${isPix ? 'PIX' : 'cartão'} conseguimos as melhores condições comerciais à vista. ${nextCta}`;
-      } else if (lowerMsg.includes('tijolo') || lowerMsg.includes('milheiro')) {
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `O milheiro do tijolo 8 furos está saindo por R$ 720,00 (com desconto no PIX). ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. O milheiro do tijolo 8 furos está saindo por R$ 720,00 (com desconto no PIX). ${nextCta}`;
-      } else if (lowerMsg.includes('churrasqueira') || lowerMsg.includes('trio')) {
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `A Churrasqueira Trio pré-moldada completa sai por R$ 990,00 ou parcelada (com desconto no PIX). ${nextCta}`
-          : `Olá! A Churrasqueira Trio pré-moldada completa sai por R$ 990,00 ou parcelada (com desconto no PIX). ${nextCta}`;
+          ? `Ótima escolha! Confirmamos as condições disponíveis no ${isPix ? 'PIX' : 'cartão'} conforme tabela oficial da loja. ${nextCta}`
+          : `Olá! Aqui é ${agentName}${store?.name ? ` da ${store.name}` : ''}. ${nextCta}`;
       } else {
         const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, 'closing_advance', knownPrefs);
         const usedComCertezaRecently = recentBotReplies.some(r => r.text && r.text.toLowerCase().includes('com certeza'));
         const prefix = usedComCertezaRecently ? 'Perfeito!' : 'Com certeza!';
         responseText = hasPastBotMessages
           ? `${prefix} ${nextCta}`
-          : `Olá! Aqui é a ${agentName} da loja. ${nextCta}`;
+          : `Olá! Aqui é ${agentName}${store?.name ? ` da ${store.name}` : ''}. ${nextCta}`;
       }
     }
 
@@ -559,12 +582,12 @@ class EvolutionaryAgentOrchestrator {
     }
 
     // Step 6: Learn into Active Agent Memory Graph (only on valid non-circuit-breaker replies)
-    if (!circuitBreakerTriggered && responseText) {
+    if (!circuitBreakerTriggered && responseText && cleanCompany && convId && agent?.key && (sessionId || conversation?.sessionId)) {
       try {
         const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
         agentMemoryGraphService.learnFromInteraction({
-          agentKey: agent?.key || 'camila',
-          agentName: agent?.name || 'Camila',
+          agentKey: agent.key,
+          agentName: agent.name || agent.key,
           companyId: cleanCompany,
           contact: { ...store?.contact, phone, id: conversation?.lead_id, conversationId: convId, sessionId: sessionId || conversation?.sessionId },
           message: customerMessage,
@@ -574,17 +597,29 @@ class EvolutionaryAgentOrchestrator {
       } catch (_) {}
     }
 
-    // Step 7: Asynchronously record Experience Event (Layer 4)
+    // Step 7: Asynchronously record Experience Event (Layer 4) with full explainability metadata
     this.experienceEngine.recordExperienceEvent({
       conversationId: convId,
       leadId: conversation?.lead_id || null,
       companyId: cleanCompany,
       customerUtterance: customerMessage,
       intentDetected: leadAnalysis?.intent || evoData.customerContext.leadIntent || 'general',
-      strategyApplied: evoData.activePlaybook?.slug || 'qualificacao_padrao',
+      strategyApplied: evoData.activePlaybook?.slug || aiResultData?.effectiveConfig?.objective || 'qualificacao_padrao',
       playbookId: evoData.activePlaybook?.id || null,
       aiReply: responseText,
       metadata: {
+        agentKey: agent?.key || null,
+        agentName: agent?.name || null,
+        sessionId: sessionId || conversation?.sessionId || conversation?.session_id || null,
+        provider: providerUsed,
+        model: modelUsed,
+        routingMode: aiResultData?.routingMode || agent?.routingMode || 'AUTO',
+        credentialScope: aiResultData?.credentialScope || null,
+        tokens: tokens.totalTokens || 0,
+        latencyMs: responseTimeMs,
+        effectiveConfig: aiResultData?.effectiveConfig || null,
+        recalledMemoryIds: aiResultData?.recalledMemoryIds || [],
+        officialKnowledgeKeys: evoData.officialKnowledgeKeys || [],
         playbookName: evoData.activePlaybook?.name,
         confidence: evoData.activePlaybook?.confidence,
         validationIssues: validation.issues,

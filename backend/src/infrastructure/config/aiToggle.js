@@ -86,6 +86,22 @@ async function getAutomationPermission({ companyId, sessionId, phone } = {}, dep
     }
     const readGlobal = dependencies.getAIEnabled || getAIEnabled;
     if (!(await readGlobal(companyId))) return { allowed: false, reason: 'global_ai_off' };
+
+    try {
+      const dbQuery = typeof dependencies.query === 'function' ? dependencies.query : require('./database').query;
+      const connRes = await dbQuery(
+        `SELECT ai_active FROM connection_attendant_assignments
+         WHERE company_id = $1 AND session_id = $2 AND is_primary = true
+         LIMIT 1`,
+        [companyId, sessionId]
+      );
+      if (connRes?.rows?.[0] && connRes.rows[0].ai_active === false) {
+        return { allowed: false, reason: 'attendant_paused_on_session' };
+      }
+    } catch (err) {
+      console.warn('[aiToggle] Failed to check per-session ai_active toggle:', err?.message || err);
+    }
+
     const readScope = dependencies.getAutomationScope || getAutomationScope;
     const scope = normalizeAutomationScope(await readScope(companyId));
     if (scope.mode === 'all') return { allowed: true, reason: 'automation_scope_all' };

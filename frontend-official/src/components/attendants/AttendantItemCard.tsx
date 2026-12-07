@@ -1,6 +1,6 @@
 import React from "react";
 import { Button } from "@/components/ui/button";
-import { ZaiAvatarRenderer } from "@/components/avatar-engine/ZaiAvatarRenderer";
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { AgentAvatarConfig } from "@/components/avatar-engine/AvatarDefinition";
 import { cn } from "@/core/lib/utils";
 
@@ -76,13 +76,12 @@ export const AttendantItemCard: React.FC<AttendantItemCardProps> = React.memo(({
 
       {/* Avatar Container (64–76px canonical range -> 68px) */}
       <div className="relative flex items-center justify-center h-[68px] w-full overflow-hidden my-0.5">
-        <div className="transform scale-[0.62] origin-center -translate-y-4 pointer-events-none">
-          <ZaiAvatarRenderer
-            avatar={attendant.avatarConfig || {}}
-            state={isExample ? "IDLE" : attendant.active === false ? "IDLE" : "WORKING"}
-            size="sm"
-          />
-        </div>
+        <AgentAvatarPortrait
+          avatarConfig={attendant.avatarConfig}
+          name={attendant.name}
+          state={isExample || attendant.active === false ? "IDLE" : "WORKING"}
+          className="pointer-events-none h-[68px] w-[68px] rounded-xl"
+        />
       </div>
 
       {/* Bottom Name & Action Button (Height 32px canonical) */}
@@ -97,7 +96,8 @@ export const AttendantItemCard: React.FC<AttendantItemCardProps> = React.memo(({
           variant={isSelected ? (isExample ? "outline" : "default") : "ghost"}
           onClick={(e) => {
             e.stopPropagation();
-            onEdit ? onEdit(attendant) : onSelect(attendant);
+            if (onEdit) onEdit(attendant);
+            else onSelect(attendant);
           }}
           className={cn(
             "h-8 w-full text-[11px] font-semibold rounded-lg px-2 transition-all cursor-pointer",

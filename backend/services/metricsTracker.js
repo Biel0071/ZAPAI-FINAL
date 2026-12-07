@@ -129,20 +129,30 @@ async function recalcMetricsFromDB(store = {}, options = {}) {
     const openParams = [companyId, 'closed'];
 
     if (isFiltered) {
-      conversationQuery += ' AND session_id = $2';
-      convParams.push(sessionId);
+      const normalizedSess = String(sessionId).trim();
+      const lowerSess = normalizedSess.toLowerCase();
+      const isMainAlias = lowerSess === 'main' || lowerSess === 'default';
+      const sessionClause2 = isMainAlias
+        ? " AND (session_id = $2 OR session_id IS NULL OR session_id = '')"
+        : ' AND session_id = $2';
+      const sessionClause3 = isMainAlias
+        ? " AND (session_id = $3 OR session_id IS NULL OR session_id = '')"
+        : ' AND session_id = $3';
 
-      messageQuery += ' AND session_id = $2';
-      msgParams.push(sessionId);
+      conversationQuery += sessionClause2;
+      convParams.push(normalizedSess);
 
-      messagesTodayQuery += ' AND session_id = $2';
-      todayParams.push(sessionId);
+      messageQuery += sessionClause2;
+      msgParams.push(normalizedSess);
 
-      aiResponsesQuery += ' AND session_id = $2';
-      aiParams.push(sessionId);
+      messagesTodayQuery += sessionClause2;
+      todayParams.push(normalizedSess);
 
-      openConversationQuery += ' AND session_id = $3';
-      openParams.push(sessionId);
+      aiResponsesQuery += sessionClause2;
+      aiParams.push(normalizedSess);
+
+      openConversationQuery += sessionClause3;
+      openParams.push(normalizedSess);
     }
 
     const [conversationCount, messageCount, messagesTodayCount, aiResponsesCount, openConversationCount] = await Promise.all([

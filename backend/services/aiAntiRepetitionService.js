@@ -609,7 +609,9 @@ function detectRepetitionLoop({
   }
 
   // Check if candidate CTA is identical or substantially similar to the last bot CTA
-  if (currentCta && lastBotMsg && lastBotMsg.cta) {
+  // (Skip comparing against the graceful handoff notice so resumed/subsequent factual replies are not falsely blocked.)
+  const isLastHandoffNotice = Boolean(lastBotMsg?.text && /confirmar esse detalhe com a nossa equipe/i.test(lastBotMsg.text));
+  if (!isLastHandoffNotice && currentCta && lastBotMsg && lastBotMsg.cta) {
     if (areCtasSimilar(currentCta, lastBotMsg.cta)) {
       return {
         loopDetected: true,
@@ -655,10 +657,18 @@ const REPETITIVE_PHRASE_DELIRIUM = /(\b(?:\w+\s+){1,4}\w+\b)(?:[\s,.?!]+\1){2,}/
 const ABSURD_PROMISES_PATTERNS = [
   /parcelam(?:os|ento)? (?:em (?:at[eé]\s+)?)?(?:1[89]|2[0-9]|[3-9]\d)\s*x/i,
   /frete gr[aá]tis para todo o (?:brasil|pa[ií]s)/i,
-  /(?:4[5-9]|[5-9]\d)%\s*de\s*desconto/i,
-  /(?:desconto de\s+)?(?:4[5-9]|[5-9]\d)%/i,
+  /(?<![\d.,])(?:4[5-9]|[5-9]\d)%\s*de\s*desconto/i,
+  /(?:desconto\s+de\s+|com\s+)(?<![\d.,])(?:4[5-9]|[5-9]\d)%/i,
   /garantia vital[ií]cia/i,
 ];
+
+function isChannelOrStoreInfoWithOfficialAnswer(customerMessage = '', candidateReply = '') {
+  const q = String(customerMessage || '').toLowerCase();
+  const r = String(candidateReply || '');
+  const asksChannel = /\b(site|website|instagram|insta|facebook|rede\s*social|redes\s*sociais)\b/i.test(q);
+  const providesOfficialChannel = /(?:https?:\/\/|www\.|instagram\.com|@[a-z0-9_.]{3,})/i.test(r);
+  return asksChannel && providesOfficialChannel;
+}
 
 /**
  * Detects if candidate reply represents a delirium, unknown catalog answer, or severe hallucination
@@ -667,6 +677,7 @@ function detectDeliriumOrUnknownAnswer({
   candidateReply = '',
   customerMessage = '',
   validationIssues = [],
+  catalogAnalysis = null,
 } = {}) {
   if (!candidateReply || typeof candidateReply !== 'string') {
     return { isDelirium: false, isUnknownAnswer: false, shouldHandoff: false };
@@ -674,20 +685,7 @@ function detectDeliriumOrUnknownAnswer({
 
   const clean = candidateReply.trim();
 
-  // 1. Unknown answer patterns
-  for (const pattern of UNKNOWN_ANSWER_PATTERNS) {
-    if (pattern.test(clean)) {
-      return {
-        isDelirium: false,
-        isUnknownAnswer: true,
-        shouldHandoff: true,
-        reason: 'unknown_answer',
-        detail: `IA detectou ausência de resposta oficial no catálogo: "${clean.substring(0, 60)}..."`,
-      };
-    }
-  }
-
-  // 2. Token repetition / delirium loop (e.g. "caixa caixa caixa caixa" or phrase repeats)
+  // 1. Token repetition / delirium loop (e.g. "caixa caixa caixa caixa" or phrase repeats)
   if (REPETITIVE_TOKEN_DELIRIUM.test(clean) || REPETITIVE_PHRASE_DELIRIUM.test(clean)) {
     return {
       isDelirium: true,
@@ -698,7 +696,7 @@ function detectDeliriumOrUnknownAnswer({
     };
   }
 
-  // 3. Official knowledge rule violations (severe price discrepancies)
+  // 2. Official knowledge rule violations (severe price discrepancies)
   if (Array.isArray(validationIssues) && validationIssues.length > 0) {
     const hasMajorIssue = validationIssues.some(iss => {
       if (iss.mentionedPrice && iss.officialPrice) {
@@ -718,7 +716,7 @@ function detectDeliriumOrUnknownAnswer({
     }
   }
 
-  // 4. Absurd / hallucinated promises
+  // 3. Absurd / hallucinated promises
   for (const pattern of ABSURD_PROMISES_PATTERNS) {
     if (pattern.test(clean)) {
       return {
@@ -731,7 +729,7 @@ function detectDeliriumOrUnknownAnswer({
     }
   }
 
-  // 5. Incoherent / code snippet / leaked JSON
+  // 4. Incoherent / code snippet / leaked JSON
   if (
     (clean.startsWith('{') && clean.endsWith('}') && clean.includes('"')) ||
     clean.startsWith('```') ||
@@ -744,6 +742,39 @@ function detectDeliriumOrUnknownAnswer({
       reason: 'raw_code_or_json_leak',
       detail: 'IA vazou bloco de código ou JSON cru para o cliente.',
     };
+  }
+
+  // 5. Uncataloged item quote protection (prevents AI from guessing prices for missing items)
+  if (
+    catalogAnalysis?.isUnknownCatalogRequest &&
+    (!Array.isArray(catalogAnalysis.matchedItems) || catalogAnalysis.matchedItems.length === 0) &&
+    (!Array.isArray(catalogAnalysis.ambiguousMatches) || catalogAnalysis.ambiguousMatches.length === 0)
+  ) {
+    const missingLabel = Array.isArray(catalogAnalysis.missingItems) && catalogAnalysis.missingItems.length > 0
+      ? catalogAnalysis.missingItems.join(', ')
+      : 'item não cadastrado';
+    return {
+      isDelirium: false,
+      isUnknownAnswer: true,
+      shouldHandoff: true,
+      reason: 'unknown_catalog_item',
+      detail: `Produto solicitado não consta no catálogo oficial da loja (${missingLabel}).`,
+    };
+  }
+
+  // 6. Unknown answer patterns (skip false pause when customer asked for site/instagram and official channel was provided)
+  if (!isChannelOrStoreInfoWithOfficialAnswer(customerMessage, clean)) {
+    for (const pattern of UNKNOWN_ANSWER_PATTERNS) {
+      if (pattern.test(clean)) {
+        return {
+          isDelirium: false,
+          isUnknownAnswer: true,
+          shouldHandoff: true,
+          reason: 'unknown_answer',
+          detail: `IA detectou ausência de resposta oficial no catálogo: "${clean.substring(0, 60)}..."`,
+        };
+      }
+    }
   }
 
   return { isDelirium: false, isUnknownAnswer: false, shouldHandoff: false };
@@ -763,6 +794,7 @@ function evaluateCandidateReply({
   history = [],
   knownPreferences = {},
   validationIssues = [],
+  catalogAnalysis = null,
 } = {}) {
   const isHandoffText = (txt) => {
     if (!txt || typeof txt !== 'string') return false;
@@ -794,6 +826,7 @@ function evaluateCandidateReply({
     candidateReply,
     customerMessage,
     validationIssues,
+    catalogAnalysis,
   });
 
   if (deliriumCheck.shouldHandoff) {
@@ -802,6 +835,8 @@ function evaluateCandidateReply({
       sanitizedReply: '',
       circuitBreakerTriggered: true,
       circuitBreakerReason: deliriumCheck.reason,
+      needsHuman: true,
+      missingCatalogItem: catalogAnalysis?.missingItems?.[0] || null,
       handoffReply: alreadyHandoffSent ? null : GRACEFUL_HANDOFF_MESSAGE,
       tagsToAdd: CIRCUIT_BREAKER_TAGS,
       action: alreadyHandoffSent ? 'silent_deactivate' : 'handoff',
@@ -870,6 +905,7 @@ module.exports = {
   isSentenceRepeated,
   detectRepetitionLoop,
   detectDeliriumOrUnknownAnswer,
+  isChannelOrStoreInfoWithOfficialAnswer,
   evaluateCandidateReply,
   GRACEFUL_HANDOFF_MESSAGE,
   CIRCUIT_BREAKER_TAGS,

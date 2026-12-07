@@ -26,6 +26,41 @@ const messageDedupeService = require('../../messageDedupeService');
 const enterpriseMessageService = require('../../enterprise/message-service');
 const enterpriseMediaService = require('../../enterprise/media-service');
 const { normalizePhone } = require('../shared/identifiers');
+const lidMapper = require('../shared/lidMapper');
+
+function extractMessageLidPairs(messageData = {}) {
+  const key = messageData?.key || {};
+  const pairs = [];
+
+  const remoteJid = String(key.remoteJid || '').trim();
+  const senderLid = String(key.senderLid || '').trim();
+  const senderPn = String(key.senderPn || '').trim();
+  const participant = String(key.participant || messageData?.participant || '').trim();
+  const participantLid = String(key.participantLid || '').trim();
+  const participantPn = String(key.participantPn || '').trim();
+
+  const resolvedSenderLid = senderLid.endsWith('@lid')
+    ? senderLid
+    : (remoteJid.endsWith('@lid') ? remoteJid : '');
+  const resolvedSenderPn = senderPn.endsWith('@s.whatsapp.net')
+    ? senderPn
+    : (remoteJid.endsWith('@s.whatsapp.net') ? remoteJid : '');
+  if (resolvedSenderLid && resolvedSenderPn) {
+    pairs.push([resolvedSenderLid, resolvedSenderPn]);
+  }
+
+  const resolvedParticipantLid = participantLid.endsWith('@lid')
+    ? participantLid
+    : (participant.endsWith('@lid') ? participant : '');
+  const resolvedParticipantPn = participantPn.endsWith('@s.whatsapp.net')
+    ? participantPn
+    : (participant.endsWith('@s.whatsapp.net') ? participant : '');
+  if (resolvedParticipantLid && resolvedParticipantPn) {
+    pairs.push([resolvedParticipantLid, resolvedParticipantPn]);
+  }
+
+  return pairs;
+}
 const { toUnixMillis } = require('../shared/time');
 const {
   extractMessageText,
@@ -44,6 +79,9 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
     return null;
   }
 
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para baixar mídia.');
+
   try {
     const { downloadContentFromMessage, downloadMediaMessage } = await import('@whiskeysockets/baileys');
 
@@ -52,9 +90,9 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
       downloadMediaMessage,
       mediaMessage,
       mediaType,
-      tenantId: companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+      tenantId: scopedCompanyId,
       // History jobs are bounded independently of realtime media handling.
-      maxBytes: companyId ? 25 * 1024 * 1024 : undefined,
+      maxBytes: 25 * 1024 * 1024,
     });
 
     if (!downloaded) {
@@ -77,6 +115,8 @@ async function downloadMedia(mediaMessage, mediaType, companyId) {
 }
 
 async function extractIncomingMessage(messageData = {}, options = {}) {
+  const scopedCompanyId = String(options.companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada.');
   const phone = messageData.key?.remoteJid;
   const name = messageData.pushName || 'Unknown';
   const receivedAt = new Date().toISOString();
@@ -91,6 +131,17 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
 
   if (!phone || (!phone.endsWith('@s.whatsapp.net') && !phone.endsWith('@g.us') && !phone.endsWith('@lid'))) {
     return null;
+  }
+
+  const lidPairs = extractMessageLidPairs(messageData);
+  const phoneBase = String(phone).trim().toLowerCase().split('@')[0].split(':')[0];
+  let directResolvedPhone = null;
+  for (const [lidJid, pnJid] of lidPairs) {
+    lidMapper.saveMapping(lidJid, pnJid, scopedCompanyId).catch(() => {});
+    const lidBase = String(lidJid).trim().toLowerCase().split('@')[0].split(':')[0];
+    if (String(phone).trim() === lidJid || (phoneBase && phoneBase === lidBase)) {
+      directResolvedPhone = normalizePhone(pnJid);
+    }
   }
 
   const normalizedMessage = unwrapMessageContent(messageData.message || {});
@@ -111,7 +162,7 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
   const mediaUrl = mediaInfo?.url || null;
 
   return {
-    companyId: options.companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+    companyId: scopedCompanyId,
     externalMessageId: messageData.key?.id || null,
     remoteJid: messageData.key?.remoteJid || null,
     receivedAt,
@@ -123,7 +174,7 @@ async function extractIncomingMessage(messageData = {}, options = {}) {
     mimeType: mediaInfo?.mimeType || mediaMessage?.mimetype || null,
     name,
     participant,
-    phone: isGroup ? phone : normalizePhone(phone),
+    phone: isGroup ? phone : (directResolvedPhone || normalizePhone(phone)),
     size: mediaInfo?.size || (mediaMessage?.fileLength ? Number(mediaMessage.fileLength) : null),
     text,
     timestamp: new Date(timestamp).toISOString(),
@@ -217,8 +268,10 @@ function shouldProcessGlobalMessageId(messageId = '') {
   return messageDedupeService.markSeen('inbound_event', messageId);
 }
 
-async function persistRealtimeMessage({ incomingMessage, sessionId }) {
-  const payload = await extractIncomingMessage(incomingMessage);
+async function persistRealtimeMessage({ incomingMessage, sessionId, companyId }) {
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para persistência realtime.');
+  const payload = await extractIncomingMessage(incomingMessage, { companyId: scopedCompanyId });
 
   if (!payload?.phone || (!payload.text && !payload.mediaType)) {
     return null;
@@ -255,7 +308,9 @@ async function persistRealtimeMessage({ incomingMessage, sessionId }) {
   });
 }
 
-async function persistInboundMessageFallback(sessionId, incomingMessage, debugPayload) {
+async function persistInboundMessageFallback(sessionId, incomingMessage, debugPayload, companyId) {
+  const scopedCompanyId = String(companyId || '').trim();
+  if (!scopedCompanyId) throw new Error('Empresa da sessão não validada para persistência de fallback.');
   const phone = debugPayload.phone;
 
   if (!phone) {
@@ -272,7 +327,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   const text = parsedText || (resolvedType !== 'text' ? `[${resolvedType}]` : '');
 
   const conversation = await conversationRepository.findOrCreateConversationByPhone({
-    companyId: process.env.DEFAULT_COMPANY_ID || 'default',
+    companyId: scopedCompanyId,
     contactName: incomingMessage.pushName || phone,
     lastMessage: text,
     lastMessageType: resolvedType,
@@ -286,6 +341,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   }
 
   const savedMessage = await messageRepository.create({
+    companyId: scopedCompanyId,
     content: text,
     conversationId: conversation.id,
     createdAt: new Date(debugPayload.timestamp).toISOString(),
@@ -304,6 +360,7 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
   console.log('MESSAGE SAVED', savedMessage);
 
   const nowIso = new Date().toISOString();
+  const isGroupChat = String(conversation.remote_jid || conversation.remoteJid || phone || '').endsWith('@g.us');
   const updatedConversation = await conversationRepository.updateConversationState(
     conversation.id,
     {
@@ -313,8 +370,10 @@ async function persistInboundMessageFallback(sessionId, incomingMessage, debugPa
       last_message_at: nowIso,
       session_id: sessionId,
       status: 'open',
+      ...(!isGroupChat ? { archived: false, archived_at: null } : {}),
       unreadCount: (Number(conversation.unreadCount) || 0) + 1,
-    }
+    },
+    scopedCompanyId
   );
 
   return {
@@ -328,6 +387,7 @@ module.exports = {
   buildRealtimeDeduplicationKey,
   downloadMedia,
   extractIncomingMessage,
+  extractMessageLidPairs,
   formatInboundSavedMessage,
   persistInboundMessageFallback,
   persistRealtimeMessage,

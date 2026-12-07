@@ -75,7 +75,20 @@ class HistoryRepository {
         try {
           await client.query('BEGIN');
           await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [JSON.stringify([companyId, sessionId, chat.chat_jid])]);
-          await this.ensureConversation(client, chat);
+          // Store valid contacts in leads without polluting conversations with empty 1970-01-01 rows;
+          // real conversations are created on-demand by ensureConversation() when messages within retention arrive.
+          const phone = (chat.chat_jid.endsWith('@lid') || chat.chat_jid.endsWith('@g.us'))
+            ? chat.chat_jid
+            : chat.chat_jid.split('@')[0];
+          const chatName = String(chat.name || '').trim();
+          if (chatName && chatName !== phone && chatName !== 'Contato') {
+            await client.query(`INSERT INTO leads(company_id,phone,name) VALUES($1,$2,$3)
+              ON CONFLICT(company_id,phone) DO UPDATE SET name=CASE
+                WHEN leads.name IS NULL OR leads.name=leads.phone OR leads.name='' OR leads.name='Contato'
+                THEN COALESCE(EXCLUDED.name, leads.name)
+                ELSE COALESCE(leads.name, EXCLUDED.name)
+              END`, [companyId, phone, chatName]);
+          }
           await client.query(`UPDATE whatsapp_history_chats SET imported=TRUE WHERE company_id=$1 AND session_id=$2 AND chat_jid=$3`, [companyId, sessionId, chat.chat_jid]);
           await client.query('COMMIT');
         } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -147,9 +160,26 @@ class HistoryRepository {
   async saveMedia(item, path, text, state = 'done') {
     await this.pool.query(`UPDATE whatsapp_history_items SET media_path=$4,media_text=$5,media_state=$6,last_error=NULL,updated_at=NOW()
       WHERE id=$1 AND company_id=$2 AND session_id=$3`, [item.id, item.company_id, item.session_id, path, text, state]);
-    if (path) {
-      const updated = await this.pool.query(`UPDATE messages SET media_path=$4,media_url=$4 WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING conversation_id`, [item.message_id, item.company_id, item.session_id, path]);
-      const conversationId = updated.rows[0]?.conversation_id;
+    if (path || (item.media_type === 'audio' && text)) {
+      const updated = path
+        ? await this.pool.query(
+            `UPDATE messages SET media_path=$4,media_url=$4,analysis_json=CASE WHEN $5::text IS NOT NULL AND $6='audio' THEN COALESCE(analysis_json,'{}'::jsonb)||jsonb_build_object('transcription',$5::text) ELSE analysis_json END WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING *`,
+            [item.message_id, item.company_id, item.session_id, path, text || null, item.media_type || null]
+          )
+        : await this.pool.query(
+            `UPDATE messages SET analysis_json=COALESCE(analysis_json,'{}'::jsonb)||jsonb_build_object('transcription',$4::text) WHERE id=$1 AND company_id=$2 AND session_id=$3 RETURNING *`,
+            [item.message_id, item.company_id, item.session_id, text]
+          );
+      const row = updated.rows[0];
+      const conversationId = row?.conversation_id;
+      if (row && item.media_type === 'audio' && text && global.io) {
+        global.io.emit('message:updated', {
+          id: row.id,
+          conversationId: row.conversation_id,
+          transcription: text,
+          analysis_json: row.analysis_json,
+        });
+      }
       if (conversationId != null) emitToTenant(global.io, item.company_id, 'whatsapp:history_imported', {
         sessionId: item.session_id, conversationIds: [String(conversationId)],
       });

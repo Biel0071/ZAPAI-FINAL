@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,6 +69,33 @@ export function HeaderShell({
   const isAdminPage = ["/nodes", "/users", "/deployments", "/memory", "/logs", "/versions"].some(
     (path) => location.pathname.startsWith(path)
   );
+  const hasAutoFocusedSessionRef = useRef(false);
+
+  // Auto-focus to a connected WhatsApp session on initial load if none or a disconnected one is persisted
+  useEffect(() => {
+    if (!sessions || sessions.length === 0) return;
+    const isOnline = (s: (typeof sessions)[number]) => s.status === "connected" || s.connected === true;
+    const connectedSession = sessions.find(isOnline);
+    const activeObj = activeSessionId && activeSessionId !== "all"
+      ? sessions.find((s) => s.id === activeSessionId || s.sessionId === activeSessionId)
+      : null;
+
+    if (!hasAutoFocusedSessionRef.current) {
+      hasAutoFocusedSessionRef.current = true;
+      if (connectedSession?.id && (!activeObj || !isOnline(activeObj))) {
+        setActiveSessionId(connectedSession.id);
+        return;
+      }
+    }
+
+    if (!activeSessionId || activeSessionId === "all" || !activeObj) {
+      if (connectedSession?.id) {
+        setActiveSessionId(connectedSession.id);
+      } else if (sessions[0]?.id) {
+        setActiveSessionId(sessions[0].id);
+      }
+    }
+  }, [sessions, activeSessionId, setActiveSessionId]);
 
   const notificationsList = [
     {
@@ -162,19 +189,18 @@ export function HeaderShell({
             </Button>
           ) : null}
           {sessions && sessions.length > 0 && (
-            <div className="flex-1 sm:flex-initial flex items-center gap-1.5 justify-center sm:justify-start">
+            <div className="flex-1 sm:flex-initial min-w-0 flex items-center gap-1.5 justify-center sm:justify-start">
               <select
                 aria-label="Filtrar por conexão"
-                value={activeSessionId || "all"}
-                onChange={(e) => setActiveSessionId(e.target.value === "all" ? null : e.target.value)}
-                className="h-7 sm:h-8 max-w-[125px] sm:max-w-[160px] md:max-w-[200px] lg:max-w-xs truncate rounded-xl border border-border/65 bg-background/80 px-2 py-0 text-[11px] sm:text-xs font-semibold text-foreground/90 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary backdrop-blur-sm shrink-0"
+                value={activeSessionId || (sessions.find((s) => s.status === "connected" || s.connected)?.id) || sessions[0]?.id || "main"}
+                onChange={(e) => setActiveSessionId(e.target.value)}
+                className="h-8 max-w-[140px] sm:max-w-[180px] md:max-w-[200px] xl:max-w-xs truncate min-w-0 rounded-xl border border-border/65 bg-background/80 px-2.5 py-0.5 leading-normal text-[11px] sm:text-xs font-semibold text-foreground/90 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary backdrop-blur-sm"
               >
-                <option value="all" className="bg-background text-foreground">🌐 Todas as Conexões</option>
                 {sessions.map((session) => {
-                  const isOnline = session.status === "connected";
+                  const isOnline = session.status === "connected" || session.connected === true;
                   return (
                     <option key={session.id} value={session.id} className="bg-background text-foreground">
-                      {isOnline ? "🟢" : "🔴"} {session.name || session.id} {session.phone ? `(${session.phone})` : isOnline ? "(Online)" : "(Offline)"}
+                      {isOnline ? "●" : "○"} {session.name || session.id} {session.phone ? `(${session.phone})` : isOnline ? "(Online)" : "(Offline)"}
                     </option>
                   );
                 })}

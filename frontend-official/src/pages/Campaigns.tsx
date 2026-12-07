@@ -5,6 +5,7 @@ import {
   PaperPlaneTilt,
   Eye,
   CheckCircle,
+  Check,
   Plus,
   ArrowClockwise,
   Play,
@@ -51,6 +52,7 @@ import { CampaignsView, type CampaignsTab } from "@/pages/lovable/pages/Campaign
 import { CampaignContextInput } from '@/components/campaigns/CampaignContextInput';
 import { CampaignPreview, type StructuredCampaignPayload } from '@/components/campaigns/CampaignPreview';
 import { AIAssistantAvatar } from '@/components/brand/AIAssistantAvatar';
+import { AgentAvatarPortrait } from "@/components/avatar-engine/AgentAvatarPortrait";
 import { ConversionHeatmap } from "@/components/campaigns/ConversionHeatmap";
 import { Stepper } from "@/components/campaigns/Stepper";
 import { LeadKnowledgeGraph } from "@/components/contacts/LeadKnowledgeGraph";
@@ -396,6 +398,9 @@ export default function Campaigns() {
   const sessions = useAppStore((state) => state.sessions);
   const [isTagModalOpen, setIsTagModalOpen] = useState(false);
   const [tagInputVal, setTagInputVal] = useState("");
+  const [availableRealLabels, setAvailableRealLabels] = useState<Array<{ id: string; name: string; color_hex: string; count?: number }>>([]);
+  const [selectedTagNames, setSelectedTagNames] = useState<string[]>([]);
+  const [loadingRealLabels, setLoadingRealLabels] = useState(false);
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
   const [pasteInputVal, setPasteInputVal] = useState("");
   const [loading, setLoading] = useState(true);
@@ -420,6 +425,40 @@ export default function Campaigns() {
   const [warmupMessages, setWarmupMessages] = useState("5");
   const [warmupDelayMultiplier, setWarmupDelayMultiplier] = useState("3");
   const [dailyLimit, setDailyLimit] = useState("");
+
+  const loadCampaignLabels = useCallback(async () => {
+    try {
+      setLoadingRealLabels(true);
+      const labelsRes = await apiService.getWhatsAppLabels(activeSessionId).catch(() => ({ labels: [] }));
+      const validLabels = (labelsRes?.labels || []).filter(
+        (l: any) => !l.deleted && l.name && !["não lidas", "favoritos", "grupos"].includes(l.name.toLowerCase().trim())
+      );
+      const withCounts = validLabels.map((lbl: any) => {
+        const lowerName = lbl.name.toLowerCase();
+        const count = contacts.filter((c: any) =>
+          (c.tags || []).some((t: string) => t.toLowerCase() === lowerName) ||
+          (c.whatsappLabels || []).some((t: string) => t.toLowerCase() === lowerName)
+        ).length;
+        return {
+          id: String(lbl.id),
+          name: lbl.name,
+          color_hex: lbl.color_hex || "#00d26a",
+          count,
+        };
+      });
+      setAvailableRealLabels(withCounts);
+    } catch (err) {
+      console.warn("Failed to load campaign labels:", err);
+    } finally {
+      setLoadingRealLabels(false);
+    }
+  }, [activeSessionId, contacts]);
+
+  useEffect(() => {
+    if (isTagModalOpen) {
+      void loadCampaignLabels();
+    }
+  }, [isTagModalOpen, loadCampaignLabels]);
   const [hourlyLimit, setHourlyLimit] = useState("");
   const [startAt, setStartAt] = useState("");
   const [tagsInput, setTagsInput] = useState("");
@@ -518,16 +557,12 @@ export default function Campaigns() {
       setCampaigns(Array.isArray(campaignList) ? campaignList : []);
       setQuickReplies(Array.isArray(quickRepliesData) ? quickRepliesData : []);
       const loadedAgents = Array.isArray(agentsData?.agents) ? agentsData.agents : [];
-      setAiAgents(loadedAgents);
-      setSelectedAiAgentKey((current) =>
-        current ||
-        String(
-          loadedAgents.find((agent) => agent.active !== false && String(agent.key || "").toLowerCase() !== "zaibot")?.key ||
-          loadedAgents.find((agent) => agent.active !== false)?.key ||
-          loadedAgents[0]?.key ||
-          ""
-        )
-      );
+      const campaignAgents = loadedAgents.filter((agent) => !agent.isPlatformAssistant && String(agent.key || "").toLowerCase() !== "zaibot");
+      setAiAgents(campaignAgents);
+      setSelectedAiAgentKey((current) => {
+        if (current && campaignAgents.some((agent) => String(agent.key || agent.name || "") === current)) return current;
+        return String(campaignAgents.find((agent) => agent.active !== false)?.key || campaignAgents[0]?.key || "");
+      });
       if (!options?.silent) setLoading(false);
 
       const [contactList, conversationsData] = await Promise.all([
@@ -661,7 +696,7 @@ export default function Campaigns() {
   }, []);
 
   useEffect(() => {
-    const routeState = location.state as { reactivationContacts?: Array<{ id?: string; name?: string; phone?: string }> } | null;
+    const routeState = location.state as { reactivationContacts?: Array<{ id?: string; name?: string; phone?: string }>; reactivationSessionId?: string } | null;
     const requestedContacts = routeState?.reactivationContacts;
     if (!contactsLoaded || !Array.isArray(requestedContacts) || requestedContacts.length === 0) return;
 
@@ -684,6 +719,7 @@ export default function Campaigns() {
 
     resetComposer();
     setCreationMode("manual");
+    if (routeState.reactivationSessionId) useAppStore.getState().setActiveSessionId(routeState.reactivationSessionId);
     setContacts(mergedContacts);
     setSelectedContactIds(selectedKeys);
     navigate(location.pathname, { replace: true, state: null });
@@ -1322,7 +1358,7 @@ export default function Campaigns() {
           const isFuture = payload.settings?.startAt && new Date(payload.settings.startAt).getTime() > Date.now();
           const targetTime = payload.settings?.startAt || new Date().toISOString();
           const bh = checkBusinessHours(targetTime);
-          const allowOutside = Boolean(payload.settings?.allowOutsideHours);
+          const allowOutside = Boolean((payload.settings as any)?.allowOutsideHours);
 
           if (!isFuture && bh.isOutside && !allowOutside) {
             setBusinessHoursModal({
@@ -1675,14 +1711,28 @@ export default function Campaigns() {
   };
 
   const handleApplyTagSelection = async () => {
-    const tag = tagInputVal.trim();
-    if (!tag) return;
+    const customTag = tagInputVal.trim().toLowerCase();
+    const tagsToFilter = new Set<string>();
+    if (customTag) tagsToFilter.add(customTag);
+    selectedTagNames.forEach((t) => tagsToFilter.add(t.toLowerCase()));
 
-    const normalizedTag = tag.toLowerCase();
+    if (tagsToFilter.size === 0) {
+      notify.error("Selecione ao menos uma etiqueta ou digite um nome.");
+      return;
+    }
+
     try {
       const conversations = await apiService.getConversations(false);
       const matchingPhones = conversations
-        .filter((conv) => conv.tags?.some((t) => t.toLowerCase() === normalizedTag))
+        .filter((conv) => {
+          const cTags = (conv.tags || []).map((t) => t.toLowerCase());
+          const wLabels = (conv.whatsappLabels || []).map((t) => t.toLowerCase());
+          const all = new Set([...cTags, ...wLabels]);
+          for (const t of tagsToFilter) {
+            if (all.has(t)) return true;
+          }
+          return false;
+        })
         .map((conv) => normalizePhone(conv.phone))
         .filter(Boolean);
 
@@ -1691,12 +1741,13 @@ export default function Campaigns() {
         .map((c) => String(c.phone || c.id));
 
       if (matchedContactKeys.length === 0) {
-        notify.error(`Nenhum contato encontrado com a tag "${tag}" na lista atual.`);
+        notify.error("Nenhum contato encontrado com as etiquetas selecionadas na lista atual.");
       } else {
         setSelectedContactIds((current) => Array.from(new Set([...current, ...matchedContactKeys])));
-        notify.success(`${matchedContactKeys.length} contatos com a tag "${tag}" selecionados.`);
+        notify.success(`${matchedContactKeys.length} contatos adicionados ao disparo da campanha!`);
         setIsTagModalOpen(false);
         setTagInputVal("");
+        setSelectedTagNames([]);
       }
     } catch (err) {
       console.error(err);
@@ -1974,7 +2025,7 @@ export default function Campaigns() {
                           <div className="rounded-2xl border border-border/70 bg-card/60 p-5 shadow-lg space-y-4 animate-fade-in shrink-0">
                             <CampaignPreview
                               payload={aiGeneratedCampaign}
-                              attendantName={aiAgents.find(a => (a.key || a.name) === selectedAiAgentKey)?.name || "Camila • Especialista ZAI"}
+                              attendantName={aiAgents.find(a => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Atendente"}
                               onApplyCampaign={(structured) => {
                                 if (structured.name || structured.campaignName) setCampaignName(structured.name || structured.campaignName || "");
                                 if (structured.steps) {
@@ -2012,16 +2063,13 @@ export default function Campaigns() {
                                 <div className="relative shrink-0">
                                   {(() => {
                                     const selectedAgentObj = aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey);
-                                    const spriteId =
-                                      selectedAgentObj?.avatarConfig?.catalogSpriteId ||
-                                      (selectedAgentObj?.avatarConfig?.body === "male" ? "sprite_r1_c1" : "sprite_r2_c1");
-                                    const agentAvatarUrl =
-                                      selectedAgentObj?.avatarUrl ||
-                                      `/assets/avatar_factory/catalog/${spriteId}_clean.png`;
                                     return (
-                                      <div className="w-8 h-8 rounded-full overflow-hidden bg-primary/10 border border-primary/30 flex items-center justify-center">
-                                        <img src={agentAvatarUrl} alt={selectedAgentObj?.name || "Camila"} className="w-full h-full object-cover object-top" />
-                                      </div>
+                                      <AgentAvatarPortrait
+                                        avatarConfig={selectedAgentObj?.avatarConfig}
+                                        name={selectedAgentObj?.name || "Atendente"}
+                                        state="WORKING"
+                                        className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10"
+                                      />
                                     );
                                   })()}
                                   <span className="absolute bottom-0 right-0 w-2 h-2 rounded-full bg-emerald-500 border border-background" />
@@ -2029,14 +2077,14 @@ export default function Campaigns() {
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-xs font-bold text-foreground truncate">
-                                      {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Camila"}
+                                      {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.name || selectedAiAgentKey || "Atendente"}
                                     </span>
                                     <Badge variant="outline" className="text-[9px] px-1 py-0 h-4 border-emerald-500/40 text-emerald-400 bg-emerald-500/10">
                                       IA
                                     </Badge>
                                   </div>
                                   <span className="text-[10px] text-muted-foreground block truncate">
-                                    {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.role || "Vendas / Comercial"}
+                                    {aiAgents.find((a) => (a.key || a.name) === selectedAiAgentKey)?.role || "Função não definida"}
                                   </span>
                                 </div>
                               </div>
@@ -2154,7 +2202,16 @@ export default function Campaigns() {
                               </div>
                               <div className="rounded-xl border border-border/50 bg-background/40 p-2.5">
                                 <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Estimativa Envio</span>
-                                <span className="font-mono font-bold text-emerald-400 text-sm">~1h 45m</span>
+                                <span className="font-mono font-bold text-emerald-400 text-sm">
+                                  {(() => {
+                                    const queued = selectedContactIds.length > 0 ? selectedContactIds.length : contacts.length;
+                                    if (queued <= 0) return "0 min";
+                                    const totalMin = Math.max(1, Math.round((queued * 112) / 60));
+                                    const h = Math.floor(totalMin / 60);
+                                    const m = totalMin % 60;
+                                    return h > 0 ? `~${h}h ${m}m` : `~${m} min`;
+                                  })()}
+                                </span>
                               </div>
                             </div>
 
@@ -3905,28 +3962,93 @@ listSection={
       </Dialog>
 
       <Dialog open={isTagModalOpen} onOpenChange={setIsTagModalOpen}>
-        <DialogContent className="max-w-md rounded-2xl border-border/70 bg-card/95">
+        <DialogContent className="max-w-md rounded-2xl border-border/70 bg-card/95 backdrop-blur-xl">
           <DialogHeader>
-            <DialogTitle className="font-display text-lg font-bold">Selecionar por Etiqueta</DialogTitle>
+            <DialogTitle className="font-display text-lg font-bold flex items-center gap-2">
+              <TagIcon className="h-5 w-5 text-primary" />
+              <span>Selecionar por Etiqueta WhatsApp</span>
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-3">
-            <div className="space-y-2">
-              <Label htmlFor="tag-input" className="text-sm font-medium">Nome da etiqueta (tag)</Label>
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+                Etiquetas Oficiais do WhatsApp
+              </p>
+              {loadingRealLabels ? (
+                <div className="py-4 text-center text-xs text-muted-foreground">Carregando etiquetas...</div>
+              ) : availableRealLabels.length === 0 ? (
+                <div className="py-2 text-xs text-muted-foreground">Nenhuma etiqueta cadastrada ainda.</div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {availableRealLabels.map((lbl) => {
+                    const isSelected = selectedTagNames.includes(lbl.name);
+                    const hex = lbl.color_hex || "#00d26a";
+                    return (
+                      <button
+                        key={lbl.id || lbl.name}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTagNames((prev) =>
+                            isSelected ? prev.filter((n) => n !== lbl.name) : [...prev, lbl.name]
+                          );
+                        }}
+                        className={cn(
+                          "flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-all shadow-xs",
+                          isSelected
+                            ? "ring-2 ring-primary ring-offset-1 text-foreground"
+                            : "opacity-75 hover:opacity-100 hover:scale-102 text-muted-foreground hover:text-foreground"
+                        )}
+                        style={{
+                          backgroundColor: `${hex}18`,
+                          borderColor: isSelected ? hex : `${hex}40`,
+                        }}
+                      >
+                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: hex }} />
+                        <span>{lbl.name}</span>
+                        {typeof lbl.count === "number" && (
+                          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-background/50 border border-border/40 font-bold">
+                            {lbl.count}
+                          </span>
+                        )}
+                        {isSelected && <Check className="h-3 w-3 stroke-[3] text-primary ml-0.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-border/40">
+              <Label htmlFor="tag-input" className="text-xs font-medium text-muted-foreground">Ou digite uma etiqueta personalizada</Label>
               <Input
                 id="tag-input"
                 placeholder="Ex: cliente, pendente, etc"
                 value={tagInputVal}
                 onChange={(e) => setTagInputVal(e.target.value)}
-                className="rounded-xl"
+                className="rounded-xl h-8 text-xs bg-muted/30"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleApplyTagSelection();
+                  }
+                }}
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" className="rounded-xl" onClick={() => setIsTagModalOpen(false)}>
-                Cancelar
-              </Button>
-              <Button className="rounded-xl shadow-glow" onClick={handleApplyTagSelection}>
-                Aplicar Filtro
-              </Button>
+
+            <div className="flex justify-between items-center pt-2 border-t border-border/40">
+              <span className="text-xs font-medium text-muted-foreground">
+                {selectedTagNames.length > 0
+                  ? `${selectedTagNames.length} etiqueta(s) selecionada(s)`
+                  : "Nenhuma selecionada"}
+              </span>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" className="rounded-xl text-xs" onClick={() => setIsTagModalOpen(false)}>
+                  Cancelar
+                </Button>
+                <Button size="sm" className="rounded-xl shadow-glow text-xs font-bold" onClick={handleApplyTagSelection}>
+                  Aplicar aos Destinatários
+                </Button>
+              </div>
             </div>
           </div>
         </DialogContent>

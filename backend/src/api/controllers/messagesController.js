@@ -175,12 +175,14 @@ async function sendMessage(req, res) {
     mediaType = null,
     message,
     mimetype,
+    mimeType,
     phone,
-    ptt = false,
+    ptt,
     sessionId,
     sessionName,
     text,
   } = req.body;
+  const resolvedInputMimetype = mimetype || mimeType || null;
   const store = getStore(req);
   const correlationId = String(req.correlationId || req.body?.requestId || '').trim() || correlationTracker.generateMessageTraceId();
   const { companyId, normalizedPhone, targetJidOrPhone, targetSessionName, session } = context;
@@ -375,8 +377,8 @@ async function sendMessage(req, res) {
         contactId: context.contactId,
         persistedMessageId: apiMessage.id,
         publicMediaPath: persistedMediaPath,
-        mimetype,
-        ptt,
+        mimetype: resolvedInputMimetype,
+        ptt: ptt !== undefined ? Boolean(ptt) : resolvedMediaType === 'audio',
         title: req.body?.title,
         price: req.body?.price,
         productId: req.body?.productId || req.body?.code,
@@ -527,8 +529,9 @@ async function sendMedia(req, res) {
     fileName,
     mediaPath,
     mimetype,
+    mimeType,
     phone,
-    ptt = false,
+    ptt,
     sessionId,
     sessionName,
     type,
@@ -543,6 +546,8 @@ async function sendMedia(req, res) {
       String(type || '').toLowerCase() === 'file'
         ? 'document'
         : (type || inferMediaType(resolvedMediaPath));
+    const resolvedMimetype = mimetype || mimeType || null;
+    const resolvedPtt = ptt !== undefined ? Boolean(ptt) : resolvedMediaType === 'audio';
 
     if (!resolvedMediaPath || !resolvedMediaType) {
       return res.status(400).json({
@@ -557,7 +562,7 @@ async function sendMedia(req, res) {
       const [header, rawPayload] = String(base64Data).startsWith('data:') ? String(base64Data).split(',', 2) : ['', base64Data];
       const buffer = Buffer.from(String(rawPayload || '').replace(/\s+/g, ''), 'base64');
       if (!buffer.length || buffer.length > 50 * 1024 * 1024) return res.status(400).json({ success: false, error: 'Arquivo vazio ou maior que 50 MB.' });
-      uploaded = await mediaService.saveBuffer({ tenantId: req.authTenantId, type: resolvedMediaType, mimeType: mimetype || header.match(/^data:([^;]+)/)?.[1], sourceFileName: fileName, buffer });
+      uploaded = await mediaService.saveBuffer({ tenantId: req.authTenantId, type: resolvedMediaType, mimeType: resolvedMimetype || header.match(/^data:([^;]+)/)?.[1], sourceFileName: fileName, buffer });
     }
     const isCatalogProduct = resolvedMediaType === 'product' || resolvedMediaType === 'catalog' || String(resolvedMediaPath).includes('assets/catalog');
     let transportMediaPath = resolvedMediaPath;
@@ -582,8 +587,8 @@ async function sendMedia(req, res) {
       fileName,
       mediaPath: persistedMediaPath,
       mediaType: resolvedMediaType,
-      mimetype,
-      ptt,
+      mimetype: resolvedMimetype,
+      ptt: resolvedPtt,
       sessionId,
       sessionName,
       text: caption,
@@ -602,7 +607,7 @@ async function sendMedia(req, res) {
           mediaPath: payload.message.mediaPath || persistedMediaPath,
           mediaType: payload.message.mediaType || resolvedMediaType,
           message: payload.message.content,
-          ptt,
+          ptt: resolvedPtt,
           timestamp: payload.message.createdAt,
         });
       }

@@ -1,4 +1,4 @@
-import type { Conversation, MetricsSummary } from "@/core/services/apiService";
+import type { Conversation, DashboardSummaryResponse, MetricsSummary } from "@/core/services/apiService";
 
 export type AnalyticsKpiCard = {
   label: string;
@@ -43,14 +43,24 @@ export function createAnalyticsLovableViewModel(params: {
   metrics: MetricsSummary | null;
   conversationCount: number;
   conversations?: Conversation[];
+  dashboardSummary?: DashboardSummaryResponse | null;
 }): AnalyticsLovableViewModel {
-  const { metrics, conversationCount, conversations = [] } = params;
+  const { metrics, conversationCount, conversations = [], dashboardSummary } = params;
   const messages = resolveMetric(metrics, ['messagesToday', 'todayMessages', 'messages']);
-  const active = resolveMetric(metrics, ['activeChats', 'activeConversations', 'chats']);
+  const metricActive = resolveMetric(metrics, ['inboxQueue', 'openConversations', 'activeChats', 'activeConversations', 'chats']);
+  const active = dashboardSummary ? Number(dashboardSummary.summary?.activeQueue ?? 0) : metricActive;
   const ai = resolveMetric(metrics, ['aiResponses', 'ai', 'botResponses']);
-  const rawConversationsTotal = resolveMetric(metrics, ['totalConversations', 'leads', 'conversationCount']) ?? (metrics ? conversationCount : null);
+  const rawConversationsTotal = dashboardSummary
+    ? Number(dashboardSummary.summary?.totalConversations ?? 0)
+    : (resolveMetric(metrics, ['totalConversations', 'leads', 'conversationCount']) ?? (metrics ? conversationCount : null));
   const format = (value: number | null) => value === null ? '—' : value.toLocaleString('pt-BR');
-  const temperatures = { hot: 0, warm: 0, cold: 0 };
+  const temperatures = dashboardSummary?.summary?.temperatures
+    ? {
+        hot: Number(dashboardSummary.summary.temperatures.hot) || 0,
+        warm: Number(dashboardSummary.summary.temperatures.warm) || 0,
+        cold: Number(dashboardSummary.summary.temperatures.cold) || 0,
+      }
+    : { hot: 0, warm: 0, cold: 0 };
   let aiCount = 0;
 
   if (conversations.length > 0) {
@@ -71,22 +81,26 @@ export function createAnalyticsLovableViewModel(params: {
       );
       if (hasAi) aiCount++;
 
-      if (values.some(value => ['hot', 'quente', 'closed', 'fechado', 'negotiation', 'negociacao', 'decisao', 'proposta'].includes(value)) ||
-          tags.some(t => t.includes('quente') || t.includes('venda') || t.includes('fech') || t.includes('negoc'))) {
-        temperatures.hot++;
-      } else if (values.some(value => ['warm', 'morno', 'qualificacao', 'atendimento', 'engaged', 'lead_qualificado'].includes(value)) ||
-                 tags.some(t => t.includes('morno') || t.includes('orc') || t.includes('prosp'))) {
-        temperatures.warm++;
-      } else {
-        temperatures.cold++;
+      if (!dashboardSummary?.summary?.temperatures) {
+        if (values.some(value => ['hot', 'quente', 'closed', 'fechado', 'negotiation', 'negociacao', 'decisao', 'proposta'].includes(value)) ||
+            tags.some(t => t.includes('quente') || t.includes('venda') || t.includes('fech') || t.includes('negoc'))) {
+          temperatures.hot++;
+        } else if (values.some(value => ['warm', 'morno', 'qualificacao', 'atendimento', 'engaged', 'lead_qualificado'].includes(value)) ||
+                   tags.some(t => t.includes('morno') || t.includes('orc') || t.includes('prosp'))) {
+          temperatures.warm++;
+        } else {
+          temperatures.cold++;
+        }
       }
     }
   }
 
   const totalCategorized = temperatures.hot + temperatures.warm + temperatures.cold;
-  const conversationsTotal = totalCategorized > 0
-    ? totalCategorized
-    : (rawConversationsTotal ?? (conversations.length > 0 ? conversations.length : null));
+  const conversationsTotal = dashboardSummary
+    ? Number(dashboardSummary.summary?.totalConversations ?? 0)
+    : rawConversationsTotal !== null
+      ? Math.max(rawConversationsTotal, totalCategorized)
+      : (totalCategorized > 0 ? totalCategorized : (conversations.length > 0 ? conversations.length : null));
 
   let participation = '—';
   if (messages !== null && messages > 0 && ai !== null && ai > 0) {
@@ -146,16 +160,18 @@ export function createAnalyticsLovableViewModel(params: {
           });
         }
       } else {
-        // Agrupamento por dia (DD/MM)
+        // Agrupamento cronológico por dia (DD/MM) — mais antigo para mais recente
+        const ordered = [...conversations]
+          .map((c) => ({ c, t: getConvTime(c) }))
+          .filter((item) => item.t > 0)
+          .sort((a, b) => a.t - b.t);
         const dayMap = new Map<string, { msgs: number; ai: number }>();
-        for (const c of conversations) {
-          const t = getConvTime(c);
-          if (t === 0) continue;
+        for (const { c, t } of ordered) {
           const d = new Date(t);
           const key = `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
           const current = dayMap.get(key) || { msgs: 0, ai: 0 };
           current.msgs++;
-          if (c.isAI || c.aiEnabled || c.ai_enabled || Boolean(c.agent_name) || Boolean(c.assignedAgentName) || c.tags?.some(t => t.toLowerCase().includes("ia") || t.toLowerCase().includes("bot") || t.toLowerCase().includes("camila"))) {
+          if (c.isAI || c.aiEnabled || c.ai_enabled || Boolean(c.agent_name) || Boolean(c.assignedAgentName) || c.tags?.some(tag => tag.toLowerCase().includes("ia") || tag.toLowerCase().includes("bot") || tag.toLowerCase().includes("camila"))) {
             current.ai++;
           }
           dayMap.set(key, current);
@@ -168,6 +184,14 @@ export function createAnalyticsLovableViewModel(params: {
           });
         }
       }
+    }
+  } else if (dashboardSummary?.summary?.hourlyData?.some((entry) => Number(entry.volume) > 0)) {
+    for (const entry of dashboardSummary.summary.hourlyData) {
+      chartData.push({
+        name: entry.block || entry.label,
+        msgs: Number(entry.volume) || 0,
+        ai: 0,
+      });
     }
   }
 
