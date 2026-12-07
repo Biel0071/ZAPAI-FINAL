@@ -657,8 +657,8 @@ const REPETITIVE_PHRASE_DELIRIUM = /(\b(?:\w+\s+){1,4}\w+\b)(?:[\s,.?!]+\1){2,}/
 const ABSURD_PROMISES_PATTERNS = [
   /parcelam(?:os|ento)? (?:em (?:at[eé]\s+)?)?(?:1[89]|2[0-9]|[3-9]\d)\s*x/i,
   /frete gr[aá]tis para todo o (?:brasil|pa[ií]s)/i,
-  /(?:4[5-9]|[5-9]\d)%\s*de\s*desconto/i,
-  /(?:desconto de\s+)?(?:4[5-9]|[5-9]\d)%/i,
+  /(?<![\d.,])(?:4[5-9]|[5-9]\d)%\s*de\s*desconto/i,
+  /(?:desconto\s+de\s+|com\s+)(?<![\d.,])(?:4[5-9]|[5-9]\d)%/i,
   /garantia vital[ií]cia/i,
 ];
 

@@ -301,30 +301,50 @@ async function testReply(req, res) {
       } catch (_) {}
     }
     const store = getStore(req);
-    const result = await testAIConnection({
-      store,
-      companyId: req.authTenantId,
-      userId,
-      role,
-      sessionId: req.body?.sessionId,
-      providerId: req.body?.providerId,
-      model: req.body?.model,
-      routingMode: req.body?.routingMode || req.body?.agent?.routingMode,
-      personalityPreset: req.body?.personalityPreset || req.body?.agent?.personalityPreset,
-      objective: req.body?.objective || req.body?.agent?.objective,
-      tone: req.body?.tone || req.body?.agent?.tone,
-      message: req.body?.message,
-      prompt: req.body?.prompt,
-      agentKey: req.body?.agentKey,
-      agentName: req.body?.agentName,
-      agent: req.body?.agent,
-      temperature: req.body?.temperature,
-      maxTokens: req.body?.maxTokens || req.body?.agent?.maxTokens,
-      responseStyle: req.body?.responseStyle || req.body?.agent?.responseStyle,
-      history: req.body?.history,
-      maxWords: req.body?.maxWords || req.body?.agent?.maxWords,
-      timeoutMs: Number(req.body?.timeoutMs) || 90000,
-    });
+    const abortController = new AbortController();
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onClientClose);
+
+    let result;
+    try {
+      result = await testAIConnection({
+        store,
+        companyId: req.authTenantId,
+        userId,
+        role,
+        sessionId: req.body?.sessionId,
+        providerId: req.body?.providerId,
+        model: req.body?.model,
+        routingMode: req.body?.routingMode || req.body?.agent?.routingMode,
+        personalityPreset: req.body?.personalityPreset || req.body?.agent?.personalityPreset,
+        objective: req.body?.objective || req.body?.agent?.objective,
+        tone: req.body?.tone || req.body?.agent?.tone,
+        message: req.body?.message,
+        prompt: req.body?.prompt,
+        agentKey: req.body?.agentKey,
+        agentName: req.body?.agentName,
+        agent: req.body?.agent,
+        temperature: req.body?.temperature,
+        maxTokens: req.body?.maxTokens || req.body?.agent?.maxTokens,
+        responseStyle: req.body?.responseStyle || req.body?.agent?.responseStyle,
+        history: req.body?.history,
+        maxWords: req.body?.maxWords || req.body?.agent?.maxWords,
+        timeoutMs: Number(req.body?.timeoutMs) || 90000,
+        targetMaxLatencyMs: Number(req.body?.targetMaxLatencyMs) || 0,
+        clientSessionId: req.body?.clientSessionId || null,
+        abortSignal: abortController.signal,
+      });
+    } finally {
+      res.off('close', onClientClose);
+    }
+
+    if (res.writableEnded || result?.aborted) {
+      return undefined;
+    }
 
     const quotaInfo = isZai ? await zaiUsageService.getUsage({ companyId: req.authTenantId, userId, role }) : null;
 

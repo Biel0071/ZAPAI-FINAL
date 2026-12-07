@@ -692,6 +692,7 @@ export default function AttendantsPage() {
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const pendingSandboxTextsRef = useRef<string[]>([]);
   const sandboxHistoryBaseRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>([]);
+  const sandboxClientSessionIdRef = useRef<string>(`sandbox_${Date.now()}`);
   const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -976,6 +977,7 @@ export default function AttendantsPage() {
     setSandboxInput("");
     pendingSandboxTextsRef.current = [];
     sandboxHistoryBaseRef.current = [];
+    sandboxClientSessionIdRef.current = `sandbox_${previewAgent?.key || "agent"}_${Date.now()}`;
     setPendingSandboxCount(0);
     testVersion.current += 1;
     setIsTestingAgent(false);
@@ -2053,6 +2055,8 @@ export default function AttendantsPage() {
         providerId: "zai",
         model: selectedModel,
         history: historyPayload,
+        targetMaxLatencyMs: Number(responseDelayMaxSec) > 0 ? Number(responseDelayMaxSec) * 1000 : 25000,
+        clientSessionId: sandboxClientSessionIdRef.current,
       });
 
       if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
@@ -2154,6 +2158,10 @@ export default function AttendantsPage() {
       }
     } catch (err: any) {
       if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+      const errCode = String(err?.code || "").toUpperCase();
+      if (errCode === "ERR_CANCELED" || err?.name === "CanceledError" || err?.name === "AbortError" || String(err?.message || "").toLowerCase().includes("aborted")) {
+        return;
+      }
 
       clearCadenceTimers();
       if (testingTimerRef.current) {
@@ -4051,6 +4059,26 @@ export default function AttendantsPage() {
             <Badge variant="outline" className="text-[10px] font-bold text-emerald-400 border-emerald-500/30 bg-emerald-500/10 uppercase">
               Chat ao Vivo · AO VIVO
             </Badge>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="sandbox-reset-conversation"
+              onClick={() => {
+                clearCadenceTimers();
+                setSandboxMessages([]);
+                pendingSandboxTextsRef.current = [];
+                sandboxHistoryBaseRef.current = [];
+                sandboxClientSessionIdRef.current = `sandbox_${previewAgent?.key || "agent"}_${Date.now()}`;
+                setPendingSandboxCount(0);
+                testVersion.current += 1;
+                setIsTestingAgent(false);
+                setTestingElapsedMs(0);
+              }}
+              className="h-6 px-2 text-[10px] rounded-lg border-border/70 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              Nova conversa
+            </Button>
           </div>
         </div>
 
@@ -4306,6 +4334,17 @@ export default function AttendantsPage() {
                           LAYA: {(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.decision || "standard"}
                           {typeof (msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.latencyMs === "number"
                             ? ` (${(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.latencyMs}ms)`
+                            : ""}
+                        </span>
+                      )}
+                      {msg.metrics.telemetry?.memoryStats && (
+                        <span
+                          title={`Memória Evolutiva Ativa — Loja: ${msg.metrics.telemetry.memoryStats.companySharedUsed || 0} • Agente: ${msg.metrics.telemetry.memoryStats.agentUsed || 0} • Turnos compactados: ${msg.metrics.telemetry.memoryStats.compactedTurns || 0}`}
+                          className="text-teal-300 bg-teal-500/15 border border-teal-500/30 px-1.5 py-0.5 rounded-md hidden md:inline-flex"
+                        >
+                          🧠 Loja({msg.metrics.telemetry.memoryStats.companySharedUsed || 0}) · Agente({msg.metrics.telemetry.memoryStats.agentUsed || 0})
+                          {(msg.metrics.telemetry.memoryStats.compactedTurns || 0) > 0
+                            ? ` · Resumo(${msg.metrics.telemetry.memoryStats.compactedTurns}t)`
                             : ""}
                         </span>
                       )}

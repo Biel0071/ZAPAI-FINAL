@@ -194,15 +194,67 @@ function isSimpleGreetingMessage(rawMessage = '') {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[,.;:!?-]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .replace(/\b(?:bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+bom|tudo\s+certo|como\s+vai|como\s+esta|e\s+ai|ola|oi+|opa|ei|obrigad[oa]|valeu|beleza|blz|show|ok|camila|atendente)\b/g, ' ')
     .replace(/[^a-z0-9]/g, '');
   return remainder.length === 0;
+}
+
+function isSimpleFastMessage(rawMessage = '', { catalogPricing = null } = {}) {
+  if (
+    catalogPricing &&
+    ((Array.isArray(catalogPricing.matchedItems) && catalogPricing.matchedItems.length > 0) ||
+      (Array.isArray(catalogPricing.ambiguousMatches) && catalogPricing.ambiguousMatches.length > 0) ||
+      (Array.isArray(catalogPricing.missingItems) && catalogPricing.missingItems.length > 0))
+  ) {
+    return false;
+  }
+  const clean = String(rawMessage || '').trim();
+  if (!clean) return true;
+  if (isSimpleGreetingMessage(clean)) return true;
+
+  const norm = clean
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/(?:cimento|tijolo|churrasqueira|betoneira|caixa|areia|brita|telha|bloco|quanto\s+custa|quanto\s+fica|orcamento|calcul|pedido|entrega\s+no|bairro)/.test(norm)) {
+    return false;
+  }
+  if (clean.length <= 45 && /^(?:ok|obrigad[oa]|valeu|perfeito|entendi|pode\s+ser|combinado|beleza|blz|tudo\s+certo|ta\s+bom|muito\s+obrigad[oa])[\s!.?]*$/.test(norm)) {
+    return true;
+  }
+  if (clean.length <= 85 && !clean.includes('\n') && /\b(?:pix|cartao|pagamento|parcel|horario|aberto|fecha|instagram|insta|site|endereco|onde\s+fica)\b/.test(norm)) {
+    return true;
+  }
+  return false;
 }
 
 function trimContextBlock(text = '', maxChars = 800) {
   const clean = String(text || '').trim();
   if (!clean || clean.length <= maxChars) return clean;
   return `${clean.slice(0, maxChars).trimEnd()}...`;
+}
+
+function hasCompleteCatalogMatch(catalogPricing = null) {
+  return Boolean(
+    catalogPricing &&
+    ((Array.isArray(catalogPricing.matchedItems) && catalogPricing.matchedItems.length > 0) ||
+      (Array.isArray(catalogPricing.ambiguousMatches) && catalogPricing.ambiguousMatches.length > 0)) &&
+    (!Array.isArray(catalogPricing.missingItems) || catalogPricing.missingItems.length === 0)
+  );
+}
+
+function preReconcileVerifiedCatalogReply(replyClean = '', catalogPricing = null, options = {}) {
+  if (!hasCompleteCatalogMatch(catalogPricing)) return replyClean;
+  const trimmed = String(replyClean || '').trim();
+  const hasCodeLeak = (trimmed.startsWith('{') && trimmed.endsWith('}') && trimmed.includes('"')) || trimmed.startsWith('```') || trimmed.includes(':::analysis');
+  if (hasCodeLeak) return replyClean;
+  try {
+    return require('./catalogPricingEngine').reconcilePricingReply(replyClean, catalogPricing, options);
+  } catch (_) {
+    return replyClean;
+  }
 }
 
 function buildCompactBehaviorHeader(compiledBehavior = {}) {
@@ -252,6 +304,10 @@ function compileSystemPrompt(agent, store, contact = null) {
   if (storeHours) compiled += `- Horário: ${storeHours}\n`;
   if (policies) compiled += `- Políticas: ${trimContextBlock(policies, 140)}\n`;
   compiled += `\n`;
+
+  if (contact?.rollingConversationSummary && !isGreetingOnly) {
+    compiled += `[RESUMO DO CLIENTE]\n- ${trimContextBlock(contact.rollingConversationSummary, 320)}\n\n`;
+  }
 
   // 3. DADOS DO CLIENTE (após o prefixo invariante)
   if (contact && !contact?.isTest) {
@@ -369,9 +425,13 @@ function compileSystemPrompt(agent, store, contact = null) {
     compiled += `- ${memText.replace(/\n+/g, ' | ')}\n`;
   }
 
-  // 8.1 APRENDIZADOS PRÁTICOS (máx 1 item curto e omitido em saudação/orçamento/test)
-  if (!isGreetingOnly && !hasCatalogPricing && !contact?.isTest && Array.isArray(contact?.evolutionaryLearnings) && contact.evolutionaryLearnings.length > 0) {
-    compiled += `- Aprendizado loja: ${trimContextBlock(contact.evolutionaryLearnings[0], 100)}\n`;
+  // 8.1 APRENDIZADOS PRÁTICOS & MEMÓRIA EVOLUTIVA DUPLA (Sistema/Loja + Agente)
+  if (!isGreetingOnly && !contact?.compactMode) {
+    if (contact?.dualMemoryPrompt) {
+      compiled += `[MEMÓRIA EVOLUTIVA]\n${trimContextBlock(contact.dualMemoryPrompt, 240)}\n\n`;
+    } else if (!hasCatalogPricing && !contact?.isTest && Array.isArray(contact?.evolutionaryLearnings) && contact.evolutionaryLearnings.length > 0) {
+      compiled += `- Aprendizado loja: ${trimContextBlock(contact.evolutionaryLearnings[0], 100)}\n`;
+    }
   }
   compiled += `\n`;
 
@@ -478,7 +538,7 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
   };
 }
 
-async function testAIConnection({ store, providerId, model, message, prompt, personalityPreset, objective, tone, responseStyle, routingMode, maxTokens, agentKey, agentName, companyId, temperature, history, maxWords, sessionId, agent, timeoutMs, userId, role, dryRun = false, compactComparator = false }) {
+async function testAIConnection({ store, providerId, model, message, prompt, personalityPreset, objective, tone, responseStyle, routingMode, maxTokens, agentKey, agentName, companyId, temperature, history, maxWords, sessionId, agent, timeoutMs, userId, role, dryRun = false, compactComparator = false, targetMaxLatencyMs = 0, clientSessionId = null, abortSignal = null }) {
   const monotonicStartHr = process.hrtime.bigint();
   const executionId = `exec_${Date.now()}_${require('crypto').randomBytes(4).toString('hex')}`;
   const resolvedCompanyId = companyId || store?.activeCompanyId || 'default';
@@ -540,6 +600,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   let allQuickReplies = [];
   let bestQuickReplyMatch = null;
   let evolutionaryLearnings = [];
+  let dualMemory = { companyShared: [], agentLearnings: [], combinedPrompt: '' };
   const explicitAgentPassed = Boolean(String(agentKey || agentName || '').trim());
 
   if (!compactComparator) {
@@ -609,21 +670,15 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     } catch (_) {}
 
     try {
-      const { query: dbQuery } = require('../src/infrastructure/config/database');
-      const sharedNodeTypes = resolveAuthorizedSharedNodeTypes(finalAgent);
-      const learnRes = await dbQuery(
-        `SELECT content FROM agent_memory_nodes
-         WHERE company_id = $1
-           AND (
-             agent_key = $2
-             OR (memory_scope = 'company_shared' AND cardinality($3::text[]) > 0 AND node_type = ANY($3::text[]))
-           )
-           AND COALESCE(status, 'active') = 'active'
-           AND node_type IN ('evolution_insight', 'learned_pattern', 'topic', 'preference', 'product', 'commercial_rule', 'pricing_condition')
-         ORDER BY weight DESC, last_seen_at DESC LIMIT 5`,
-        [resolvedCompanyId, finalAgent?.key || agentKey || 'default', sharedNodeTypes]
-      );
-      evolutionaryLearnings = learnRes.rows.map(r => r.content).filter(Boolean);
+      const agentMemoryGraphService = require('./agentMemoryGraphService');
+      dualMemory = await agentMemoryGraphService.recallDualEvolutionaryMemory({
+        companyId: resolvedCompanyId,
+        agentKey: finalAgent?.key || agentKey || 'default',
+        storeId: resolvedStore?.id || null,
+        message,
+        limitPerLayer: 3,
+      });
+      evolutionaryLearnings = [...dualMemory.companyShared, ...dualMemory.agentLearnings];
     } catch (_) {}
   }
 
@@ -632,10 +687,17 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     requestedModelId && requestedModelId !== 'auto' ? aiModelRouter.getModelMeta(requestedModelId, requestedProviderId) : null
   );
 
-  const slicedHistory = Array.isArray(history) ? history.slice(-10) : [];
+  const rawHistoryList = Array.isArray(history) ? history.slice(-24) : [];
+  const conversationMemoryEngine = require('./conversationMemoryEngine');
+  const recentWindowLimit = Number(targetMaxLatencyMs) > 0 && Number(targetMaxLatencyMs) <= 30000 ? 4 : 6;
+  const compactedHistory = conversationMemoryEngine.compactConversationHistory(rawHistoryList, {
+    maxRecentMessages: recentWindowLimit,
+    maxSummaryChars: 340,
+  });
+  const slicedHistory = rawHistoryList.slice(-12);
   const aiAntiRepetitionService = require('./aiAntiRepetitionService');
   const recentBotReplies = aiAntiRepetitionService.extractRecentBotReplies(slicedHistory, 10);
-  const hasPastBotMessages = slicedHistory.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
+  const hasPastBotMessages = rawHistoryList.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
 
   const isTestProbe = /^(responda apenas|teste de conex|ping)/i.test(String(message || '').trim());
   let catalogPricing = null;
@@ -658,10 +720,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     companyId: resolvedCompanyId,
     sessionId,
     message,
-    history: slicedHistory,
+    history: compactedHistory.recentMessages,
+    rollingConversationSummary: compactedHistory.rollingSummary,
     hasPastBotMessages,
     recentBotReplies,
     evolutionaryLearnings: evolutionaryLearnings.slice(0, 3),
+    dualMemoryPrompt: dualMemory.combinedPrompt,
     catalogPricingPrompt: catalogPricing?.promptBlock || '',
     compactMode: Boolean(compactComparator),
     isTest: true,
@@ -683,6 +747,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const memoriesUsed = matchedAgent?.memory || 'Memórias oficiais da loja e grafo ativo';
   const rulesTriggered = matchedAgent?.rules || 'Diretrizes oficiais do atendente e catálogo';
 
+  const simpleFastTurn = !compactComparator && isSimpleFastMessage(message, { catalogPricing });
   const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 85000, 10000), 90000);
   const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 85000, 15000), 90000);
   const routerExec = await aiModelRouter.executeChatCompletion({
@@ -695,10 +760,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     modelId: requestedModelId,
     systemPrompt: fullPrompt,
     messages: [
-      ...slicedHistory.map((h) => ({
-        role: (h.role === 'assistant' || h.from === 'agent' || h.from === 'bot' || h.from === 'system' || h.fromMe || h.from_me) ? 'assistant' : 'user',
-        content: h.content || h.text || '',
-      })),
+      ...compactedHistory.recentMessages,
       { role: 'user', content: String(message || 'Olá, tudo bem?') },
     ],
     temperature: compiledBehavior.temperature ?? 0.6,
@@ -706,13 +768,17 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     timeoutMs: resolvedTestTimeout,
     totalBudgetMs: resolvedTotalBudget,
     dryRun: Boolean(dryRun),
+    isSimpleFastTurn: simpleFastTurn,
+    targetMaxLatencyMs: Number(targetMaxLatencyMs) || 0,
+    abortSignal,
   });
 
   if (!routerExec.ok) {
     const errorMonotonicMs = Math.max(1, Number((process.hrtime.bigint() - monotonicStartHr) / 1000000n));
     return {
       ok: false,
-      status: routerExec.requiresApiKey ? 'missing_api_key' : 'error',
+      aborted: Boolean(routerExec.aborted),
+      status: routerExec.requiresApiKey ? 'missing_api_key' : (routerExec.aborted ? 'aborted' : 'error'),
       errorCode: routerExec.errorCode || 'API_PLATFORM_ERROR',
       requiresApiKey: Boolean(routerExec.requiresApiKey),
       provider: 'api_platform',
@@ -757,12 +823,18 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     executionType,
     executionTypeLabel,
     infrastructureNote: 'Executado via API Platform Oficial',
-    fallbackActivated: false,
+    fallbackActivated: Boolean(routerExec.fallbackActivated),
     profileFamily: routerExec.profileFamily || null,
     routingPolicy: routerExec.routingPolicy || null,
     effectiveTopP: routerExec.effectiveTopP ?? null,
     layaDecision: routerExec.layaDecision || null,
     gatewayMeta: routerExec.gatewayMeta || null,
+    memoryStats: {
+      companySharedUsed: dualMemory.companyShared.length,
+      agentUsed: dualMemory.agentLearnings.length,
+      compactedTurns: compactedHistory.compactedCount,
+      memoryEvolved: Boolean(!dryRun && !isTestProbe),
+    },
   };
 
   let result = {
@@ -826,6 +898,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     let learningEventId = null;
 
     if (!isTestProbe && !compactComparator) {
+      replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing);
       try {
         const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
           candidateReply: replyClean,
@@ -835,30 +908,37 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
           catalogAnalysis: catalogPricing,
         });
         if (evalResult.circuitBreakerTriggered) {
-          testCircuitBreakerTriggered = true;
-          testCircuitBreakerReason = evalResult.circuitBreakerReason;
-          testNeedsHuman = true;
-          testMissingCatalogItem = evalResult.missingCatalogItem || testMissingCatalogItem;
-          replyClean = evalResult.handoffReply || aiAntiRepetitionService.GRACEFUL_HANDOFF_MESSAGE;
-
           if (
-            !dryRun &&
-            message &&
-            String(message).trim().length > 3 &&
-            ['unknown_answer', 'unknown_catalog_item'].includes(testCircuitBreakerReason)
+            hasCompleteCatalogMatch(catalogPricing) &&
+            ['repetition_loop', 'repeated_cta_loop', 'identical_message_loop', 'repetitive_echo_loop', 'repetition_reasking_known_fact', 'unknown_answer'].includes(evalResult.circuitBreakerReason)
           ) {
-            try {
-              const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
-              const resEvt = await agentLearningRepo.createLearningEventIdempotent({
-                agentKey: finalAgent?.key || agentKey || 'default',
-                eventType: 'unanswered',
-                customerQuestion: String(message).trim(),
-                aiResponse: replyClean,
-                companyId: resolvedCompanyId,
-              });
-              learningEventCreated = Boolean(resEvt?.created);
-              learningEventId = resEvt?.event?.id || null;
-            } catch (_) {}
+            replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing, { forceBuild: true });
+          } else {
+            testCircuitBreakerTriggered = true;
+            testCircuitBreakerReason = evalResult.circuitBreakerReason;
+            testNeedsHuman = true;
+            testMissingCatalogItem = evalResult.missingCatalogItem || testMissingCatalogItem;
+            replyClean = evalResult.handoffReply || aiAntiRepetitionService.GRACEFUL_HANDOFF_MESSAGE;
+
+            if (
+              !dryRun &&
+              message &&
+              String(message).trim().length > 3 &&
+              ['unknown_answer', 'unknown_catalog_item'].includes(testCircuitBreakerReason)
+            ) {
+              try {
+                const agentLearningRepo = require('../src/data/repositories/agentLearningRepository');
+                const resEvt = await agentLearningRepo.createLearningEventIdempotent({
+                  agentKey: finalAgent?.key || agentKey || 'default',
+                  eventType: 'unanswered',
+                  customerQuestion: String(message).trim(),
+                  aiResponse: replyClean,
+                  companyId: resolvedCompanyId,
+                });
+                learningEventCreated = Boolean(resEvt?.created);
+                learningEventId = resEvt?.event?.id || null;
+              } catch (_) {}
+            }
           }
         } else {
           replyClean = evalResult.sanitizedReply;
@@ -932,6 +1012,39 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   result.fullPrompt = fullPrompt;
   result.memoriesUsed = memoriesUsed;
   result.rulesTriggered = rulesTriggered;
+
+  // Evolução assíncrona em 2 camadas (Sistema/Loja + Agente Individual) após turnos reais do Chat ao Vivo
+  if (result.ok && result.response && !dryRun && !isTestProbe && !compactComparator && (store || sessionId || clientSessionId)) {
+    const targetAgentKey = finalAgent?.key || agentKey || 'default';
+    const targetAgentName = finalAgent?.name || agentName || 'Atendente';
+    const targetStoreId = resolvedStore?.id || null;
+    const targetClientKey = String(clientSessionId || sessionId || 'sandbox_live').trim();
+    const replySnapshot = result.response;
+    setImmediate(() => {
+      try {
+        const memoryGraph = require('./agentMemoryGraphService');
+        Promise.all([
+          memoryGraph.learnFromInteraction({
+            agentKey: targetAgentKey,
+            agentName: targetAgentName,
+            companyId: resolvedCompanyId,
+            contact: { id: targetClientKey, phone: targetClientKey, name: 'Teste Ao Vivo', sessionId: sessionId || null },
+            message,
+            reply: replySnapshot,
+          }).catch(() => {}),
+          memoryGraph.learnSharedCompanyMemory({
+            companyId: resolvedCompanyId,
+            storeId: targetStoreId,
+            agentKey: targetAgentKey,
+            agentName: targetAgentName,
+            message,
+            reply: replySnapshot,
+            catalogPricing,
+          }).catch(() => {}),
+        ]).catch(() => {});
+      } catch (_) {}
+    });
+  }
 
   // Calcular XP ganho nesta interação com proteção anti-farming e retornos decrescentes
   const normUserMsg = String(message || '').toLowerCase().trim();
@@ -1221,27 +1334,27 @@ async function processAI({ contact, history, message, store, agentName, companyI
   }
 
   let evolutionaryLearnings = [];
+  let dualMemory = { companyShared: [], agentLearnings: [], combinedPrompt: '' };
   try {
-    const { query: dbQuery } = require('../src/infrastructure/config/database');
-    const sharedNodeTypes = resolveAuthorizedSharedNodeTypes(resolvedAgent);
-    const learnRes = await dbQuery(
-      `SELECT content FROM agent_memory_nodes
-       WHERE (company_id = $1 OR ($1 = 'default' AND company_id IS NULL))
-         AND (
-           agent_key = $2
-           OR (COALESCE(memory_scope, 'agent') = 'company_shared' AND cardinality($3::text[]) > 0 AND node_type = ANY($3::text[]))
-           OR (agent_key IS NULL AND COALESCE(memory_scope, 'agent') <> 'company_shared')
-         )
-         AND COALESCE(status, 'active') = 'active'
-         AND node_type IN ('evolution_insight', 'learned_pattern', 'topic', 'preference', 'product', 'commercial_rule', 'pricing_condition')
-       ORDER BY weight DESC, last_seen_at DESC LIMIT 5`,
-      [resolvedCompanyId, resolvedAgentKey, sharedNodeTypes]
-    );
-    evolutionaryLearnings = learnRes.rows.map(r => r.content).filter(Boolean);
+    dualMemory = await agentMemoryGraphService.recallDualEvolutionaryMemory({
+      companyId: resolvedCompanyId,
+      agentKey: resolvedAgentKey,
+      storeId: resolvedAgent?.storeId || null,
+      message,
+      limitPerLayer: 3,
+    });
+    evolutionaryLearnings = [...dualMemory.companyShared, ...dualMemory.agentLearnings];
   } catch (_) {}
   if (contact) {
     contact.evolutionaryLearnings = evolutionaryLearnings;
+    contact.dualMemoryPrompt = dualMemory.combinedPrompt;
   }
+
+  const processTargetDelayMs = Number(resolvedAgent?.delayProfile?.maxMs || 25000) || 25000;
+  const compactedProcessHistory = conversationMemoryEngine.compactConversationHistory(slicedHistory, {
+    maxRecentMessages: processTargetDelayMs <= 30000 ? 4 : 6,
+    maxSummaryChars: 360,
+  });
 
   const graphPromptToAdd = (evoPrompt.includes('MEMÓRIA EVOLUTIVA EM GRAFO') || evoPrompt.includes('PERFIL DO CLIENTE EM GRAFO')) ? '' : graphMemory.prompt;
   const officialKnowledge = memorySessionId ? await aiAgentService.sessionKnowledge(resolvedCompanyId, memorySessionId) : '';
@@ -1311,7 +1424,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
-  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: slicedHistory, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${graphPromptToAdd}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
+  const compactGraphPrompt = graphPromptToAdd ? trimContextBlock(graphPromptToAdd, 320) : '';
+  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: compactedProcessHistory.recentMessages, rollingConversationSummary: compactedProcessHistory.rollingSummary, dualMemoryPrompt: dualMemory.combinedPrompt, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${compactGraphPrompt}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages
@@ -1348,24 +1462,20 @@ async function processAI({ contact, history, message, store, agentName, companyI
     let totalTokens = 0;
     let usedProvider = { id: effectiveAgentProvider, model: effectiveAgentModel, credentialScope: 'master', routingMode: effectiveRoutingMode, latencyMs: null, estimatedCostUsd: 0 };
 
-    // Deduplicate if the last history entry is already the current incoming user message
-    let historyForPrompt = slicedHistory;
+    // Deduplicate against last turn while keeping compacted 6-message recent window
+    let historyForPrompt = compactedProcessHistory.recentMessages;
     if (historyForPrompt.length > 0) {
       const last = historyForPrompt[historyForPrompt.length - 1];
       const lastText = String(last.content || last.text || '').trim();
       const currentText = String(message || '').trim();
-      const lastIsUser = last.role !== 'assistant' && last.from !== 'agent' && last.from !== 'bot' && !last.fromMe && !last.from_me;
-      if (lastIsUser && lastText === currentText) {
+      if (last.role === 'user' && lastText === currentText) {
         historyForPrompt = historyForPrompt.slice(0, -1);
       }
     }
 
     const messages = [
       { role: 'system', content: systemPrompt },
-      ...historyForPrompt.map((h) => ({
-        role: (h.role === 'assistant' || h.from === 'agent' || h.from === 'bot' || h.from === 'system' || h.fromMe || h.from_me) ? 'assistant' : 'user',
-        content: h.content || h.text || '',
-      })),
+      ...historyForPrompt,
       { role: 'user', content: message },
     ];
 
@@ -1373,6 +1483,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
     const temperature = compiledAgentBehavior.temperature !== null
       ? compiledAgentBehavior.temperature
       : (typeof resolvedAgent?.temperature === 'number' ? resolvedAgent.temperature : 0.7);
+    const simpleFastTurn = isSimpleFastMessage(message, { catalogPricing });
+    const targetDelayMs = Number(resolvedAgent?.delayProfile?.maxMs || store?.aiConfig?.delayProfile?.maxMs || 25000) || 25000;
 
     const routerExec = await aiModelRouter.executeChatCompletion({
       companyId: resolvedCompanyId,
@@ -1388,6 +1500,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
       maxTokens,
       timeoutMs: 85000,
       totalBudgetMs: 85000,
+      isSimpleFastTurn: simpleFastTurn,
+      targetMaxLatencyMs: targetDelayMs,
     });
 
     let successfulInf = Boolean(routerExec.ok && routerExec.reply);
@@ -1470,6 +1584,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
     let tagsToAdd = [];
 
     try {
+      replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing);
       const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
         candidateReply: replyClean,
         recentBotReplies,
@@ -1485,13 +1600,21 @@ async function processAI({ contact, history, message, store, agentName, companyI
       });
 
       if (evalResult.circuitBreakerTriggered) {
-        console.log(`[AI SERVICE] Circuit Breaker triggered for ${contact?.phone}: ${evalResult.circuitBreakerReason}`);
-        circuitBreakerTriggered = true;
-        circuitBreakerReason = evalResult.circuitBreakerReason;
-        needsHuman = true;
-        missingCatalogItem = evalResult.missingCatalogItem || missingCatalogItem;
-        tagsToAdd = evalResult.tagsToAdd || ['intervencao_humana', 'precisa_humano', 'delirio_evitado'];
-        replyClean = evalResult.handoffReply;
+        if (
+          hasCompleteCatalogMatch(catalogPricing) &&
+          ['repetition_loop', 'repeated_cta_loop', 'identical_message_loop', 'repetitive_echo_loop', 'repetition_reasking_known_fact', 'unknown_answer'].includes(evalResult.circuitBreakerReason)
+        ) {
+          replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing, { forceBuild: true });
+          replyClean = enforceResponseWordLimit(replyClean, { ...resolvedAgent, lastUserMessage: message });
+        } else {
+          console.log(`[AI SERVICE] Circuit Breaker triggered for ${contact?.phone}: ${evalResult.circuitBreakerReason}`);
+          circuitBreakerTriggered = true;
+          circuitBreakerReason = evalResult.circuitBreakerReason;
+          needsHuman = true;
+          missingCatalogItem = evalResult.missingCatalogItem || missingCatalogItem;
+          tagsToAdd = evalResult.tagsToAdd || ['intervencao_humana', 'precisa_humano', 'delirio_evitado'];
+          replyClean = evalResult.handoffReply;
+        }
       } else {
         replyClean = evalResult.sanitizedReply;
         if (catalogPricing) {
@@ -1547,17 +1670,28 @@ async function processAI({ contact, history, message, store, agentName, companyI
       ? graphMemory.memories.map((m) => m.nodeKey || m.node_key || m.label).filter(Boolean).slice(0, 12)
       : [];
 
-    try {
-      await agentMemoryGraphService.learnFromInteraction({
-        agentKey: resolvedAgentKey,
-        companyId: resolvedCompanyId,
-        contact,
-        message,
-        reply: replyClean,
-      });
-    } catch (memoryError) {
-      console.warn('[AI MEMORY GRAPH] Learning unavailable:', memoryError.message);
-    }
+    setImmediate(() => {
+      Promise.all([
+        agentMemoryGraphService.learnFromInteraction({
+          agentKey: resolvedAgentKey,
+          companyId: resolvedCompanyId,
+          contact,
+          message,
+          reply: replyClean,
+        }).catch((memoryError) => {
+          console.warn('[AI MEMORY GRAPH] Learning unavailable:', memoryError.message);
+        }),
+        agentMemoryGraphService.learnSharedCompanyMemory({
+          companyId: resolvedCompanyId,
+          storeId: resolvedStore?.id || resolvedAgent?.storeId || null,
+          agentKey: resolvedAgentKey,
+          agentName: resolvedAgent?.name || agentName || 'Atendente',
+          message,
+          reply: replyClean,
+          catalogPricing,
+        }).catch(() => {}),
+      ]).catch(() => {});
+    });
 
     // Evolutionary AI Layer 4: Record experience event asynchronously
     if (!contact?.evolutionaryPrompt) {

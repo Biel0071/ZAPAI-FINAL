@@ -16,6 +16,7 @@ const ROUTING_MODES = Object.freeze(['AUTO', 'FAST', 'QUALITY', 'LOCAL', 'SPECIF
 
 const MODEL_PRICING_AND_LIMITS = Object.freeze({
   'qwen2.5:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 84, speedScore: 86 },
+  'qwen2.5:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 76, speedScore: 95 },
   'granite3.1-moe:3b': { category: 'local', contextWindow: 131072, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 82, speedScore: 89 },
   'qwen2.5-coder:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 83, speedScore: 85 },
   'qwen2.5-coder:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 73, speedScore: 90 },
@@ -95,14 +96,38 @@ const MODEL_PARAMETER_PROFILES = Object.freeze({
     suppressThinkingHint: true,
     routingPolicy: 'quality',
   },
+  'qwen2.5-1.5b': {
+    family: 'qwen2.5-1.5b',
+    defaultTemp: 0.35,
+    minTemp: 0.0,
+    maxTemp: 0.8,
+    topP: 0.9,
+    minMaxTokens: 96,
+    maxTokensCap: 150,
+    stripThinking: false,
+    suppressThinkingHint: false,
+    routingPolicy: 'fast',
+  },
+  'qwen2.5-light': {
+    family: 'qwen2.5-light',
+    defaultTemp: 0.3,
+    minTemp: 0.0,
+    maxTemp: 0.75,
+    topP: 0.9,
+    minMaxTokens: 64,
+    maxTokensCap: 96,
+    stripThinking: false,
+    suppressThinkingHint: false,
+    routingPolicy: 'fast',
+  },
   'granite-moe': {
     family: 'granite-moe',
     defaultTemp: 0.35,
     minTemp: 0.0,
     maxTemp: 0.8,
     topP: 0.9,
-    minMaxTokens: 120,
-    maxTokensCap: 220,
+    minMaxTokens: 96,
+    maxTokensCap: 165,
     stripThinking: false,
     suppressThinkingHint: false,
     routingPolicy: 'fast',
@@ -146,6 +171,10 @@ function resolveModelParameterProfile(modelId = '', taskType = '') {
     base = MODEL_PARAMETER_PROFILES.qwen3;
   } else if (/deepseek-r1/.test(lower)) {
     base = MODEL_PARAMETER_PROFILES['deepseek-r1'];
+  } else if (/^qwen2\.5:1\.5b/i.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['qwen2.5-1.5b'];
+  } else if (/^qwen2\.5:0\.5b/i.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['qwen2.5-light'];
   } else if (/granite/.test(lower)) {
     base = MODEL_PARAMETER_PROFILES['granite-moe'];
   } else if (/(?:claude|gpt-4|gemini-2\.5|70b|72b|:32b|:14b)/.test(lower)) {
@@ -743,10 +772,17 @@ function resolveApiPlatformUpstreamProvider(modelId = '') {
   return undefined;
 }
 
-function pickOptimalApiPlatformModel({ routingMode = 'AUTO', availableModels = [], triage = null, defaultModel = 'auto' } = {}) {
+function pickOptimalApiPlatformModel({
+  routingMode = 'AUTO',
+  availableModels = [],
+  triage = null,
+  defaultModel = 'auto',
+  isSimpleFastTurn = false,
+  targetMaxLatencyMs = 0,
+} = {}) {
   const pool = Array.isArray(availableModels) && availableModels.length > 0
     ? availableModels
-    : ['granite3.1-moe:3b', 'qwen2.5:3b', 'qwen2.5-coder:3b', 'qwen2.5-coder:1.5b', 'deepseek-r1:1.5b', 'qwen3.5:0.8b', 'qwen2.5:0.5b'];
+    : ['qwen2.5:1.5b', 'granite3.1-moe:3b', 'qwen2.5:0.5b', 'qwen2.5:3b', 'qwen2.5-coder:3b', 'qwen2.5-coder:1.5b', 'deepseek-r1:1.5b', 'qwen3.5:0.8b'];
 
   const firstPresent = (candidates) => candidates.find((id) => pool.includes(id)) || null;
   const decision = String(triage?.decision || '').toLowerCase();
@@ -766,19 +802,19 @@ function pickOptimalApiPlatformModel({ routingMode = 'AUTO', availableModels = [
     if (heavyPick) return heavyPick;
   }
 
-  if (mode === 'FAST') {
-    return firstPresent(['granite3.1-moe:3b', 'qwen2.5:3b', 'qwen2.5:0.5b', 'qwen3.5:0.8b']) || defaultModel || 'auto';
+  if (mode === 'FAST' || (mode === 'AUTO' && (isSimpleFastTurn || (targetMaxLatencyMs > 0 && targetMaxLatencyMs <= 30000)))) {
+    return firstPresent(['qwen2.5:1.5b', 'granite3.1-moe:3b', 'qwen2.5:0.5b', 'qwen2.5:3b']) || defaultModel || 'auto';
   }
 
   if (mode === 'QUALITY') {
     const heavy = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5)|:(?:14|32|70|72)b/i.test(id));
     if (heavy) return heavy;
     if (layaSuggestion && pool.includes(layaSuggestion)) return layaSuggestion;
-    return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'deepseek-r1:1.5b']) || defaultModel || 'auto';
+    return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'qwen2.5:1.5b', 'deepseek-r1:1.5b']) || defaultModel || 'auto';
   }
 
-  // Default AUTO / LOCAL: prefer qwen2.5:3b (natural pt-BR & fast warm on CPU) -> granite3.1-moe:3b
-  return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'qwen2.5:0.5b']) || defaultModel || 'auto';
+  // Default AUTO with relaxed/unset deadline: granite3.1-moe:3b (with qwen2.5:1.5b / 0.5b failover)
+  return firstPresent(['granite3.1-moe:3b', 'qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:0.5b']) || defaultModel || 'auto';
 }
 
 async function selectExecutionCandidates({
@@ -789,6 +825,8 @@ async function selectExecutionCandidates({
   modelId = '',
   triage = null,
   availableModels = null,
+  isSimpleFastTurn = false,
+  targetMaxLatencyMs = 0,
 } = {}) {
   // Sole motor: API Platform ('zai' / 'api_platform'). Strict API key required; zero local fallback.
   const policy = await getRouterPolicy(companyId);
@@ -826,20 +864,21 @@ async function selectExecutionCandidates({
       routingMode: mode,
       availableModels: discoveredModels,
       triage,
-      defaultModel: baseDefault || 'qwen2.5:3b',
+      defaultModel: baseDefault || 'granite3.1-moe:3b',
+      isSimpleFastTurn,
+      targetMaxLatencyMs,
     });
   }
 
-  const upstreamProvider = resolveApiPlatformUpstreamProvider(finalModel);
-  const providerAccountId = upstreamProvider
-    ? (discovery.providerAccountsByName?.[upstreamProvider] || null)
-    : null;
-
-  const meta = getModelMeta(finalModel, 'zai');
-  return [
-    {
+  const buildCandidate = (targetModelId, isPrimaryRequest = true) => {
+    const upstreamProvider = resolveApiPlatformUpstreamProvider(targetModelId);
+    const providerAccountId = upstreamProvider
+      ? (discovery.providerAccountsByName?.[upstreamProvider] || null)
+      : null;
+    const meta = getModelMeta(targetModelId, 'zai');
+    return {
       providerId: 'zai',
-      modelId: finalModel,
+      modelId: targetModelId,
       providerAccountId,
       apiKey: cred.apiKey,
       credentialId: cred.credentialId || null,
@@ -848,13 +887,24 @@ async function selectExecutionCandidates({
       category: meta.category || 'platform',
       qualityScore: meta.qualityScore || 85,
       speedScore: meta.speedScore || 90,
-      latencyMs: 120,
-      isPrimaryRequest: true,
-    },
-  ];
+      latencyMs: isPrimaryRequest ? 120 : 80,
+      isPrimaryRequest,
+    };
+  };
+
+  const candidates = [buildCandidate(finalModel, true)];
+  if (mode === 'AUTO' && (!requestedModel || requestedModel === 'auto') && finalModel !== 'qwen2.5:1.5b' && finalModel !== 'qwen2.5:0.5b') {
+    const fastFailover = discoveredModels.includes('qwen2.5:1.5b')
+      ? 'qwen2.5:1.5b'
+      : (discoveredModels.includes('qwen2.5:0.5b') ? 'qwen2.5:0.5b' : null);
+    if (fastFailover) {
+      candidates.push(buildCandidate(fastFailover, false));
+    }
+  }
+  return candidates;
 }
 
-async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000, taskType = '' }) {
+async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000, taskType = '', abortSignal = null }) {
   const startedHr = process.hrtime.bigint();
   const modelMeta = getModelMeta(candidate.modelId, candidate.providerId);
   const profile = resolveModelParameterProfile(candidate.modelId, taskType);
@@ -949,6 +999,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
             ...(candidate.apiKey ? { Authorization: `Bearer ${candidate.apiKey}`, 'x-api-key': candidate.apiKey } : {}),
           },
           timeout: timeoutMs,
+          ...(abortSignal ? { signal: abortSignal } : {}),
         }
       );
       const reply = String(nativeRes.data?.message?.content || nativeRes.data?.response || '').trim();
@@ -999,7 +1050,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
   const res = await axios.post(
     `${candidate.baseUrl}/chat/completions`,
     payload,
-    { headers, timeout: timeoutMs }
+    { headers, timeout: timeoutMs, ...(abortSignal ? { signal: abortSignal } : {}) }
   );
 
   const rawReply = String(res.data?.choices?.[0]?.message?.content || '');
@@ -1046,10 +1097,26 @@ async function executeChatCompletion({
   timeoutMs = 45000,
   totalBudgetMs = 0,
   dryRun = false,
+  isSimpleFastTurn = false,
+  targetMaxLatencyMs = 0,
+  abortSignal = null,
 } = {}) {
   const mode = normalizeRoutingMode(routingMode);
   const requestedModel = String(modelId || '').trim();
   const shouldTriage = !dryRun && !process.env.API_PLATFORM_CHAT_MODEL && mode !== 'SPECIFIC' && (!requestedModel || requestedModel === 'auto');
+
+  if (abortSignal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      errorCode: 'REQUEST_ABORTED',
+      requiresApiKey: false,
+      providerId: 'api_platform',
+      error: 'Requisição cancelada por nova mensagem.',
+      routingMode: mode,
+      attempts: [],
+    };
+  }
 
   let layaDecision = null;
   if (shouldTriage) {
@@ -1075,6 +1142,8 @@ async function executeChatCompletion({
     providerId,
     modelId,
     triage: layaDecision,
+    isSimpleFastTurn,
+    targetMaxLatencyMs,
   });
 
   if (candidates.length === 0) {
@@ -1146,9 +1215,25 @@ async function executeChatCompletion({
       }
     }
 
-    const perCandidateTimeout = effectiveBudgetMs > 0
+    const rawPerCandidateTimeout = effectiveBudgetMs > 0
       ? Math.max(2500, Math.min(timeoutMs, remainingBudgetMs))
       : timeoutMs;
+    const perCandidateTimeout = (i === 0 && candidates.length > 1 && effectiveBudgetMs >= 45000)
+      ? Math.min(rawPerCandidateTimeout, Math.floor(effectiveBudgetMs * 0.60))
+      : rawPerCandidateTimeout;
+
+    if (abortSignal?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        errorCode: 'REQUEST_ABORTED',
+        requiresApiKey: false,
+        providerId: 'api_platform',
+        error: 'Requisição cancelada por nova mensagem.',
+        routingMode: mode,
+        attempts,
+      };
+    }
 
     try {
       let res = await callSingleCandidate(candidate, {
@@ -1158,17 +1243,18 @@ async function executeChatCompletion({
         maxTokens,
         timeoutMs: perCandidateTimeout,
         taskType: layaDecision?.decision || '',
+        abortSignal,
       });
       const lastUserText = String([...(messages || [])].reverse().find((m) => m && m.role === 'user')?.content || '').trim();
       const isGenericL2CacheGreeting =
-        (res.gatewayMeta?.cache === 'L2' || (res.gatewayMeta?.mode === 'FAST' && Number(res.totalTokens || 0) <= 40)) &&
-        /^ol[aá]!?\s+como posso ajudar/i.test(String(res.reply || '').trim()) &&
+        (res.gatewayMeta?.cache === 'L2' || (res.gatewayMeta?.mode === 'FAST' && Number(res.totalTokens || 0) <= 45) || Number(res.completionTokens || 0) <= 32) &&
+        /^(?:ol[aá]|oi|bom\s+dia|boa\s+tarde|boa\s+noite)[\s!.,]*(?:bem-?vindo[^.!?]*[.!?]\s*)?como posso ajudar/i.test(String(res.reply || '').trim()) &&
         (lastUserText.length > 25 || /\?|\d/.test(lastUserText));
 
       const retryRemainingMs = effectiveBudgetMs > 0
         ? effectiveBudgetMs - (Date.now() - routerStartedAt)
         : timeoutMs;
-      if ((!res.reply || isGenericL2CacheGreeting) && retryRemainingMs > 5000) {
+      if (!abortSignal?.aborted && (!res.reply || isGenericL2CacheGreeting) && retryRemainingMs > 5000) {
         const retryProfile = resolveModelParameterProfile(candidate.modelId, layaDecision?.decision || '');
         const bumpedTemp = isGenericL2CacheGreeting
           ? Number(Math.min(retryProfile.maxTemp ?? 1.0, Math.max(retryProfile.minTemp ?? 0, (res.effectiveTemperature ?? 0.35) + 0.01)).toFixed(2))
@@ -1180,6 +1266,7 @@ async function executeChatCompletion({
           maxTokens: Math.max(retryProfile.minMaxTokens || 64, Number(maxTokens) || 64),
           timeoutMs: effectiveBudgetMs > 0 ? Math.max(2500, Math.min(timeoutMs, retryRemainingMs)) : timeoutMs,
           taskType: layaDecision?.decision || '',
+          abortSignal,
         });
       }
       if (!res.reply) {
@@ -1221,7 +1308,7 @@ async function executeChatCompletion({
         totalTokens,
         isEstimatedTokens,
         estimatedCostUsd,
-        fallbackActivated: false,
+        fallbackActivated: !candidate.isPrimaryRequest,
         parameterWarnings: res.warnings,
         effectiveTemperature: res.effectiveTemperature,
         effectiveTopP: res.effectiveTopP,
@@ -1233,8 +1320,20 @@ async function executeChatCompletion({
         attempts: [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }],
       };
     } catch (err) {
-      const statusCode = err?.response?.status || null;
       const errCode = String(err?.code || '').toUpperCase();
+      if (abortSignal?.aborted || errCode === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') {
+        return {
+          ok: false,
+          aborted: true,
+          errorCode: 'REQUEST_ABORTED',
+          requiresApiKey: false,
+          providerId: 'api_platform',
+          error: 'Requisição cancelada por nova mensagem.',
+          routingMode: mode,
+          attempts: [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: false, error: 'aborted' }],
+        };
+      }
+      const statusCode = err?.response?.status || null;
       const errMsg = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || 'Erro na API Platform';
       if (statusCode === 401 || statusCode === 402 || statusCode === 403 || statusCode === 429) {
         failedProviderAuthOrQuota.add(candidate.providerId);

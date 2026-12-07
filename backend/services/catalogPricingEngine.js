@@ -872,9 +872,9 @@ function approxMoneyMatch(a, b) {
  * Runs ONLY after a live API Platform reply; preserves faithful replies intact
  * and corrects hallucinated totals or omitted ambiguous variant choices.
  */
-function reconcilePricingReply(reply = '', catalogPricing = null) {
+function reconcilePricingReply(reply = '', catalogPricing = null, { forceBuild = false } = {}) {
   const cleanReply = String(reply || '').trim();
-  if (!cleanReply || !catalogPricing) return cleanReply;
+  if ((!cleanReply && !forceBuild) || !catalogPricing) return cleanReply;
 
   const matched = Array.isArray(catalogPricing.matchedItems) ? catalogPricing.matchedItems : [];
   const ambiguous = Array.isArray(catalogPricing.ambiguousMatches) ? catalogPricing.ambiguousMatches : [];
@@ -901,9 +901,9 @@ function reconcilePricingReply(reply = '', catalogPricing = null) {
   const allowedList = [...allowedAmounts].filter((n) => Number.isFinite(n) && n > 0);
   const hasBogusAmount = replyMoney.some((amt) => !allowedList.some((allowed) => approxMoneyMatch(amt, allowed)));
 
-  const missingMatchedPrice = matched
-    .filter((m) => m.hasExplicitQuantity)
-    .some((m) => !replyMoney.some((amt) => approxMoneyMatch(amt, m.lineTotal)));
+  const missingMatchedPrice = matched.some((m) =>
+    !replyMoney.some((amt) => approxMoneyMatch(amt, m.hasExplicitQuantity ? m.lineTotal : m.unitPrice))
+  );
 
   const missingAmbiguousVariant = ambiguous.some((amb) =>
     (amb.variants || []).some((v) => {
@@ -912,7 +912,7 @@ function reconcilePricingReply(reply = '', catalogPricing = null) {
     })
   );
 
-  if (!hasBogusAmount && !missingMatchedPrice && !missingAmbiguousVariant) {
+  if (!forceBuild && !hasBogusAmount && !missingMatchedPrice && !missingAmbiguousVariant) {
     return cleanReply;
   }
 

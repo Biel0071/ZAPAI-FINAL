@@ -625,6 +625,106 @@ function buildContextualPrompt(memory) {
   return sections.join('\n');
 }
 
+/**
+ * Compacta conversas longas preservando fatos do cliente e resumo rolante dos turnos antigos,
+ * mantendo apenas os últimos N turnos na janela direta para economizar tokens e manter velocidade em CPU.
+ */
+function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSummaryChars = 360 } = {}) {
+  const safeLimit = Math.max(2, Number(maxRecentMessages) || 6);
+  const safeSummaryMax = Math.max(120, Number(maxSummaryChars) || 360);
+  const normalized = (Array.isArray(history) ? history : [])
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const isAssistant = entry.role === 'assistant' || entry.role === 'bot' || entry.role === 'system'
+        || entry.from === 'agent' || entry.from === 'bot' || entry.from === 'system'
+        || Boolean(entry.fromMe || entry.from_me);
+      const content = String(entry.content ?? entry.text ?? '').trim();
+      if (!content) return null;
+      return { role: isAssistant ? 'assistant' : 'user', content };
+    })
+    .filter(Boolean);
+
+  if (normalized.length <= safeLimit) {
+    return {
+      recentMessages: normalized,
+      olderMessages: [],
+      compactedCount: 0,
+      rollingSummary: '',
+      extractedFacts: {},
+    };
+  }
+
+  const olderMessages = normalized.slice(0, normalized.length - safeLimit);
+  const recentMessages = normalized.slice(-safeLimit);
+  const scratchMemory = { facts: {}, commercial: {}, metrics: {} };
+  const productMentions = [];
+  const productQtyRegex = /\b(\d+(?:[.,]\d+)?)\s*(?:x\s*|sacos?\s+de\s+|un(?:idades?)?\s+de\s+)?(cimentos?|tijolos?(?:\s+\d+\s+furos)?|churrasqueiras?(?:\s+trio)?|betoneiras?|areias?|britas?|telhas?|blocos?|caixas?\s*d['’]?\s*[aá]gua)\b/gi;
+  const genericProductRegex = /\b(cimento|tijolo(?:\s+\d+\s+furos)?|churrasqueira(?:\s+trio)?|betoneira|areia|brita|telha|bloco|caixa\s*d['’]?\s*[aá]gua)\b/gi;
+
+  for (const msg of olderMessages) {
+    if (msg.role !== 'user') continue;
+    try {
+      extractFactsFromContext(msg.content, {}, scratchMemory);
+    } catch (_) {}
+    let match;
+    while ((match = productQtyRegex.exec(msg.content)) !== null) {
+      const label = `${match[1]} ${match[2].replace(/\s+/g, ' ').trim()}`;
+      if (!productMentions.some((item) => item.toLowerCase() === label.toLowerCase())) {
+        productMentions.push(label);
+      }
+    }
+    if (productMentions.length < 4) {
+      let gm;
+      while ((gm = genericProductRegex.exec(msg.content)) !== null) {
+        const word = gm[1].replace(/\s+/g, ' ').trim();
+        if (!productMentions.some((item) => item.toLowerCase().includes(word.toLowerCase()))) {
+          productMentions.push(word);
+        }
+      }
+    }
+  }
+
+  const parts = [];
+  if (scratchMemory.facts?.nome?.value) parts.push(`Nome: ${scratchMemory.facts.nome.value}`);
+  if (productMentions.length > 0) {
+    parts.push(`Itens citados: ${productMentions.slice(0, 5).join(', ')}`);
+  } else if (scratchMemory.commercial?.activeProduct) {
+    parts.push(`Produto: ${scratchMemory.commercial.activeProduct}`);
+  }
+  if (scratchMemory.commercial?.capacity) parts.push(`Medida: ${scratchMemory.commercial.capacity}`);
+  if (scratchMemory.commercial?.deliveryCity || scratchMemory.commercial?.neighborhood) {
+    parts.push(`Entrega: ${scratchMemory.commercial.neighborhood || scratchMemory.commercial.deliveryCity}`);
+  }
+  if (scratchMemory.commercial?.paymentPreference) {
+    parts.push(`Pagamento: ${scratchMemory.commercial.paymentPreference}`);
+  }
+
+  const lastOlderAssistant = [...olderMessages].reverse().find((m) => m.role === 'assistant');
+  if (lastOlderAssistant && /\?/.test(lastOlderAssistant.content)) {
+    const firstQ = lastOlderAssistant.content.split(/\n/)[0].trim().slice(0, 100);
+    if (firstQ) parts.push(`Último tópico: ${firstQ}`);
+  }
+
+  let rollingSummary = parts.join(' | ');
+  if (!rollingSummary) {
+    const lastOlderUser = [...olderMessages].reverse().find((m) => m.role === 'user');
+    rollingSummary = lastOlderUser
+      ? `Histórico anterior (${olderMessages.length} msgs): cliente tratou de "${lastOlderUser.content.slice(0, 120)}"`
+      : `Conversa com ${olderMessages.length} mensagens anteriores já registradas.`;
+  }
+  if (rollingSummary.length > safeSummaryMax) {
+    rollingSummary = `${rollingSummary.slice(0, safeSummaryMax - 3).trim()}...`;
+  }
+
+  return {
+    recentMessages,
+    olderMessages,
+    compactedCount: olderMessages.length,
+    rollingSummary,
+    extractedFacts: scratchMemory.facts,
+  };
+}
+
 module.exports = {
   MEMORY_CATEGORIES,
   getConversationMemory,
@@ -633,4 +733,5 @@ module.exports = {
   normalizeCapacity,
   persistConversationMemory,
   buildContextualPrompt,
+  compactConversationHistory,
 };

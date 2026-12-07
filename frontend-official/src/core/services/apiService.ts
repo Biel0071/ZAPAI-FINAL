@@ -421,6 +421,8 @@ export interface AIConnectionTestResult {
   completionTokens?: number;
   totalTokens?: number;
   error?: string;
+  errorCode?: string | null;
+  requiresApiKey?: boolean;
   httpStatus?: number | null;
   fullPrompt?: string;
   memoriesUsed?: string;
@@ -755,6 +757,7 @@ type ProxyRequest = {
   body?: unknown;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 function isEndpointTemporarilyUnavailable(endpoint: string): boolean {
@@ -1108,6 +1111,9 @@ async function executeRequest<T>({ endpoint, method, body, headers: extraHeaders
       return parsed as T;
     } catch (error) {
       if (error instanceof AuthSessionChangedError) throw error;
+      if ((error as { code?: string; name?: string })?.code === "ERR_CANCELED" || (error as { name?: string })?.name === "CanceledError" || (error as { name?: string })?.name === "AbortError") {
+        throw error;
+      }
       const errorMessage = error instanceof Error ? error.message.toLowerCase() : "";
       // A current 401 signs its own user out. An obsolete response is rejected
       // before status handling and must never clear a newer user's login.
@@ -1165,9 +1171,23 @@ async function executeRequest<T>({ endpoint, method, body, headers: extraHeaders
 
 function executeAuthenticatedRequest<T>(params: ProxyRequest, authScope: string): Promise<T> {
   const controller = new AbortController();
+  const externalSignal = params.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
   activeRequests.add(controller);
   return executeRequest<T>(params, authScope, controller.signal)
-    .finally(() => activeRequests.delete(controller));
+    .finally(() => {
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+      activeRequests.delete(controller);
+    });
 }
 
 async function request<T>(params: ProxyRequest): Promise<T> {
@@ -2125,31 +2145,47 @@ export const apiService = {
       body: { amount },
     }),
 
-  testAIMessage: (payload: {
-    message: string;
-    prompt?: string;
-    model?: string;
-    providerId?: string;
-    routingMode?: string;
-    personalityPreset?: string;
-    objective?: string;
-    tone?: string;
-    agentKey?: string;
-    agentName?: string;
-    agent?: any;
-    sessionId?: string;
-    temperature?: number;
-    maxTokens?: number;
-    responseStyle?: string;
-    history?: any[];
-    maxWords?: number;
-  }) =>
-    request<{ success?: boolean; result?: AIConnectionTestResult; error?: string }>({
-      endpoint: "/ai/test",
-      method: "POST",
-      body: payload,
-      timeoutMs: 90_000,
-    }),
+  testAIMessage: (() => {
+    let activeTestController: AbortController | null = null;
+    return (payload: {
+      message: string;
+      prompt?: string;
+      model?: string;
+      providerId?: string;
+      routingMode?: string;
+      personalityPreset?: string;
+      objective?: string;
+      tone?: string;
+      agentKey?: string;
+      agentName?: string;
+      agent?: any;
+      sessionId?: string;
+      temperature?: number;
+      maxTokens?: number;
+      responseStyle?: string;
+      history?: any[];
+      maxWords?: number;
+      targetMaxLatencyMs?: number;
+      clientSessionId?: string;
+    }) => {
+      if (activeTestController) {
+        activeTestController.abort();
+      }
+      const controller = new AbortController();
+      activeTestController = controller;
+      return request<{ success?: boolean; result?: AIConnectionTestResult; error?: string }>({
+        endpoint: "/ai/test",
+        method: "POST",
+        body: payload,
+        timeoutMs: 90_000,
+        signal: controller.signal,
+      }).finally(() => {
+        if (activeTestController === controller) {
+          activeTestController = null;
+        }
+      });
+    };
+  })(),
 
   compareAgentBehaviors: (payload: {
     message: string;
