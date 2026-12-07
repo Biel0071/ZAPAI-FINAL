@@ -15,12 +15,17 @@ const TRANSIENT_COOLDOWN_MS = 2 * 60 * 1000;
 const ROUTING_MODES = Object.freeze(['AUTO', 'FAST', 'QUALITY', 'LOCAL', 'SPECIFIC']);
 
 const MODEL_PRICING_AND_LIMITS = Object.freeze({
-  'qwen2.5:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 78, speedScore: 86 },
-  'granite3.1-moe:3b': { category: 'local', contextWindow: 131072, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 82, speedScore: 84 },
-  'qwen2.5-coder:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 76, speedScore: 85 },
-  'deepseek-r1:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 74, speedScore: 88 },
-  'qwen3.5:0.8b': { category: 'local', contextWindow: 32768, maxOutputTokens: 2048, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 68, speedScore: 95 },
+  'qwen2.5:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 84, speedScore: 86 },
+  'granite3.1-moe:3b': { category: 'local', contextWindow: 131072, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 82, speedScore: 89 },
+  'qwen2.5-coder:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 83, speedScore: 85 },
+  'qwen2.5-coder:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 73, speedScore: 90 },
+  'deepseek-r1:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 76, speedScore: 84 },
+  'qwen3.5:0.8b': { category: 'local', contextWindow: 32768, maxOutputTokens: 2048, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 70, speedScore: 92 },
   'qwen2.5:0.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 2048, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 60, speedScore: 98 },
+  'kimi-k2': { category: 'paid', contextWindow: 131072, maxOutputTokens: 8192, supportsTemperature: true, inputPer1M: 0.6, outputPer1M: 2.5, qualityScore: 96, speedScore: 86 },
+  'kimi-k2-thinking': { category: 'paid', contextWindow: 131072, maxOutputTokens: 16384, supportsTemperature: true, inputPer1M: 0.6, outputPer1M: 2.5, qualityScore: 97, speedScore: 78 },
+  'laya-system1': { category: 'decision', contextWindow: 4096, maxOutputTokens: 0, supportsTemperature: false, inputPer1M: 0, outputPer1M: 0, qualityScore: 0, speedScore: 99 },
+  'jev-cloud': { category: 'decision', contextWindow: 8192, maxOutputTokens: 0, supportsTemperature: false, inputPer1M: 0, outputPer1M: 0, qualityScore: 0, speedScore: 99 },
   'llama-3.3-70b-versatile': { category: 'free_tier', contextWindow: 131072, maxOutputTokens: 8192, supportsTemperature: true, inputPer1M: 0.59, outputPer1M: 0.79, qualityScore: 91, speedScore: 97 },
   'llama-3.1-8b-instant': { category: 'free_tier', contextWindow: 131072, maxOutputTokens: 8192, supportsTemperature: true, inputPer1M: 0.05, outputPer1M: 0.08, qualityScore: 79, speedScore: 99 },
   'gpt-4o-mini': { category: 'paid', contextWindow: 128000, maxOutputTokens: 16384, supportsTemperature: true, inputPer1M: 0.15, outputPer1M: 0.60, qualityScore: 89, speedScore: 90 },
@@ -39,6 +44,145 @@ const MODEL_PRICING_AND_LIMITS = Object.freeze({
   'typed-decisions': { category: 'decision', contextWindow: 1024, maxOutputTokens: 0, supportsTemperature: false, inputPer1M: 0, outputPer1M: 0, qualityScore: 0, speedScore: 99 },
 });
 
+const MODEL_PARAMETER_PROFILES = Object.freeze({
+  'qwen2.5-coder': {
+    family: 'qwen2.5-coder',
+    defaultTemp: 0.2,
+    minTemp: 0.0,
+    maxTemp: 0.6,
+    topP: 0.85,
+    minMaxTokens: 256,
+    maxTokensCap: 4096,
+    stripThinking: false,
+    suppressThinkingHint: false,
+    routingPolicy: 'quality',
+  },
+  'qwen2.5': {
+    family: 'qwen2.5',
+    defaultTemp: 0.35,
+    minTemp: 0.0,
+    maxTemp: 0.85,
+    topP: 0.9,
+    minMaxTokens: 120,
+    maxTokensCap: 180,
+    stripThinking: false,
+    suppressThinkingHint: false,
+    routingPolicy: 'balanced',
+  },
+  qwen3: {
+    family: 'qwen3',
+    defaultTemp: 0.35,
+    minTemp: 0.0,
+    maxTemp: 0.8,
+    topP: 0.9,
+    // Hybrid thinking models (e.g. qwen3.5:0.8b) consume token budget on reasoning unless given headroom
+    minMaxTokens: 512,
+    maxTokensCap: 4096,
+    stripThinking: true,
+    suppressThinkingHint: true,
+    routingPolicy: 'balanced',
+  },
+  'deepseek-r1': {
+    family: 'deepseek-r1',
+    defaultTemp: 0.6,
+    minTemp: 0.5,
+    maxTemp: 0.7,
+    topP: 0.95,
+    // DeepSeek-R1 emits <think>...</think> first; below ~640 tokens final answer gets truncated to empty
+    minMaxTokens: 640,
+    maxTokensCap: 4096,
+    stripThinking: true,
+    suppressThinkingHint: true,
+    routingPolicy: 'quality',
+  },
+  'granite-moe': {
+    family: 'granite-moe',
+    defaultTemp: 0.35,
+    minTemp: 0.0,
+    maxTemp: 0.8,
+    topP: 0.9,
+    minMaxTokens: 120,
+    maxTokensCap: 220,
+    stripThinking: false,
+    suppressThinkingHint: false,
+    routingPolicy: 'fast',
+  },
+  kimi: {
+    family: 'kimi',
+    defaultTemp: 0.6,
+    minTemp: 0.0,
+    maxTemp: 1.0,
+    topP: 0.95,
+    minMaxTokens: 512,
+    maxTokensCap: 8192,
+    stripThinking: true,
+    suppressThinkingHint: false,
+    routingPolicy: 'quality',
+  },
+  'heavy-cloud': {
+    family: 'heavy-cloud',
+    defaultTemp: 0.4,
+    minTemp: 0.0,
+    maxTemp: 1.2,
+    topP: 0.95,
+    minMaxTokens: 256,
+    maxTokensCap: 8192,
+    stripThinking: true,
+    suppressThinkingHint: false,
+    routingPolicy: 'quality',
+  },
+});
+
+function resolveModelParameterProfile(modelId = '', taskType = '') {
+  const lower = String(modelId || '').trim().toLowerCase();
+  const normalizedTask = String(taskType || '').trim().toLowerCase();
+  let base = MODEL_PARAMETER_PROFILES['qwen2.5'];
+
+  if (/^kimi|moonshot/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES.kimi;
+  } else if (/qwen2\.5-coder|deepseek-coder|codellama/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['qwen2.5-coder'];
+  } else if (/qwen3(?:\.\d+)?/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES.qwen3;
+  } else if (/deepseek-r1/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['deepseek-r1'];
+  } else if (/granite/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['granite-moe'];
+  } else if (/(?:claude|gpt-4|gemini-2\.5|70b|72b|:32b|:14b)/.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['heavy-cloud'];
+  }
+
+  if (normalizedTask === 'coding' && base.family === 'qwen2.5') {
+    return { ...base, defaultTemp: 0.2, maxTemp: 0.5, topP: 0.85, maxTokensCap: 4096, routingPolicy: 'quality' };
+  }
+  if (base.family === 'qwen2.5' && /^qwen2\.5.*:(?:7|14|32|72)b/.test(lower)) {
+    return { ...base, maxTokensCap: 4096 };
+  }
+  return { ...base };
+}
+
+function sanitizeModelReply(rawText = '', profile = {}) {
+  let text = String(rawText || '');
+  if (!text) return '';
+  if (profile?.stripThinking !== false || /<think>/i.test(text)) {
+    const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (stripped) {
+      text = stripped;
+    } else if (/^\s*<think>/i.test(text)) {
+      // Unclosed <think> without visible output means reasoning consumed all tokens
+      const afterLastTag = text.replace(/<\/?think>/gi, '').trim();
+      text = '';
+      if (!afterLastTag) return '';
+    }
+  }
+  text = text.replace(/<\/?think>/gi, '').trim();
+  // Never surface internal API Platform gateway routing placeholders as customer-facing replies
+  if (/^Identifiquei uma tarefa de (?:alta complexidade|código\/desenvolvimento)/i.test(text)) {
+    return '';
+  }
+  return text;
+}
+
 const PROVIDER_DEFINITIONS = Object.freeze([
   {
     id: 'zai',
@@ -47,7 +191,16 @@ const PROVIDER_DEFINITIONS = Object.freeze([
     requiresClientKey: true,
     supportsLocal: false,
     defaultModel: 'auto',
-    models: ['auto', 'jev-cloud', 'qwen2.5:3b', 'granite3.1-moe:3b'],
+    models: [
+      'auto',
+      'qwen2.5:3b',
+      'granite3.1-moe:3b',
+      'qwen2.5-coder:3b',
+      'qwen2.5-coder:1.5b',
+      'deepseek-r1:1.5b',
+      'qwen3.5:0.8b',
+      'qwen2.5:0.5b',
+    ],
   },
   {
     id: 'ollama',
@@ -133,7 +286,15 @@ const PROVIDER_DEFINITIONS = Object.freeze([
   },
 ]);
 
-const API_PLATFORM_MODELS_CACHE = { timestamp: 0, models: [], online: false, error: null, latencyMs: null };
+const API_PLATFORM_MODELS_CACHE = {
+  timestamp: 0,
+  models: [],
+  decisionModels: [],
+  providerAccountsByName: {},
+  online: false,
+  error: null,
+  latencyMs: null,
+};
 const API_PLATFORM_MODELS_TTL_MS = 30 * 1000;
 
 function getApiPlatformRootUrl() {
@@ -167,28 +328,90 @@ async function discoverApiPlatformModels(apiKey, { force = false } = {}) {
   }
   const rootUrl = getApiPlatformRootUrl();
   const startedAt = Date.now();
+  const authHeaders = { 'x-api-key': cleanKey, Authorization: `Bearer ${cleanKey}` };
   try {
-    const res = await axios.get(`${rootUrl}/v1/models`, {
-      headers: { 'x-api-key': cleanKey, Authorization: `Bearer ${cleanKey}` },
-      timeout: 5000,
-    });
+    const [res, accountsRes] = await Promise.all([
+      axios.get(`${rootUrl}/v1/models`, { headers: authHeaders, timeout: 5000 }),
+      axios.get(`${rootUrl}/v1/accounts`, { headers: authHeaders, timeout: 5000 }).catch(() => ({ data: { accounts: [] } })),
+    ]);
     const rawList = Array.isArray(res.data?.data) ? res.data.data : [];
+    const decisionModels = [];
     const models = rawList
       .map((m) => String(m?.id || '').trim())
-      .filter((id) => id && !id.includes('minilm') && !id.includes('embed') && id !== 'laya-system1');
+      .filter((id) => {
+        if (!id || id.includes('minilm') || id.includes('embed')) return false;
+        if (id === 'laya-system1' || id === 'jev-cloud') {
+          decisionModels.push(id);
+          return false;
+        }
+        return true;
+      });
+    const rawAccounts = Array.isArray(accountsRes?.data?.accounts) ? accountsRes.data.accounts : [];
+    const providerAccountsByName = {};
+    for (const acc of rawAccounts) {
+      if (!acc || acc.enabled === false || !acc.id || !acc.providerName) continue;
+      const pName = String(acc.providerName).trim().toLowerCase();
+      if (!providerAccountsByName[pName]) {
+        providerAccountsByName[pName] = String(acc.id).trim();
+      }
+    }
     API_PLATFORM_MODELS_CACHE.timestamp = now;
     API_PLATFORM_MODELS_CACHE.models = models;
+    API_PLATFORM_MODELS_CACHE.decisionModels = decisionModels;
+    API_PLATFORM_MODELS_CACHE.providerAccountsByName = providerAccountsByName;
     API_PLATFORM_MODELS_CACHE.online = true;
     API_PLATFORM_MODELS_CACHE.error = null;
     API_PLATFORM_MODELS_CACHE.latencyMs = Date.now() - startedAt;
   } catch (err) {
     API_PLATFORM_MODELS_CACHE.timestamp = now;
     API_PLATFORM_MODELS_CACHE.models = [];
+    API_PLATFORM_MODELS_CACHE.decisionModels = [];
+    API_PLATFORM_MODELS_CACHE.providerAccountsByName = {};
     API_PLATFORM_MODELS_CACHE.online = false;
     API_PLATFORM_MODELS_CACHE.error = err?.response?.data?.error?.message || err.message;
     API_PLATFORM_MODELS_CACHE.latencyMs = Date.now() - startedAt;
   }
   return { ...API_PLATFORM_MODELS_CACHE };
+}
+
+async function runApiPlatformTriage({ apiKey, text, preferProvider = 'laya', timeoutMs = 1200 } = {}) {
+  const cleanKey = String(apiKey || '').trim();
+  const cleanText = String(text || '').trim();
+  if (!cleanKey || !cleanText) return null;
+  const rootUrl = getApiPlatformRootUrl();
+  const startedAt = Date.now();
+  try {
+    const res = await axios.post(
+      `${rootUrl}/v1/decide`,
+      {
+        prompt: cleanText.slice(0, 600),
+        provider: preferProvider,
+      },
+      {
+        headers: {
+          'x-api-key': cleanKey,
+          Authorization: `Bearer ${cleanKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: timeoutMs,
+      }
+    );
+    const result = res.data?.result || {};
+    if (!result.decision && !result.selectedModel) return null;
+    return {
+      provider: res.data?.provider || preferProvider,
+      model: res.data?.model || 'laya-system1',
+      decision: String(result.decision || 'standard'),
+      selectedModel: result.selectedModel || null,
+      confidence: typeof result.confidence === 'number' ? result.confidence : null,
+      reason: result.reason || null,
+      strategy: result.strategy || 'single',
+      latencyMs: Date.now() - startedAt,
+      engine: result.metadata?.engine || 'LAYA-System1-Local',
+    };
+  } catch {
+    return null;
+  }
 }
 
 function getOllamaRootUrl() {
@@ -511,12 +734,61 @@ async function getProviderCatalog({ companyId = 'default', agentKey = '', includ
   };
 }
 
+function resolveApiPlatformUpstreamProvider(modelId = '') {
+  const lower = String(modelId || '').trim().toLowerCase();
+  if (!lower || lower === 'auto') return undefined;
+  if (/^(?:qwen2\.5|qwen3|granite|deepseek-r1|deepseek-coder|llama3|mistral|phi|gemma)/.test(lower)) {
+    return 'ollama';
+  }
+  return undefined;
+}
+
+function pickOptimalApiPlatformModel({ routingMode = 'AUTO', availableModels = [], triage = null, defaultModel = 'auto' } = {}) {
+  const pool = Array.isArray(availableModels) && availableModels.length > 0
+    ? availableModels
+    : ['granite3.1-moe:3b', 'qwen2.5:3b', 'qwen2.5-coder:3b', 'qwen2.5-coder:1.5b', 'deepseek-r1:1.5b', 'qwen3.5:0.8b', 'qwen2.5:0.5b'];
+
+  const firstPresent = (candidates) => candidates.find((id) => pool.includes(id)) || null;
+  const decision = String(triage?.decision || '').toLowerCase();
+  const layaSuggestion = String(triage?.selectedModel || '').trim();
+  const mode = normalizeRoutingMode(routingMode);
+
+  if (decision === 'coding') {
+    const coderPick = mode === 'FAST'
+      ? firstPresent(['qwen2.5-coder:1.5b', 'qwen2.5-coder:3b', 'granite3.1-moe:3b'])
+      : firstPresent(['kimi-k2', 'qwen2.5-coder:3b', 'qwen2.5-coder:1.5b', 'qwen2.5:3b']);
+    if (coderPick) return coderPick;
+  }
+
+  if (decision === 'workflow' && mode === 'QUALITY') {
+    const heavyPick = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5)|:(?:14|32|70|72)b/i.test(id))
+      || firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'deepseek-r1:1.5b']);
+    if (heavyPick) return heavyPick;
+  }
+
+  if (mode === 'FAST') {
+    return firstPresent(['granite3.1-moe:3b', 'qwen2.5:3b', 'qwen2.5:0.5b', 'qwen3.5:0.8b']) || defaultModel || 'auto';
+  }
+
+  if (mode === 'QUALITY') {
+    const heavy = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5)|:(?:14|32|70|72)b/i.test(id));
+    if (heavy) return heavy;
+    if (layaSuggestion && pool.includes(layaSuggestion)) return layaSuggestion;
+    return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'deepseek-r1:1.5b']) || defaultModel || 'auto';
+  }
+
+  // Default AUTO / LOCAL: prefer qwen2.5:3b (natural pt-BR & fast warm on CPU) -> granite3.1-moe:3b
+  return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'qwen2.5:0.5b']) || defaultModel || 'auto';
+}
+
 async function selectExecutionCandidates({
   companyId = 'default',
   agentKey = '',
   routingMode = 'AUTO',
   providerId = '',
   modelId = '',
+  triage = null,
+  availableModels = null,
 } = {}) {
   // Sole motor: API Platform ('zai' / 'api_platform'). Strict API key required; zero local fallback.
   const policy = await getRouterPolicy(companyId);
@@ -534,18 +806,41 @@ async function selectExecutionCandidates({
     return [];
   }
 
+  const mode = normalizeRoutingMode(routingMode);
   const requestedModel = String(modelId || '').trim();
-  const resolvedModel = (!requestedModel || requestedModel === 'auto')
-    ? (cred.defaultModel || 'auto')
-    : requestedModel;
   const pinnedModel = String(process.env.API_PLATFORM_CHAT_MODEL || '').trim();
-  const finalModel = pinnedModel || resolvedModel;
+
+  const discovery = await discoverApiPlatformModels(cred.apiKey).catch(() => ({ models: [], providerAccountsByName: {} }));
+  const discoveredModels = Array.isArray(availableModels) ? availableModels : (discovery.models || []);
+
+  let finalModel;
+  if (pinnedModel) {
+    finalModel = pinnedModel;
+  } else if (mode === 'SPECIFIC' && requestedModel && requestedModel !== 'auto') {
+    finalModel = requestedModel;
+  } else if (requestedModel && requestedModel !== 'auto' && requestedModel !== 'jev-cloud' && requestedModel !== 'laya-system1') {
+    finalModel = requestedModel;
+  } else {
+    const baseDefault = cred.defaultModel && cred.defaultModel !== 'auto' ? cred.defaultModel : '';
+    finalModel = pickOptimalApiPlatformModel({
+      routingMode: mode,
+      availableModels: discoveredModels,
+      triage,
+      defaultModel: baseDefault || 'qwen2.5:3b',
+    });
+  }
+
+  const upstreamProvider = resolveApiPlatformUpstreamProvider(finalModel);
+  const providerAccountId = upstreamProvider
+    ? (discovery.providerAccountsByName?.[upstreamProvider] || null)
+    : null;
 
   const meta = getModelMeta(finalModel, 'zai');
   return [
     {
       providerId: 'zai',
       modelId: finalModel,
+      providerAccountId,
       apiKey: cred.apiKey,
       credentialId: cred.credentialId || null,
       credentialScope: cred.scope || 'company',
@@ -559,23 +854,26 @@ async function selectExecutionCandidates({
   ];
 }
 
-async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000 }) {
+async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000, taskType = '' }) {
   const startedHr = process.hrtime.bigint();
   const modelMeta = getModelMeta(candidate.modelId, candidate.providerId);
+  const profile = resolveModelParameterProfile(candidate.modelId, taskType);
   const warnings = [];
 
-  let safeMaxTokens = Math.max(32, Math.min(Number(maxTokens) || 600, modelMeta.maxOutputTokens || 4096));
+  const requestedMax = Number(maxTokens) || profile.minMaxTokens || 600;
+  const boundedMin = Math.max(requestedMax, profile.minMaxTokens || 32);
+  let safeMaxTokens = Math.max(32, Math.min(boundedMin, Math.min(modelMeta.maxOutputTokens || 4096, profile.maxTokensCap || 4096)));
   if (Number(maxTokens) > (modelMeta.maxOutputTokens || 4096)) {
     warnings.push(`max_tokens ajustado para limite do modelo ${candidate.modelId}: ${safeMaxTokens}`);
   }
 
-  let safeTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : 0.7;
+  let safeTemp = Number.isFinite(Number(temperature)) ? Number(temperature) : profile.defaultTemp;
   if (!modelMeta.supportsTemperature) {
     warnings.push(`O modelo ${candidate.modelId} não suporta controle de temperatura; parâmetro omitido.`);
-  } else if (safeTemp < 0 || safeTemp > 1.5) {
-    safeTemp = Math.min(1.5, Math.max(0, safeTemp));
-    warnings.push(`Temperatura ajustada ao intervalo suportado (${safeTemp}).`);
+  } else if (safeTemp < profile.minTemp || safeTemp > profile.maxTemp) {
+    safeTemp = Math.min(profile.maxTemp, Math.max(profile.minTemp, safeTemp));
   }
+  const safeTopP = profile.topP ?? 0.9;
 
   if (candidate.providerId === 'claude') {
     const nonSystem = (messages || []).filter((m) => m.role === 'user' || m.role === 'assistant');
@@ -617,9 +915,15 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     throw new Error(`Endpoint não configurado para o provedor ${candidate.providerId}`);
   }
 
+  const effectiveSystemContent = profile.suppressThinkingHint
+    ? `${String(systemPrompt || '').trim()}\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.`.trim()
+    : systemPrompt;
+
   const chatMessages = messages?.[0]?.role === 'system'
-    ? messages
-    : [{ role: 'system', content: systemPrompt }, ...(messages || [])];
+    ? (profile.suppressThinkingHint
+        ? [{ ...messages[0], content: `${String(messages[0].content || '').trim()}\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.` }, ...messages.slice(1)]
+        : messages)
+    : [{ role: 'system', content: effectiveSystemContent }, ...(messages || [])];
 
   if (candidate.providerId === 'ollama') {
     const rootUrl = getOllamaRootUrl();
@@ -678,21 +982,33 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     }
   }
 
+  const upstreamProvider = candidate.providerId === 'zai'
+    ? resolveApiPlatformUpstreamProvider(candidate.modelId)
+    : undefined;
+
+  const payload = {
+    model: candidate.modelId,
+    ...(upstreamProvider ? { provider: upstreamProvider } : {}),
+    ...(upstreamProvider && candidate.providerAccountId ? { providerAccountId: candidate.providerAccountId } : {}),
+    messages: chatMessages,
+    ...(modelMeta.supportsTemperature ? { temperature: safeTemp } : {}),
+    top_p: safeTopP,
+    max_tokens: safeMaxTokens,
+  };
+
   const res = await axios.post(
     `${candidate.baseUrl}/chat/completions`,
-    {
-      model: candidate.modelId,
-      messages: chatMessages,
-      ...(modelMeta.supportsTemperature ? { temperature: safeTemp } : {}),
-      max_tokens: safeMaxTokens,
-    },
+    payload,
     { headers, timeout: timeoutMs }
   );
 
-  const reply = String(res.data?.choices?.[0]?.message?.content || '').trim();
-  const promptTokens = Number(res.data?.usage?.prompt_tokens || 0);
-  const completionTokens = Number(res.data?.usage?.completion_tokens || 0);
-  const totalTokens = Number(res.data?.usage?.total_tokens || (promptTokens + completionTokens));
+  const rawReply = String(res.data?.choices?.[0]?.message?.content || '');
+  const reply = sanitizeModelReply(rawReply, profile);
+  const rawUsage = res.data?.usage || {};
+  const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.prompt ?? 0);
+  const completionTokens = Number(rawUsage.completion_tokens ?? rawUsage.completion ?? 0);
+  const totalTokens = Number(rawUsage.total_tokens ?? rawUsage.total ?? (promptTokens + completionTokens));
+  const gw = res.data?._gateway || null;
 
   return {
     reply,
@@ -702,7 +1018,16 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     latencyMs: Math.max(1, Number((process.hrtime.bigint() - startedHr) / 1000000n)),
     warnings,
     effectiveTemperature: modelMeta.supportsTemperature ? safeTemp : null,
+    effectiveTopP: safeTopP,
     effectiveMaxTokens: safeMaxTokens,
+    profileFamily: profile.family,
+    routingPolicy: profile.routingPolicy,
+    gatewayMeta: gw ? {
+      executionId: gw.executionId || null,
+      mode: gw.mode || null,
+      provider: gw.provider || null,
+      cache: gw.cache || null,
+    } : null,
   };
 }
 
@@ -723,12 +1048,33 @@ async function executeChatCompletion({
   dryRun = false,
 } = {}) {
   const mode = normalizeRoutingMode(routingMode);
+  const requestedModel = String(modelId || '').trim();
+  const shouldTriage = !dryRun && !process.env.API_PLATFORM_CHAT_MODEL && mode !== 'SPECIFIC' && (!requestedModel || requestedModel === 'auto');
+
+  let layaDecision = null;
+  if (shouldTriage) {
+    const credForTriage = await credentialVault.resolveEffectiveCredential({ companyId, agentKey, providerId: 'zai' }).catch(() => null);
+    if (credForTriage?.apiKey) {
+      const lastUserMsg = [...(messages || [])].reverse().find((m) => m && m.role === 'user');
+      const triagePrompt = String(lastUserMsg?.content || '').trim();
+      if (triagePrompt) {
+        layaDecision = await runApiPlatformTriage({
+          apiKey: credForTriage.apiKey,
+          text: triagePrompt,
+          preferProvider: 'laya',
+          timeoutMs: 1200,
+        });
+      }
+    }
+  }
+
   const candidates = await selectExecutionCandidates({
     companyId,
     agentKey,
     routingMode: mode,
     providerId,
     modelId,
+    triage: layaDecision,
   });
 
   if (candidates.length === 0) {
@@ -811,17 +1157,29 @@ async function executeChatCompletion({
         temperature,
         maxTokens,
         timeoutMs: perCandidateTimeout,
+        taskType: layaDecision?.decision || '',
       });
+      const lastUserText = String([...(messages || [])].reverse().find((m) => m && m.role === 'user')?.content || '').trim();
+      const isGenericL2CacheGreeting =
+        (res.gatewayMeta?.cache === 'L2' || (res.gatewayMeta?.mode === 'FAST' && Number(res.totalTokens || 0) <= 40)) &&
+        /^ol[aá]!?\s+como posso ajudar/i.test(String(res.reply || '').trim()) &&
+        (lastUserText.length > 25 || /\?|\d/.test(lastUserText));
+
       const retryRemainingMs = effectiveBudgetMs > 0
         ? effectiveBudgetMs - (Date.now() - routerStartedAt)
         : timeoutMs;
-      if (!res.reply && retryRemainingMs > 5000) {
+      if ((!res.reply || isGenericL2CacheGreeting) && retryRemainingMs > 5000) {
+        const retryProfile = resolveModelParameterProfile(candidate.modelId, layaDecision?.decision || '');
+        const bumpedTemp = isGenericL2CacheGreeting
+          ? Number(Math.min(retryProfile.maxTemp ?? 1.0, Math.max(retryProfile.minTemp ?? 0, (res.effectiveTemperature ?? 0.35) + 0.01)).toFixed(2))
+          : Math.max(0.4, Number(temperature) || 0.4);
         res = await callSingleCandidate(candidate, {
           systemPrompt,
           messages,
-          temperature: Math.max(0.4, Number(temperature) || 0.4),
-          maxTokens: Math.max(64, Number(maxTokens) || 64),
+          temperature: bumpedTemp,
+          maxTokens: Math.max(retryProfile.minMaxTokens || 64, Number(maxTokens) || 64),
           timeoutMs: effectiveBudgetMs > 0 ? Math.max(2500, Math.min(timeoutMs, retryRemainingMs)) : timeoutMs,
+          taskType: layaDecision?.decision || '',
         });
       }
       if (!res.reply) {
@@ -866,7 +1224,12 @@ async function executeChatCompletion({
         fallbackActivated: false,
         parameterWarnings: res.warnings,
         effectiveTemperature: res.effectiveTemperature,
+        effectiveTopP: res.effectiveTopP,
         effectiveMaxTokens: res.effectiveMaxTokens,
+        profileFamily: res.profileFamily,
+        routingPolicy: res.routingPolicy,
+        layaDecision,
+        gatewayMeta: res.gatewayMeta,
         attempts: [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }],
       };
     } catch (err) {
@@ -1042,10 +1405,17 @@ module.exports = {
   ROUTING_MODES,
   PROVIDER_DEFINITIONS,
   MODEL_PRICING_AND_LIMITS,
+  MODEL_PARAMETER_PROFILES,
   normalizeRoutingMode,
   getApiPlatformRootUrl,
   resolveBaseUrl,
   getModelMeta,
+  resolveModelParameterProfile,
+  sanitizeModelReply,
+  discoverApiPlatformModels,
+  runApiPlatformTriage,
+  resolveApiPlatformUpstreamProvider,
+  pickOptimalApiPlatformModel,
   estimateCostUsd,
   discoverOllamaModels,
   getRouterPolicy,

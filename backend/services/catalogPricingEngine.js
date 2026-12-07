@@ -856,6 +856,101 @@ function hasExactDistinguishingToken(queryNorm, scored) {
   return scored[0].score > (scored[1]?.score || 0) + 5;
 }
 
+function extractMoneyNumbers(text = '') {
+  const matches = String(text || '').match(/r\$\s*\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|r\$\s*\d+(?:[.,]\d{1,2})?/gi) || [];
+  return matches
+    .map((m) => parsePriceValue(m))
+    .filter((n) => typeof n === 'number' && Number.isFinite(n));
+}
+
+function approxMoneyMatch(a, b) {
+  return Math.abs(Number(a || 0) - Number(b || 0)) <= 0.05;
+}
+
+/**
+ * Validates an LLM reply against deterministic catalogPricing output.
+ * Runs ONLY after a live API Platform reply; preserves faithful replies intact
+ * and corrects hallucinated totals or omitted ambiguous variant choices.
+ */
+function reconcilePricingReply(reply = '', catalogPricing = null) {
+  const cleanReply = String(reply || '').trim();
+  if (!cleanReply || !catalogPricing) return cleanReply;
+
+  const matched = Array.isArray(catalogPricing.matchedItems) ? catalogPricing.matchedItems : [];
+  const ambiguous = Array.isArray(catalogPricing.ambiguousMatches) ? catalogPricing.ambiguousMatches : [];
+  if (matched.length === 0 && ambiguous.length === 0) return cleanReply;
+
+  const replyMoney = extractMoneyNumbers(cleanReply);
+  const allowedAmounts = new Set();
+  for (const item of matched) {
+    allowedAmounts.add(Number(item.unitPrice));
+    allowedAmounts.add(Number(item.lineTotal));
+  }
+  if (ambiguous.length === 0 && matched.length > 0) {
+    allowedAmounts.add(Number(catalogPricing.productsSubtotal || 0));
+    if (catalogPricing.freight?.amount) allowedAmounts.add(Number(catalogPricing.freight.amount));
+    if (catalogPricing.orderTotal) allowedAmounts.add(Number(catalogPricing.orderTotal));
+  }
+  for (const amb of ambiguous) {
+    for (const v of (amb.variants || [])) {
+      allowedAmounts.add(Number(v.unitPrice));
+      allowedAmounts.add(Number(v.lineTotal));
+    }
+  }
+
+  const allowedList = [...allowedAmounts].filter((n) => Number.isFinite(n) && n > 0);
+  const hasBogusAmount = replyMoney.some((amt) => !allowedList.some((allowed) => approxMoneyMatch(amt, allowed)));
+
+  const missingMatchedPrice = matched
+    .filter((m) => m.hasExplicitQuantity)
+    .some((m) => !replyMoney.some((amt) => approxMoneyMatch(amt, m.lineTotal)));
+
+  const missingAmbiguousVariant = ambiguous.some((amb) =>
+    (amb.variants || []).some((v) => {
+      const targetAmt = amb.hasExplicitQuantity ? v.lineTotal : v.unitPrice;
+      return !replyMoney.some((amt) => approxMoneyMatch(amt, targetAmt));
+    })
+  );
+
+  if (!hasBogusAmount && !missingMatchedPrice && !missingAmbiguousVariant) {
+    return cleanReply;
+  }
+
+  // Keep brief greeting prefix if the LLM started warmly
+  const firstSentenceMatch = cleanReply.match(/^((?:ol[aá]|oi|bom dia|boa tarde|boa noite)[^.!?\n]{0,40}[!?])/i);
+  const opener = firstSentenceMatch ? firstSentenceMatch[1].trim() : '';
+
+  const lines = [];
+  if (opener) lines.push(opener);
+  if (matched.length > 0) {
+    for (const item of matched) {
+      if (item.hasExplicitQuantity) {
+        lines.push(`• ${item.quantity}x ${item.name}: ${formatBrl(item.lineTotal)}`);
+      } else {
+        lines.push(`• ${item.name}: ${formatBrl(item.unitPrice)}/${item.unitLabel}`);
+      }
+    }
+  }
+
+  if (ambiguous.length > 0) {
+    for (const amb of ambiguous) {
+      const opts = (amb.variants || [])
+        .map((v) => `${v.name}: ${formatBrl(amb.hasExplicitQuantity ? v.lineTotal : v.unitPrice)}`)
+        .join(' | ');
+      lines.push(`• Para ${amb.hasExplicitQuantity ? `${amb.requestedQuantity}x ` : ''}${amb.query}, temos: ${opts}.`);
+    }
+    lines.push('Qual opção você prefere para eu fechar o valor certinho pra você?');
+  } else if (matched.some((m) => m.hasExplicitQuantity)) {
+    lines.push(`Subtotal dos produtos: ${formatBrl(catalogPricing.productsSubtotal)}.`);
+    if (catalogPricing.freight?.amount) {
+      lines.push(`Com frete estimado (${catalogPricing.freight.pctApplied}%): ${formatBrl(catalogPricing.orderTotal)}.`);
+    }
+    lines.push('Prefere entrega ou retirada na loja?');
+  }
+
+  return lines.join('\n').trim() || cleanReply;
+}
+
 module.exports = {
   normalizeText,
   parsePriceValue,
@@ -866,4 +961,5 @@ module.exports = {
   parseFreightRule,
   calculateDeterministicFreight,
   analyzeMessagePricing,
+  reconcilePricingReply,
 };

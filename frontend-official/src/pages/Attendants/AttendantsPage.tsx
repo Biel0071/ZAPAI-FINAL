@@ -230,7 +230,17 @@ export interface SandboxChatMessage {
       toneId?: string;
       responseStyleId?: string;
       temperature?: number;
+      topP?: number;
       routingMode?: string;
+      profileFamily?: string;
+      routingPolicy?: string;
+      layaDecision?: {
+        decision?: string;
+        selectedModel?: string;
+        latencyMs?: number;
+        confidence?: number;
+        engine?: string;
+      };
     };
     parameterWarnings?: string[];
     needsHuman?: boolean;
@@ -261,6 +271,16 @@ export interface SandboxChatMessage {
       executionTypeLabel?: string;
       infrastructureNote?: string;
       fallbackActivated?: boolean;
+      profileFamily?: string | null;
+      routingPolicy?: string | null;
+      effectiveTopP?: number | null;
+      layaDecision?: {
+        decision?: string;
+        selectedModel?: string;
+        latencyMs?: number;
+        confidence?: number;
+        engine?: string;
+      } | null;
     };
   };
 }
@@ -4273,6 +4293,20 @@ export default function AttendantsPage() {
                       {msg.metrics.effectiveConfig?.personalityId && (
                         <span className="text-slate-300 bg-slate-500/15 px-1.5 py-0.5 rounded-md hidden md:inline-flex">
                           {msg.metrics.effectiveConfig.personalityId} · {msg.metrics.effectiveConfig.objectiveId || "fechamento"} · T={msg.metrics.effectiveConfig.temperature ?? "—"}
+                          {typeof (msg.metrics.telemetry?.effectiveTopP ?? msg.metrics.effectiveConfig?.topP) === "number"
+                            ? ` · top_p=${msg.metrics.telemetry?.effectiveTopP ?? msg.metrics.effectiveConfig?.topP}`
+                            : ""}
+                        </span>
+                      )}
+                      {(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision) && (
+                        <span
+                          title={`Triagem LAYA (${(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.engine || "LAYA-System1"})`}
+                          className="text-indigo-300 bg-indigo-500/15 border border-indigo-500/30 px-1.5 py-0.5 rounded-md hidden md:inline-flex"
+                        >
+                          LAYA: {(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.decision || "standard"}
+                          {typeof (msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.latencyMs === "number"
+                            ? ` (${(msg.metrics.telemetry?.layaDecision || msg.metrics.effectiveConfig?.layaDecision)?.latencyMs}ms)`
+                            : ""}
                         </span>
                       )}
                       {Array.isArray(msg.metrics.parameterWarnings) && msg.metrics.parameterWarnings.length > 0 && (

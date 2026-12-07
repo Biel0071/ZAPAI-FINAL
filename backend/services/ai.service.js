@@ -187,66 +187,54 @@ function enforceResponseWordLimit(text, agent = {}) {
   return agentBehaviorCompiler.enforceCompiledResponseBudget(text, agent);
 }
 
+function isSimpleGreetingMessage(rawMessage = '') {
+  const clean = String(rawMessage || '').trim();
+  if (!clean || clean.length > 60) return false;
+  const remainder = clean
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\b(?:bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+bom|tudo\s+certo|como\s+vai|como\s+esta|e\s+ai|ola|oi+|opa|ei|obrigad[oa]|valeu|beleza|blz|show|ok|camila|atendente)\b/g, ' ')
+    .replace(/[^a-z0-9]/g, '');
+  return remainder.length === 0;
+}
+
+function trimContextBlock(text = '', maxChars = 800) {
+  const clean = String(text || '').trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars).trimEnd()}...`;
+}
+
+function buildCompactBehaviorHeader(compiledBehavior = {}) {
+  return [
+    `Personalidade: ${compiledBehavior.personalityLabel || compiledBehavior.personalityId || 'Consultivo'} | Objetivo: ${compiledBehavior.objectiveLabel || compiledBehavior.objectiveId || 'Fechamento'} | Tom: ${compiledBehavior.toneLabel || compiledBehavior.toneId || 'Acolhedor'}.`,
+    `Estilo: responda SEMPRE em português do Brasil (pt-BR), de forma natural de WhatsApp (máx. ${compiledBehavior.wordLimit || 70} palavras), sem blocos técnicos nem JSON.`,
+  ].join('\n');
+}
+
 function compileSystemPrompt(agent, store, contact = null) {
   const agentName = agent?.name || 'Atendente';
   const sector = agent?.sector || agent?.role || 'Atendimento Comercial';
-  const personality = agent?.personality || agent?.prompt || '';
+  const rawPersonality = agent?.personality || agent?.prompt || '';
   const companyName = store?.name || store?.companyName || agent?.company || agent?.companyName || 'Nossa Loja';
   const compiledBehavior = agentBehaviorCompiler.compileAgentBehavior(agent);
-
+  const hasCatalogPricing = Boolean(contact?.catalogPricingPrompt);
+  const hasCommercialHistory = Array.isArray(contact?.history) && contact.history.length > 0;
+  const isGreetingOnly = !hasCatalogPricing && !hasCommercialHistory && isSimpleGreetingMessage(contact?.message);
+  const personality = trimContextBlock(rawPersonality, 160);
   const agentLevel = Number(agent?.level || contact?.agentLevel || store?.agentLevel || 1);
   const agentLevelTitle = agent?.levelTitle || (agentLevel >= 5 ? 'Master Closer de Elite' : agentLevel >= 4 ? 'Consultor Comercial Especialista' : agentLevel >= 3 ? 'Vendedor Prático' : agentLevel >= 2 ? 'Assistente Comercial' : 'Aprendiz Inicial');
 
-  let compiled = `[IDENTIDADE E COMPORTAMENTO DO ATENDENTE — NÍVEL ${agentLevel} (${agentLevelTitle})]\n`;
-  compiled += `${compiledBehavior.systemPromptSection}\n`;
-  compiled += `- Nome do Atendente: ${agentName}\n`;
-  compiled += `- Empresa / Loja: ${companyName}\n`;
-  compiled += `- Cargo/Setor: ${sector}\n`;
+  // Prefixo 100% invariante entre turnos para reuso de KV cache no Ollama (~750-850 chars)
+  let compiled = `[IDENTIDADE — NÍVEL ${agentLevel} (${agentLevelTitle})]\n`;
+  compiled += `${buildCompactBehaviorHeader(compiledBehavior)}\n`;
+  compiled += `- Atendente: ${agentName} | Loja: ${companyName} | Cargo: ${sector}\n`;
   if (personality) {
-    compiled += `- Instruções Oficiais do Administrador:\n${personality}\n`;
+    compiled += `- Diretriz: ${personality}\n`;
   }
-  compiled += `- Fidelidade ao Catálogo: NUNCA invente preços, condições ou prazos não informados nos dados oficiais da loja.\n`;
-  compiled += `- Continuidade: Leia o histórico recente, não repita saudações em turnos seguidos e não pergunte novamente dados já fornecidos.\n\n`;
+  compiled += `- Regras base: NUNCA invente preços ou URLs; leia o histórico e não repita saudações.\n\n`;
 
-  // 3. DADOS DO CLIENTE
-  if (contact && !contact?.isTest) {
-    const hasPastBotMessages = Boolean(
-      contact.hasPastBotMessages ||
-      (contact.history && contact.history.some(m => m.from === 'agent' || m.role === 'assistant' || m.fromMe || m.from_me))
-    );
-    compiled += `[DADOS DO CLIENTE]\n`;
-    if (!hasPastBotMessages && contact.name && contact.name !== 'Cliente') {
-      compiled += `- Nome do Cliente (Apenas 1º contato): ${contact.name}\n`;
-    }
-    compiled += `- Telefone/WhatsApp do Cliente: ${contact.phone || ''}\n`;
-    if (contact.orderStatus) compiled += `- Estado Atual do Pedido: ${contact.orderStatus}\n`;
-    if (contact.currentIssue) compiled += `- Situação Crítica / Alerta: ${contact.currentIssue}\n`;
-    if (contact.tags?.length) compiled += `- Etiquetas do Cliente: ${Array.isArray(contact.tags) ? contact.tags.join(', ') : contact.tags}\n`;
-    if (contact.notes) compiled += `- Observações e Histórico do CRM: ${contact.notes}\n`;
-    if (contact.funnelStage) compiled += `- Estágio atual do funil: ${contact.funnelStage}\n`;
-    if (contact.nextAction) compiled += `- Próxima ação recomendada: ${contact.nextAction}\n`;
-    if (contact.leadAnalysis?.intent) compiled += `- Intenção atual: ${contact.leadAnalysis.intent}\n`;
-    if (contact.leadAnalysis?.lead_temperature) compiled += `- Temperatura do lead: ${contact.leadAnalysis.lead_temperature}\n`;
-    if (contact.salesStrategy?.goal) compiled += `- Objetivo comercial desta resposta: ${contact.salesStrategy.goal}\n`;
-    compiled += `\n`;
-
-    const leadAlgo = contact.leadAlgorithm || contact.leadAnalysis?.leadAlgorithm || null;
-    if (leadAlgo) {
-      compiled += `[ALGORITMO DO LEAD & ESTILO DE CONVERSA PADRÃO DA LOJA]\n`;
-      compiled += `- Algoritmo de Evolução Ativo: ${leadAlgo.algorithmCode || 'ALGO'} — ${leadAlgo.algorithmName}\n`;
-      compiled += `- Estilo de Conversa do Lead: ${leadAlgo.styleLabel} (${leadAlgo.conversationStyle})\n`;
-      compiled += `- Produto Principal Identificado: ${leadAlgo.primaryProductLabel}\n`;
-      if (leadAlgo.preferredPayment && leadAlgo.preferredPayment !== 'indefinido') {
-        compiled += `- Preferência de Pagamento Detectada: ${leadAlgo.preferredPayment}\n`;
-      }
-      compiled += `- Regra Padrão da Loja: ${leadAlgo.storeStandardRule}\n`;
-      compiled += `- Diretriz Algorítmica para este Lead: ${leadAlgo.directive}\n`;
-      compiled += `- Status de Compra: ${leadAlgo.hasPurchased ? 'CLIENTE JÁ COMPROU / AGENDOU ENTREGA (Foco 100% Pós-Venda, proibido reativação comercial)' : 'Oportunidade em Aberto (Conduzir fechamento consultivo no padrão da loja)'}\n`;
-      compiled += `\n`;
-    }
-  }
-
-  // 4. CONTEXTO DA EMPRESA E LOJA (Preservado rigorosamente tanto em produção quanto em simulação)
+  // 2. CONTEXTO DA EMPRESA E LOJA (também invariante no prefixo)
   compiled += `[CONTEXTO DA EMPRESA E LOJA]\n`;
   const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || 'Atendimento Comercial e Vendas';
   const policies = store?.policies || store?.deliveryPolicy || agent?.policies || '';
@@ -256,62 +244,106 @@ function compileSystemPrompt(agent, store, contact = null) {
   const storeInstagram = store?.instagram || agent?.instagram || '';
   const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : '');
 
-  compiled += `- Nome Oficial da Loja: ${companyName}\n`;
-  compiled += `- Ramo e Descrição: ${companyDesc}\n`;
-  if (storeAddress) compiled += `- Endereço Oficial da Loja: ${storeAddress}\n`;
-  if (storePhone) compiled += `- Telefone / Contato Oficial: ${storePhone}\n`;
-  if (storeWebsite) compiled += `- Site / Canal Oficial: ${storeWebsite}\n`;
-  if (storeInstagram) compiled += `- Instagram Oficial: ${storeInstagram}\n`;
-  if (storeHours) compiled += `- Horário de Funcionamento Oficial: ${storeHours}\n`;
-  if (policies) compiled += `- Políticas da Loja (Frete/Troca/Pagamento): ${policies}\n`;
-  const storeKnowledge = store?.knowledge || store?.knowledgeBase || store?.aiConfig?.knowledgeBase || '';
-  if (storeKnowledge) compiled += `- Base de Conhecimento Específica da Loja:\n${storeKnowledge}\n`;
+  compiled += `- Loja: ${companyName} (${trimContextBlock(companyDesc, 80)})\n`;
+  if (storeAddress) compiled += `- Endereço: ${storeAddress}\n`;
+  if (storePhone) compiled += `- Contato: ${storePhone}\n`;
+  if (storeWebsite) compiled += `- Site: ${storeWebsite}\n`;
+  if (storeInstagram) compiled += `- Instagram: ${storeInstagram}\n`;
+  if (storeHours) compiled += `- Horário: ${storeHours}\n`;
+  if (policies) compiled += `- Políticas: ${trimContextBlock(policies, 140)}\n`;
   compiled += `\n`;
 
-  // 5. PRODUTOS/SERVIÇOS DA LOJA (Catálogo oficial real da loja vinculada ao atendente)
-  if (store?.catalog_summary) {
-    compiled += `[CATÁLOGO OFICIAL DA LOJA]\n${store.catalog_summary}\n\n`;
+  // 3. DADOS DO CLIENTE (após o prefixo invariante)
+  if (contact && !contact?.isTest) {
+    const hasPastBotMessages = Boolean(
+      contact.hasPastBotMessages ||
+      (contact.history && contact.history.some(m => m.from === 'agent' || m.role === 'assistant' || m.fromMe || m.from_me))
+    );
+    compiled += `[DADOS DO CLIENTE]\n`;
+    if (!hasPastBotMessages && contact.name && contact.name !== 'Cliente') {
+      compiled += `- Nome: ${contact.name}\n`;
+    }
+    compiled += `- WhatsApp: ${contact.phone || ''}\n`;
+    if (contact.orderStatus) compiled += `- Pedido: ${contact.orderStatus}\n`;
+    if (contact.currentIssue) compiled += `- Alerta: ${contact.currentIssue}\n`;
+    if (contact.tags?.length) compiled += `- Tags: ${Array.isArray(contact.tags) ? contact.tags.join(', ') : contact.tags}\n`;
+    if (contact.notes) compiled += `- CRM: ${trimContextBlock(contact.notes, 180)}\n`;
+    if (contact.funnelStage) compiled += `- Funil: ${contact.funnelStage}\n`;
+    if (contact.nextAction) compiled += `- Próxima ação: ${contact.nextAction}\n`;
+    if (contact.leadAnalysis?.intent) compiled += `- Intenção: ${contact.leadAnalysis.intent}\n`;
+    if (contact.leadAnalysis?.lead_temperature) compiled += `- Temperatura: ${contact.leadAnalysis.lead_temperature}\n`;
+    if (contact.salesStrategy?.goal) compiled += `- Objetivo turno: ${contact.salesStrategy.goal}\n`;
+    compiled += `\n`;
+
+    const leadAlgo = contact.leadAlgorithm || contact.leadAnalysis?.leadAlgorithm || null;
+    if (leadAlgo) {
+      compiled += `[ALGORITMO DO LEAD]\n`;
+      compiled += `- ${leadAlgo.algorithmCode || 'ALGO'}: ${leadAlgo.styleLabel} | Produto: ${leadAlgo.primaryProductLabel}`;
+      if (leadAlgo.preferredPayment && leadAlgo.preferredPayment !== 'indefinido') {
+        compiled += ` | Pagamento: ${leadAlgo.preferredPayment}`;
+      }
+      compiled += `\n- Diretriz: ${trimContextBlock(leadAlgo.directive, 160)}\n`;
+      compiled += `- Status: ${leadAlgo.hasPurchased ? 'CLIENTE JÁ COMPROU (Foco Pós-Venda)' : 'Oportunidade em aberto'}\n\n`;
+    }
   }
-  if (store?.products || agent?.products || store?.catalog) {
-    const storeProducts = typeof store?.products === 'string' ? store.products : (agent?.products || JSON.stringify(store?.products || store?.catalog, null, 2));
-    compiled += `[ITENS E PREÇOS DETALHADOS DO CATÁLOGO]\n${storeProducts}\n\n`;
+
+  const storeKnowledge = store?.knowledge || store?.knowledgeBase || store?.aiConfig?.knowledgeBase || '';
+  if (storeKnowledge && !isGreetingOnly && !hasCatalogPricing) {
+    compiled += `- Conhecimento da Loja: ${trimContextBlock(storeKnowledge, 160)}\n\n`;
   }
-  if (agent?.services || store?.services) {
-    const srv = agent?.services || (typeof store?.services === 'string' ? store.services : JSON.stringify(store.services, null, 2));
-    compiled += `Serviços:\n${srv}\n\n`;
+
+  // 5. PRODUTOS/SERVIÇOS DA LOJA (Sufixo sob demanda)
+  const asksCatalogOrProduct = !contact?.message || /(?:cat[aá]logo|produt|vendem|trabalham|pre[çc]o|valor|itens|item|material|materiais|or[çc]amento|quanto|tem\b|cimento|tijolo|areia|brita|telha|churrasqueira)/i.test(contact.message);
+  if (!isGreetingOnly && !hasCatalogPricing) {
+    if (asksCatalogOrProduct) {
+      if (store?.products || agent?.products || store?.catalog) {
+        const storeProducts = typeof store?.products === 'string' ? store.products : (agent?.products || JSON.stringify(store?.products || store?.catalog, null, 2));
+        compiled += `[CATÁLOGO DA LOJA]\n${trimContextBlock(storeProducts, 600)}\n\n`;
+      } else if (store?.catalog_summary) {
+        compiled += `[CATÁLOGO DA LOJA]\n${trimContextBlock(store.catalog_summary, 500)}\n\n`;
+      }
+      if (agent?.services || store?.services) {
+        const srv = agent?.services || (typeof store?.services === 'string' ? store.services : JSON.stringify(store.services, null, 2));
+        compiled += `Serviços: ${trimContextBlock(srv, 240)}\n\n`;
+      }
+    }
+    compiled += `- Canais: informe apenas os canais oficiais cadastrados acima sem inventar URLs.\n\n`;
   }
-  compiled += `[DIRETRIZ COMERCIAL DO CATÁLOGO]\n`;
-  compiled += `- Ao responder sobre o que vende, catálogo ou itens, mencione apenas os produtos reais cadastrados acima para esta loja.\n`;
-  compiled += `- Se o cliente perguntar por canais da loja (ex.: site e Instagram) e apenas parte deles existir (ex.: apenas Instagram cadastrado), informe diretamente o canal oficial cadastrado sem inventar URLs inexistentes e sem pausar o atendimento.\n`;
-  compiled += `- Se o cliente pedir produto, serviço ou orçamento sem preço cadastrado no catálogo/regras da ${companyName}, NUNCA invente ou chute valores: informe com cortesia que vai confirmar com a equipe.\n\n`;
 
   if (contact?.catalogPricingPrompt) {
-    compiled += `${contact.catalogPricingPrompt}\n\n`;
+    compiled += `${contact.catalogPricingPrompt}\n- OBRIGATÓRIO: informe os valores exatamente como calculados acima e pergunte qual opção prefere caso haja variações.\n\n`;
   }
 
   // 6. FAQ & DÚVIDAS FREQUENTES
-  if (agent?.faq && !contact?.compactMode) {
-    compiled += `[FAQ & DÚVIDAS FREQUENTES]\n${agent.faq}\n\n`;
+  if (agent?.faq && !contact?.compactMode && !isGreetingOnly) {
+    compiled += `[FAQ]\n${trimContextBlock(agent.faq, hasCatalogPricing ? 120 : 220)}\n\n`;
   }
 
   // 7. REGRAS DE NEGÓCIO CUSTOMIZADAS
-  if ((agent?.rules || agent?.hours || store?.aiConfig?.businessHours) && !contact?.compactMode) {
-    compiled += `[REGRAS DE NEGÓCIO CUSTOMIZADAS]\n`;
-    if (agent?.rules) compiled += `- Regras Customizadas: ${agent.rules}\n`;
+  if ((agent?.rules || agent?.hours || store?.aiConfig?.businessHours) && !contact?.compactMode && !isGreetingOnly) {
+    compiled += `[REGRAS]\n`;
+    if (agent?.rules) compiled += `- ${trimContextBlock(agent.rules, hasCatalogPricing ? 120 : 220)}\n`;
     const businessHoursSettings = store?.aiConfig?.businessHours || {};
-    if (businessHoursSettings.open && businessHoursSettings.close) compiled += `- Horário de Funcionamento: de ${businessHoursSettings.open} às ${businessHoursSettings.close}\n`;
-    if (agent?.hours) compiled += `- Instruções de Horários: ${agent.hours}\n`;
+    if (businessHoursSettings.open && businessHoursSettings.close) compiled += `- Horário: ${businessHoursSettings.open} às ${businessHoursSettings.close}\n`;
+    if (agent?.hours && !hasCatalogPricing) compiled += `- ${trimContextBlock(agent.hours, 100)}\n`;
     compiled += `\n`;
   }
 
   // 8. MEMÓRIA
-  compiled += `[MEMÓRIA DO ATENDENTE E CONTEXTO]\n`;
   const conversationSummary = contact?.memoryContext?.summary || null;
-  if (conversationSummary) {
-    compiled += `- Resumo Geral da Conversa (Contexto Histórico): ${conversationSummary}\n`;
-  }
   const memorySettings = store?.aiConfig?.memorySettings || {};
-  compiled += `- Memória Ativa: ${memorySettings.enabled !== false ? 'Sim' : 'Não'}\n`;
+  const hasExplicitMemoryContent = Boolean(
+    conversationSummary ||
+    contact?.conversationMemoryPrompt ||
+    (memorySettings.enabled !== false && contact?.memoryContext) ||
+    (agent?.memory && !contact?.compactMode && !isGreetingOnly)
+  );
+  if (hasExplicitMemoryContent) {
+    compiled += `[MEMÓRIA]\n`;
+    if (conversationSummary) {
+      compiled += `- Resumo: ${trimContextBlock(conversationSummary, 180)}\n`;
+    }
+  }
   
   if (contact?.conversationMemoryPrompt) {
     compiled += `${contact.conversationMemoryPrompt}\n\n`;
@@ -319,51 +351,35 @@ function compileSystemPrompt(agent, store, contact = null) {
 
   const memoryContext = contact?.memoryContext;
   if (memorySettings.enabled !== false && memoryContext) {
-    if (memoryContext.summary) compiled += `- Resumo acumulado do cliente: ${memoryContext.summary}\n`;
-    if (memoryContext.intent) compiled += `- Intenção lembrada: ${memoryContext.intent}\n`;
-    if (memoryContext.sentiment) compiled += `- Sentimento percebido: ${memoryContext.sentiment}\n`;
-    if (memoryContext.tags?.length) compiled += `- Marcadores lembrados: ${memoryContext.tags.join(', ')}\n`;
-    if (memoryContext.prefersAudio) compiled += '- Preferência: cliente demonstra preferência por áudio.\n';
-    const rememberedHistory = Array.isArray(memoryContext.history) ? memoryContext.history.slice(-8) : [];
+    if (memoryContext.summary) compiled += `- Resumo acumulado: ${trimContextBlock(memoryContext.summary, 160)}\n`;
+    if (memoryContext.intent) compiled += `- Intenção: ${memoryContext.intent}\n`;
+    if (memoryContext.sentiment) compiled += `- Sentimento: ${memoryContext.sentiment}\n`;
+    if (memoryContext.tags?.length) compiled += `- Tags: ${memoryContext.tags.join(', ')}\n`;
+    if (memoryContext.prefersAudio) compiled += '- Preferência: áudio.\n';
+    const rememberedHistory = Array.isArray(memoryContext.history) ? memoryContext.history.slice(-6) : [];
     if (rememberedHistory.length) {
-      compiled += '- Contexto recente consolidado:\n';
+      compiled += '- Recentes:\n';
       for (const entry of rememberedHistory) {
-        compiled += `  - ${entry.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${String(entry.content || '').slice(0, 260)}\n`;
+        compiled += `  - ${entry.role === 'assistant' ? 'Atendente' : 'Cliente'}: ${String(entry.content || '').slice(0, 180)}\n`;
       }
     }
   }
-  if (agent?.memory && !contact?.compactMode) {
-    compiled += `- INSTRUÇÕES DE APRENDIZADO E MEMÓRIA DO ATENDENTE (PRIORIDADE ALTA):\n  ${agent.memory.replace(/\n/g, '\n  ')}\n`;
-    compiled += `  (Regra: Aja como se sempre soubesse essas informações. Use-as de forma natural se o cliente perguntar sobre redes sociais, site, ou se o contexto exigir recomendações baseadas nessas dicas.)\n`;
+  if (agent?.memory && !contact?.compactMode && !isGreetingOnly) {
+    const memText = trimContextBlock(agent.memory, hasCatalogPricing ? 120 : 200);
+    compiled += `- ${memText.replace(/\n+/g, ' | ')}\n`;
   }
 
-  // 8.1 APRENDIZADOS PRÁTICOS DOS ATENDIMENTOS DA LOJA (MEMÓRIA EVOLUTIVA ATIVA)
-  if (Array.isArray(contact?.evolutionaryLearnings) && contact.evolutionaryLearnings.length > 0) {
-    compiled += `[APRENDIZADOS RECENTES DOS ATENDIMENTOS DA LOJA (MEMÓRIA EVOLUTIVA ATIVA)]\n`;
-    compiled += `- Você aprende continuamente com cada atendimento realizado e com a experiência dos atendentes seniores.\n`;
-    compiled += `- Aplique estes aprendizados práticos de forma natural e espontânea:\n`;
-    for (const l of contact.evolutionaryLearnings.slice(0, 5)) {
-      compiled += `  • ${l}\n`;
-    }
+  // 8.1 APRENDIZADOS PRÁTICOS (máx 1 item curto e omitido em saudação/orçamento/test)
+  if (!isGreetingOnly && !hasCatalogPricing && !contact?.isTest && Array.isArray(contact?.evolutionaryLearnings) && contact.evolutionaryLearnings.length > 0) {
+    compiled += `- Aprendizado loja: ${trimContextBlock(contact.evolutionaryLearnings[0], 100)}\n`;
   }
   compiled += `\n`;
 
-  // 9. DIRETRIZES DE TRANSBORDO HUMANO
-  if (!contact?.compactMode) {
-    compiled += `[DIRETRIZES DE TRANSBORDO HUMANO]\n`;
-    if (agent?.escalationActive) {
-      compiled += `- Transbordo Ativo: Sim\n`;
-      compiled += `- Modo de Escalação: ${agent.escalationMode || 1}\n`;
-      if (agent.escalationPhone) compiled += `- Telefone de Transbordo: ${agent.escalationPhone}\n`;
-      if (agent.escalationWhatsapp) compiled += `- WhatsApp de Transbordo: ${agent.escalationWhatsapp}\n`;
-      if (agent.escalationTriggers && agent.escalationTriggers.length > 0) {
-        compiled += `- Gatilhos de Escalação: ${agent.escalationTriggers.join(', ')}\n`;
-      }
-      compiled += `- Regra: Se o cliente acionar algum gatilho de transbordo, solicitar atendimento humano ou se você não souber responder, solicite transbordo humano imediatamente.\n`;
-    } else {
-      compiled += `- Transbordo Ativo: Não\n`;
-      compiled += `- Regra: Se o cliente insistir muito em falar com um humano, informe que no momento o canal é automatizado mas que a equipe analisará o caso.\n`;
-    }
+  // 9. DIRETRIZES DE TRANSBORDO HUMANO (1 linha curta)
+  if (!contact?.compactMode && !isGreetingOnly && !hasCatalogPricing) {
+    compiled += agent?.escalationActive
+      ? `- Transbordo humano ativo: escale se solicitado.\n`
+      : `- Transbordo: se não souber ou pedir humano, informe que a equipe analisará.\n`;
   }
   // 10. CAPACIDADES DE MÍDIA, ENVIOS E RESPOSTAS RÁPIDAS DA LOJA
   const wantsMedia = /foto|imagem|áudio|audio|ouvir|voz|vídeo|video|catálogo|catalogo|pdf/i.test(contact?.message || '');
@@ -663,12 +679,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
         compactStoreBrief,
         compiledBehavior.systemPromptSection,
       ].filter(Boolean).join('\n\n')
-    : compileSystemPrompt(finalAgent, { ...(resolvedStore || {}), aiConfig: { memorySettings: { enabled: false } } }, contactForCompile) + (knowledge ? '\n' + knowledge : '');
+    : compileSystemPrompt(finalAgent, { ...(resolvedStore || {}), aiConfig: { memorySettings: { enabled: false } } }, contactForCompile);
   const memoriesUsed = matchedAgent?.memory || 'Memórias oficiais da loja e grafo ativo';
   const rulesTriggered = matchedAgent?.rules || 'Diretrizes oficiais do atendente e catálogo';
 
-  const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 45000, 10000), 90000);
-  const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 50000, 15000), 90000);
+  const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 85000, 10000), 90000);
+  const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 85000, 15000), 90000);
   const routerExec = await aiModelRouter.executeChatCompletion({
     companyId: resolvedCompanyId,
     agentKey: finalAgent?.key || agentKey || '',
@@ -741,7 +757,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     executionType,
     executionTypeLabel,
     infrastructureNote: 'Executado via API Platform Oficial',
-    fallbackActivated: false
+    fallbackActivated: false,
+    profileFamily: routerExec.profileFamily || null,
+    routingPolicy: routerExec.routingPolicy || null,
+    effectiveTopP: routerExec.effectiveTopP ?? null,
+    layaDecision: routerExec.layaDecision || null,
+    gatewayMeta: routerExec.gatewayMeta || null,
   };
 
   let result = {
@@ -768,7 +789,11 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       routingMode: routerExec.routingMode,
       credentialScope: routerExec.credentialScope,
       temperature: routerExec.effectiveTemperature,
+      topP: routerExec.effectiveTopP,
       maxTokens: routerExec.effectiveMaxTokens,
+      profileFamily: routerExec.profileFamily,
+      routingPolicy: routerExec.routingPolicy,
+      layaDecision: routerExec.layaDecision,
     },
   };
   if (result.ok && result.response) {
@@ -842,6 +867,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     }
 
     console.log('[AI testAIConnection AFTER sanitize]:', JSON.stringify(replyClean));
+    if (!testCircuitBreakerTriggered && !isTestProbe && !compactComparator && catalogPricing) {
+      try {
+        const catalogPricingEngine = require('./catalogPricingEngine');
+        replyClean = catalogPricingEngine.reconcilePricingReply(replyClean, catalogPricing);
+      } catch (_) {}
+    }
     result.response = testCircuitBreakerTriggered
       ? replyClean
       : enforceResponseWordLimit(replyClean, { ...finalAgent, lastUserMessage: message });
@@ -1127,59 +1158,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
   contact.verifiedQuickReplies = verifiedQuickReplies;
   contact.matchedCapability = bestQuickReplyMatch;
 
-  // -- ROTA RÁPIDA VPS / FAST PATH (Zero Tokens / Zero Latência <10ms) --
-  let fastPathResult = null;
-  try {
-    fastPathResult = await aiLocalBrainService.queryLocalBrain(resolvedAgentKey, resolvedCompanyId, message, {
-      contact,
-      history: slicedHistory,
-      bestQuickReplyMatch,
-      agent: resolvedAgent,
-    });
-  } catch (fastErr) {
-    console.warn('[AI SERVICE] Fast path evaluation error:', fastErr.message);
-  }
-
-  if (fastPathResult && fastPathResult.text) {
-    console.log(`[AI SERVICE] Rota Rápida VPS acionada com sucesso! Resposta instantânea em 0ms (Zero Tokens). Item: "${fastPathResult.title || 'FAQ'}"`);
-    const fastReply = enforceResponseWordLimit(fastPathResult.text, resolvedAgent);
-    const resultObj = {
-      ok: true,
-      provider: 'vps_fast_path',
-      model: 'system_local',
-      status: 'connected',
-      response: fastReply,
-      analysis: fastPathResult.analysis || {},
-      trigger_quick_reply: fastPathResult.trigger_quick_reply || fastPathResult.analysis?.trigger_quick_reply,
-      send_media: fastPathResult.send_media || fastPathResult.analysis?.send_media,
-      responseTimeMs: Date.now() - startedAt,
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      agentName: resolvedAgent?.name || agentName || 'Atendente',
-      memoriesUsed: ['Rota Rápida VPS: Memória Acoplada Multimodal (0ms)'],
-      rulesTriggered: ['Fast Path Direto'],
-    };
-
-    // Auto-save no log de auditoria
-    await aiLogService.saveLogEntry({
-      companyId: resolvedCompanyId,
-      conversationId: contact.conversationId || contact.phone,
-      contactName: contact.name,
-      messageSent: message,
-      messageReceived: fastReply,
-      provider: 'vps_fast_path',
-      model: 'system_local',
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      sessionId: memorySessionId,
-    }, store).catch(() => {});
-
-    return resultObj;
-  }
-  // -- FIM ROTA RÁPIDA VPS --
-
+  // Motor único API Platform: bypass local (`vps_fast_path`) removido para garantir resposta real e telemetria oficial.
   try {
     convMemory = await conversationMemoryEngine.getConversationMemory({
       contactId: contact?.id || contact?.phone,
@@ -1332,7 +1311,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
-  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${graphPromptToAdd}${evoPrompt}\n${require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
+  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: slicedHistory, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${graphPromptToAdd}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages
@@ -1407,8 +1386,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
       messages,
       temperature,
       maxTokens,
-      timeoutMs: 45000,
-      totalBudgetMs: 55000,
+      timeoutMs: 85000,
+      totalBudgetMs: 85000,
     });
 
     let successfulInf = Boolean(routerExec.ok && routerExec.reply);
@@ -1515,6 +1494,12 @@ async function processAI({ contact, history, message, store, agentName, companyI
         replyClean = evalResult.handoffReply;
       } else {
         replyClean = evalResult.sanitizedReply;
+        if (catalogPricing) {
+          try {
+            const catalogPricingEngine = require('./catalogPricingEngine');
+            replyClean = catalogPricingEngine.reconcilePricingReply(replyClean, catalogPricing);
+          } catch (_) {}
+        }
         replyClean = enforceResponseWordLimit(replyClean, { ...resolvedAgent, lastUserMessage: message });
       }
     } catch (_) {
