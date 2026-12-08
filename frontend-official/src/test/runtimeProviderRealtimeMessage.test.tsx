@@ -148,6 +148,18 @@ describe("RuntimeProvider delivers inbound messages to live Inbox state", () => 
     expect(document.querySelector('[data-testid="active-conversation"]')?.textContent).toContain("Mensagem recebida sem recarregar");
     expect(projectionMounts).toBe(initialMountCount);
     expect(mocks.getConversations).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      useAppStore.getState().setActiveSessionId(conversation.sessionId);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.getConversations).toHaveBeenCalledTimes(2);
+    expect(mocks.getConversations).toHaveBeenLastCalledWith(true, {
+      limit: 100,
+      sessionId: conversation.sessionId,
+    });
   });
 
   it("normalizes numeric socket timestamps before storing the message and preview", async () => {
@@ -179,6 +191,26 @@ describe("RuntimeProvider delivers inbound messages to live Inbox state", () => 
     const updatedConversation = useAppStore.getState().conversations.find((item) => item.id === conversation.id);
     expect(storedMessage?.createdAt).toBe(new Date(timestamp).toISOString());
     expect(updatedConversation?.lastMessageAt).toBe(new Date(timestamp).toISOString());
+  });
+
+  it("retries session data when the initial conversation hydration fails", async () => {
+    mocks.getConversations
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([conversation]);
+
+    await act(async () => {
+      root!.render(
+        <RuntimeProvider>
+          <InboxProjection />
+        </RuntimeProvider>
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mocks.getConversations).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().conversations).toMatchObject([conversation]);
   });
 
   it("does not double-increment unread on duplicate Socket.IO message delivery or regress preview on out-of-order older messages", async () => {

@@ -202,10 +202,17 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
 
   const [status, setStatus] = useState<RuntimeStatus>("offline");
   const [hydrated, setHydrated] = useState(false);
+  const [initialHydrationComplete, setInitialHydrationComplete] = useState(false);
 
   // Refs for values used inside socket callbacks — prevents effect re-runs
   const disconnectedAtRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
+  const sessionDataRefreshRef = useRef<{
+    metricsSessionId: string | null;
+    conversationsSessionId?: string;
+    metricsOk: boolean;
+    conversationsOk: boolean;
+  } | null>(null);
   const statusRef = useRef<RuntimeStatus>("offline");
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recoveryAttemptedRef = useRef(false);
@@ -236,6 +243,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   statusRef.current = status;
 
   const sessions = useAppStore((s) => s.sessions);
+  const activeSessionId = useAppStore((state) => state.activeSessionId);
 
   const connectedSessions = Array.isArray(sessions)
     ? sessions.filter((s) => s && s.status === "connected").length
@@ -244,6 +252,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
   // Full API refresh — called on mount and on reconnect
   const loadFromApi = useCallback(async (options?: { forceConversations?: boolean }) => {
     const t0 = performance.now();
+    let metricsSessionId = useAppStore.getState().activeSessionId;
+    let conversationsSessionId: string | undefined;
     runtimeInfo("[Runtime] hydration:start");
 
     // Render the application immediately. Inbox-level caches/skeletons provide
@@ -267,6 +277,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         : [];
       const activeSessionId = initialStore.activeSessionId;
       const conversationSessionId = getPreferredConversationSessionId(knownSessions) || activeSessionId || undefined;
+      metricsSessionId = activeSessionId;
+      conversationsSessionId = conversationSessionId;
 
       // These endpoints are independent. Running them together removes an
       // entire network round-trip from every initial load and reconnect.
@@ -294,6 +306,12 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       const sessionsOk = sessionsResult.status === "fulfilled" && Array.isArray(sessionsResult.value);
       const conversationsOk = conversationsResult.status === "fulfilled" && Array.isArray(conversationsResult.value);
       const metricsOk = metricsResult.status === "fulfilled" && Boolean(metricsResult.value);
+      sessionDataRefreshRef.current = {
+        metricsSessionId,
+        conversationsSessionId,
+        metricsOk,
+        conversationsOk,
+      };
 
       if (sessionsOk) {
         store.setSessions(normalizedSessions);
@@ -320,6 +338,12 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       runtimeInfo(`[Runtime] hydration:done sessions=${sCount} conversations=${cCount} elapsed=${elapsed}ms`);
     } catch (err) {
       runtimeWarn("[Runtime] hydration:error", err instanceof Error ? err.message : err);
+      sessionDataRefreshRef.current = {
+        metricsSessionId,
+        conversationsSessionId,
+        metricsOk: false,
+        conversationsOk: false,
+      };
       persistRuntimeCoherenceSnapshot(
         buildRuntimeCoherenceSnapshot({
           apiHealthy: false,
@@ -331,6 +355,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     } finally {
       hydratedRef.current = true;
       setHydrated(true);
+      setInitialHydrationComplete(true);
     }
   }, []);
 
@@ -948,27 +973,47 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
     forceReconnect,
   }), [status, connectedSessions, hydrated, forceRefresh, forceReconnect]);
 
-  const activeSessionId = useAppStore((state) => state.activeSessionId);
-
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !initialHydrationComplete) return;
+    const targetSession = activeSessionId && activeSessionId !== "all" ? activeSessionId : undefined;
+    const lastFetch = sessionDataRefreshRef.current;
+    if (
+      lastFetch?.metricsSessionId === activeSessionId &&
+      lastFetch.conversationsSessionId === targetSession &&
+      lastFetch.metricsOk &&
+      lastFetch.conversationsOk
+    ) return;
+
     const fetchSessionData = async () => {
       try {
-        const targetSession = activeSessionId && activeSessionId !== "all" ? activeSessionId : undefined;
         const [metrics, conversations] = await Promise.all([
           apiService.getMetrics(activeSessionId),
           apiService.getConversations(true, { limit: 100, sessionId: targetSession }),
         ]);
+        const metricsOk = Boolean(metrics);
+        const conversationsOk = Array.isArray(conversations);
         useAppStore.getState().setMetrics(metrics);
-        if (Array.isArray(conversations)) {
+        if (conversationsOk) {
           useAppStore.getState().setConversations(conversations);
         }
+        sessionDataRefreshRef.current = {
+          metricsSessionId: activeSessionId,
+          conversationsSessionId: targetSession,
+          metricsOk,
+          conversationsOk,
+        };
       } catch (err) {
         console.error("[Runtime] Failed to fetch session data for:", activeSessionId, err);
+        sessionDataRefreshRef.current = {
+          metricsSessionId: activeSessionId,
+          conversationsSessionId: targetSession,
+          metricsOk: false,
+          conversationsOk: false,
+        };
       }
     };
     fetchSessionData();
-  }, [activeSessionId, hydrated]);
+  }, [activeSessionId, hydrated, initialHydrationComplete]);
 
   if (!mounted) {
     return null;

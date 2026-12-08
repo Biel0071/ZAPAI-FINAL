@@ -2,22 +2,71 @@ name: Production Deploy
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: zapai-production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      
-      - name: VPS Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USERNAME }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            cd /opt/zapai-final
-            git pull origin main
-            bash scripts/deploy.sh
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: |
+            frontend-official/package-lock.json
+            backend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix frontend-official
+
+      - name: Test frontend suite
+        run: npm test --prefix frontend-official -- --maxWorkers=2 --minWorkers=2
+
+      - name: Build frontend
+        run: npm run build --prefix frontend-official
+
+      - name: Install backend dependencies
+        run: npm ci --prefix backend
+
+      - name: Test conversation and history APIs
+        run: node --test backend/tests/outboundApiTenant.test.js backend/tests/historyBootstrap.test.js
+
+      - name: Package verified frontend
+        run: tar -czf frontend.tar.gz -C frontend-official/dist .
+
+      - name: Configure VPS SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$VPS_HOST"
+          test -n "$VPS_SSH_KEY"
+          test -n "$VPS_KNOWN_HOSTS"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh-keygen -F "$VPS_HOST" -f "$HOME/.ssh/known_hosts" >/dev/null
+
+      - name: Deploy reviewed commit
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USERNAME: ${{ secrets.VPS_USERNAME }}
+          VPS_SSH_KEY_PATH: ${{ runner.temp }}/deploy_key
+          ZAPAI_ROOT: /opt/zapai
+        run: node scripts/deploy-master.js --ref="$GITHUB_SHA" --artifact=frontend.tar.gz

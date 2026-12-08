@@ -227,7 +227,7 @@ function HistoryBootstrapLegacy({
   const chosenVersion = useRef('');
   const currentSession = useRef(sessionId);
   currentSession.current = sessionId;
-  const defaultAgentKey = agents.find(a => a.key === 'camila')?.key || '';
+  const defaultAgentKey = agents.find(a => a.sessionIds?.includes(sessionId))?.key || '';
   useEffect(() => { const agent = agents.find(a => a.key === target); setEditCandidate(agent ? { name: agent.name, personality: agent.personality } : null); }, [target, agents]);
   const base = `/api/ai/history/${encodeURIComponent(sessionId)}`;
   const draft = status?.drafts.find(d => d.id === chosenVersion.current) || status?.drafts.find(d => d.status === 'draft' || d.status === 'analyzing') || status?.drafts[0];
@@ -832,14 +832,19 @@ function HistoryBootstrapLegacy({
         </div>}
         <div className="space-y-4">
           <label className="block text-sm font-medium">Atendente de destino
-            <select aria-label="Atendente de destino" className="mt-1.5 w-full rounded-xl border border-border/80 bg-background/60 px-3 py-2 text-sm text-foreground shadow-sm transition-colors hover:bg-muted/30 focus:outline-none focus:ring-2 focus:ring-primary/20" value={target} onChange={e => setTarget(e.target.value)} disabled={busy || status.learning_enabled}>
+            <select aria-label="Atendente de destino" className="mt-1.5 w-full rounded-xl border border-border/80 bg-background/60 px-3 py-2 text-sm text-foreground shadow-sm transition-colors hover:bg-muted/30 focus:outline-none focus:ring-2 focus:ring-primary/20" value={target} onChange={e => setTarget(e.target.value)} disabled={busy || status.drafts.some(item => item.status === 'analyzing')}>
               <option value="">Criar primeiro atendente da loja</option>
               {agents.map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
             </select>
           </label>
           <p className="text-xs text-muted-foreground leading-relaxed">A análise usa o provedor de IA configurado da loja para textos, imagens e áudios e pode consumir créditos. O histórico gera rascunhos; preços e políticas exigem confirmação.</p>
           <div className="flex flex-wrap gap-2">
-            <Button className="rounded-xl text-xs h-8.5 font-semibold" disabled={busy} onClick={() => action(() => requestApiEndpoint(`${base}/learning`, 'POST', { enabled: !status.learning_enabled, targetAgentKey: target || null }), status.learning_enabled ? 'Análise pausada.' : 'Análise contínua habilitada. O primeiro rascunho será gerado após processar o histórico recebido.')}>{status.learning_enabled ? 'Pausar análise contínua' : 'Analisar histórico e gerar atendente'}</Button>
+            <Button className="rounded-xl text-xs h-8.5 font-semibold" disabled={busy} onClick={() => action(() => requestApiEndpoint(`${base}/learning`, 'POST', { enabled: !status.learning_enabled, targetAgentKey: target || null }), status.learning_enabled ? 'Análise pausada.' : 'Análise habilitada. O processamento do histórico começou em segundo plano; revise a proposta antes de publicar.')}>{status.learning_enabled ? 'Pausar análise contínua' : 'Analisar histórico e gerar atendente'}</Button>
+            {status.learning_enabled && <Button variant="outline" className="rounded-xl text-xs h-8.5 font-medium" disabled={busy || status.drafts.some(item => item.status === 'analyzing')} onClick={() => {
+              chosenVersion.current = '';
+              initialized.current = '';
+              void action(() => requestApiEndpoint(`${base}/learning`, 'POST', { enabled: true, targetAgentKey: target || null }), 'Análise do histórico disponível solicitada. A proposta continuará aguardando revisão.');
+            }}>Processar histórico disponível agora</Button>}
             <Button variant="outline" className="rounded-xl text-xs h-8.5 font-medium" disabled={busy} onClick={() => action(() => loadEvidence(), 'Evidências carregadas.')}>Revisar conversas e autoria</Button>
           </div>
           {showEvidence && <div className="max-h-96 space-y-3 overflow-auto rounded-xl border border-border/60 bg-muted/10 p-3 shadow-inner">
@@ -871,6 +876,7 @@ function HistoryBootstrapLegacy({
             {section('Lacunas e melhorias', draft.candidate.gaps)}
             {section('Exemplos propostos', draft.candidate.examples)}
             {draft.status === 'draft' && <>
+              {String(draft.target_agent_key || '') !== target && <p role="alert" className="text-sm text-amber-500">Este rascunho não corresponde ao atendente selecionado. Selecione o destino correto e gere uma nova proposta; este rascunho não pode ser publicado nesse atendente.</p>}
               <label className="block text-sm font-medium">Nome do atendente<Input value={name} maxLength={100} className="mt-1.5 rounded-xl text-xs h-9 bg-background/60" onChange={e => { setName(e.target.value); setReviewed(false); }} /></label>
               <details className="rounded-xl border border-border/50 bg-background/40 p-3"><summary className="cursor-pointer font-medium text-xs text-foreground hover:text-primary transition-colors select-none">Instruções atuais do atendente</summary><p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">{agents.find(a => a.key === draft.target_agent_key)?.personality || 'Ainda não há atendente de destino.'}</p></details>
               <label className="block text-sm font-medium">Instruções propostas para revisão<Textarea className="mt-1.5 rounded-xl text-xs bg-background/60 min-h-48" value={personality} maxLength={20000} onChange={e => { setPersonality(e.target.value); setReviewed(false); }} /></label>
@@ -881,7 +887,7 @@ function HistoryBootstrapLegacy({
               </div>
               {simulation && <div className="space-y-3 rounded-lg border p-3 text-sm"><p><strong>Pergunta reservada #{simulation.evidenceId}:</strong> {simulation.question}</p><div className="grid gap-4 md:grid-cols-2"><div><strong>Atendente atual</strong><p className="whitespace-pre-wrap">{simulation.before}</p></div><div><strong>Proposta</strong><p className="whitespace-pre-wrap">{simulation.after}</p></div></div><p className="text-muted-foreground">{simulation.note}</p></div>}
               <label className="flex items-start gap-2 text-sm cursor-pointer select-none"><input type="checkbox" className="mt-1 h-4 w-4 rounded border-border bg-background text-primary focus:ring-primary/20 accent-primary cursor-pointer" checked={reviewed} onChange={e => setReviewed(e.target.checked)} disabled={dirty || busy} />Revisei as instruções e as informações comerciais. Quero publicar esta versão no atendente selecionado.</label>
-              <Button className="rounded-xl text-xs h-9 font-semibold shadow-sm" disabled={busy || dirty || !reviewed} onClick={() => action(() => saveProfile().then(() => requestApiEndpoint(`${base}/drafts/${draft.id}/publish`, 'POST', { reviewed: true, expectedRevision: draft.revision })), 'Versão publicada. A configuração global de envio da IA permanece sob seu controle.')}>Publicar versão revisada</Button>
+              <Button className="rounded-xl text-xs h-9 font-semibold shadow-sm" disabled={busy || dirty || !reviewed || String(draft.target_agent_key || '') !== target} onClick={() => action(() => saveProfile().then(() => requestApiEndpoint(`${base}/drafts/${draft.id}/publish`, 'POST', { reviewed: true, expectedRevision: draft.revision })), 'Versão publicada. A configuração global de envio da IA permanece sob seu controle.')}>Publicar versão revisada</Button>
             </>}
           </div>}
         </div>

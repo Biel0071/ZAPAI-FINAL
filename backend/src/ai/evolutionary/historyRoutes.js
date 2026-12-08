@@ -14,7 +14,7 @@ function requireHistoryAuth(req, res, next) {
   next();
 }
 
-function createHistoryRouter({ repository = historySync.repository, db = pool, agentService = agents, analyze = ai.analyzeHistoryText } = {}) {
+function createHistoryRouter({ repository = historySync.repository, db = pool, agentService = agents, analyze = ai.analyzeHistoryText, historyProcessor = historySync } = {}) {
   const router = express.Router();
   router.use(requireHistoryAuth);
   router.use(rateLimit({
@@ -223,6 +223,14 @@ function createHistoryRouter({ repository = historySync.repository, db = pool, a
     if (targetAgentKey && !list.some(a => a.key === targetAgentKey)) return res.status(400).json({ error: 'Atendente não pertence à loja.' });
     await db.query(`UPDATE whatsapp_history_sync SET learning_enabled=$3,target_agent_key=$4 WHERE company_id=$1 AND session_id=$2`, [req.authTenantId, req.params.sessionId, enabled, targetAgentKey || null]);
     res.status(202).json({ success: true });
+    if (enabled) {
+      void historyProcessor.requestProcess(req.authTenantId, req.params.sessionId).catch(error => {
+        console.error('[AI History] Requested analysis could not start.', {
+          name: error?.name || 'Error',
+          code: error?.code || 'unknown',
+        });
+      });
+    }
   }));
   router.get('/:sessionId/evidence', handle(async (req, res) => {
     const cursor = /^\d+$/.test(String(req.query.after || '0')) ? String(req.query.after || '0') : '0';

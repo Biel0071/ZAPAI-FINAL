@@ -1,6 +1,93 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { classifyAuthor, redact, isHeldOut, normalizeAnalysis, buildCandidate, analysisWindow } = require('../src/ai/evolutionary/historyLearning');
+const { createHistoryRouter } = require('../src/ai/evolutionary/historyRoutes');
+const { HistorySync } = require('../services/whatsapp/historySync');
+const express = require('express');
+
+test('enabling history learning immediately processes already imported history', async () => {
+  const calls = [];
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.authTenantId = 'tenant-a';
+    req.auth = { role: 'admin' };
+    next();
+  });
+  app.use('/history', createHistoryRouter({
+    repository: {
+      owner: async sessionId => sessionId === 'main' ? 'tenant-a' : null,
+      ensure: async () => {},
+    },
+    db: { query: async () => ({ rowCount: 1, rows: [] }) },
+    agentService: { listAgents: async () => [{ key: 'camila' }] },
+    historyProcessor: { requestProcess: async (...args) => { calls.push(['process', ...args]); } },
+  }));
+  const server = await new Promise(resolve => {
+    const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+  });
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/history/main/learning`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true, targetAgentKey: 'camila' }),
+    });
+    assert.equal(response.status, 202);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['process', 'tenant-a', 'main']]);
+
+    const pauseResponse = await fetch(`http://127.0.0.1:${server.address().port}/history/main/learning`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: false, targetAgentKey: 'camila' }),
+    });
+    assert.equal(pauseResponse.status, 202);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['process', 'tenant-a', 'main']]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('requested history processing uses the worker advisory lock', async () => {
+  const statements = [];
+  let processed = false;
+  const client = {
+    query: async (sql, params) => {
+      statements.push([sql, params]);
+      return { rows: [{ acquired: true }] };
+    },
+    release: () => { statements.push(['release']); },
+  };
+  const processor = new HistorySync({ repository: { pool: { connect: async () => client } } });
+  processor.process = async () => { processed = true; };
+
+  assert.equal(await processor.requestProcess('tenant-a', 'main'), true);
+  assert.equal(processed, true);
+  assert.match(statements[0][0], /pg_try_advisory_lock/);
+  assert.match(statements[1][0], /pg_advisory_unlock/);
+  assert.deepEqual(statements[0][1], [JSON.stringify(['history', 'tenant-a', 'main'])]);
+  assert.deepEqual(statements[2], ['release']);
+});
+
+test('requested history processing skips when the worker already holds the advisory lock', async () => {
+  const statements = [];
+  const client = {
+    query: async (sql, params) => {
+      statements.push([sql, params]);
+      return { rows: [{ acquired: false }] };
+    },
+    release: () => { statements.push(['release']); },
+  };
+  const processor = new HistorySync({ repository: { pool: { connect: async () => client } } });
+  processor.process = async () => { assert.fail('must not start a parallel history pass'); };
+
+  assert.equal(await processor.requestProcess('tenant-a', 'main'), false);
+  assert.equal(statements.length, 2);
+  assert.deepEqual(statements[1], ['release']);
+});
+
 test.after(async () => {
   const modulePath = require.resolve('../src/infrastructure/config/database');
   if (require.cache[modulePath]) await require(modulePath).pool.end();

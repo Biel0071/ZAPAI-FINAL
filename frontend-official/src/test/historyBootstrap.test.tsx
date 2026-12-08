@@ -21,12 +21,12 @@ const status = { total: 251, imported: 251, pending: 0, failed: 0, conversations
   coverage: 'Somente o histórico disponibilizado pelo WhatsApp.', learning_enabled: true, target_agent_key: 'camila', history_requests_without_response: 2,
   drafts: [{ id: '1', revision: 'reviewed-version', status: 'draft', candidate, target_agent_key: 'camila' }] };
 
-function mockApi() {
+function mockApi(statusData = status) {
   request.mockImplementation(async (url: string, method = 'GET') => {
-    if (url === '/api/ai/history') return { sessions: [{ session_id: 'loja', session_name: 'Loja' }], agents: [{ key: 'camila', name: 'Camila', personality: 'Anterior', active: true }] };
+    if (url === '/api/ai/history') return { sessions: [{ session_id: 'loja', session_name: 'Loja' }], agents: [{ key: 'camila', name: 'Camila', personality: 'Anterior', active: true, sessionIds: ['loja'] }] };
     if (url.endsWith('/profile')) return {profile:{store_id:null,segment:'',service_type:'',evolution_mode:'limited'},memory:{pending:0,total:251}};
     if (url.endsWith('/agents') && method==='POST') return {agent:{key:'new',name:'Joana',sessionIds:['loja']}};
-    if (url.endsWith('/status')) return structuredClone(status);
+    if (url.endsWith('/status')) return structuredClone(statusData);
     if (method === 'POST') return { success: true };
     return {};
   });
@@ -64,6 +64,24 @@ describe('history bootstrap review', () => {
     await act(async () => publish.click());
     expect(request).toHaveBeenCalledWith('/api/ai/history/loja/drafts/1/publish', 'POST', { reviewed: true, expectedRevision: 'reviewed-version' });
   });
+
+  it('does not publish an untargeted draft into the selected attendant', async () => {
+    mockApi({
+      ...status,
+      target_agent_key: undefined,
+      drafts: [{ ...status.drafts[0], target_agent_key: undefined }],
+    });
+    await renderPanel();
+    expect(document.body.textContent).toContain('não corresponde ao atendente selecionado');
+    expect(button('Publicar versão revisada')).toBeDisabled();
+    expect(request.mock.calls.some(call => String(call[0]).endsWith('/publish'))).toBe(false);
+  });
+
+  it('can process existing imported history without waiting for another WhatsApp event', async () => {
+    mockApi(); await renderPanel();
+    await act(async () => button('Processar histórico disponível agora').click());
+    expect(request).toHaveBeenCalledWith('/api/ai/history/loja/learning', 'POST', { enabled: true, targetAgentKey: 'camila' });
+  });
 });
 
 async function fill(label:string,value:string) {
@@ -76,7 +94,7 @@ async function fill(label:string,value:string) {
 }
 it('manual creation requires a complete preview and explicitly binds the selected WhatsApp',async()=>{
   mockApi();await renderPanel();
-  await act(async()=>button('Criar manualmente').click());
+  await act(async()=>button('Criar manual').click());
   expect(button('Revisar e ativar atendente')).toBeDisabled();
   await fill('Nome do novo atendente','Joana');await fill('Instruções do novo atendente','Atenda suporte com clareza.');
   await act(async()=>button('Revisar e ativar atendente').click());

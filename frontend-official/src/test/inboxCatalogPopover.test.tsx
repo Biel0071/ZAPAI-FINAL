@@ -130,7 +130,7 @@ describe("WhatsApp Catalog Integration & Inbox Dispatch", () => {
     );
   });
 
-  it("executes product dispatch callback when 'Enviar no Chat' is clicked", async () => {
+  it("executes product dispatch when a selected product is sent to chat", async () => {
     const handleSend = vi.fn().mockResolvedValue(undefined);
 
     await renderComponent(
@@ -145,13 +145,17 @@ describe("WhatsApp Catalog Integration & Inbox Dispatch", () => {
       triggerBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    const sendButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(
-      (b) => b.textContent?.includes("Enviar no Chat")
-    );
-    expect(sendButtons.length).toBeGreaterThan(0);
+    const productRow = document.querySelector<HTMLElement>("[data-catalog-product-row]");
+    expect(productRow).not.toBeNull();
+    await act(async () => {
+      productRow?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const sendButton = document.querySelector<HTMLButtonElement>('[data-testid="batch-send-catalog-btn"]');
+    expect(sendButton).not.toBeNull();
 
     await act(async () => {
-      sendButtons[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      sendButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
     expect(handleSend).toHaveBeenCalledTimes(1);
@@ -224,8 +228,8 @@ describe("WhatsApp Catalog Integration & Inbox Dispatch", () => {
       content: formatted,
       fromMe: true,
       timestamp: "12:30",
+      createdAt: "2026-10-13T12:30:00.000Z",
       status: "delivered",
-      sender: "user",
     };
 
     const handleOpenDetails = vi.fn();
@@ -245,6 +249,11 @@ describe("WhatsApp Catalog Integration & Inbox Dispatch", () => {
         onForwardMessage={vi.fn()}
         onDeleteMessage={vi.fn()}
         onDownloadMedia={vi.fn()}
+        onToggleAudio={vi.fn()}
+        isAudioLoading={false}
+        isAudioPlaying={false}
+        audioProgress={0}
+        audioDuration={0}
         backendOnline={true}
       />
     );

@@ -159,6 +159,23 @@ class HistorySync {
     }
   }
 
+  async requestProcess(companyId, sessionId) {
+    const db = this.repository.pool;
+    const client = await db.connect();
+    const lock = JSON.stringify(['history', companyId, sessionId]);
+    let acquired = false;
+    try {
+      const result = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS acquired', [lock]);
+      acquired = Boolean(result.rows[0].acquired);
+      if (!acquired) return false;
+      await this.process(companyId, sessionId);
+      return true;
+    } finally {
+      try { if (acquired) await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lock]); }
+      finally { client.release(); }
+    }
+  }
+
   async _processInternal(companyId, sessionId, syncMetadata = {}) {
     await this.repository.importChats(companyId, sessionId);
 

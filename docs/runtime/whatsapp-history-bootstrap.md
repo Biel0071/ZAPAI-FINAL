@@ -27,7 +27,12 @@ análise têm checkpoints persistentes. Falhas são retomáveis pelo painel.
   primeiro agente ativo da empresa ou um novo atendente. Reconectar não desfaz uma pausa.
 - Sessão já cadastrada: habilitar em **IA → Evolução → Analisar histórico e gerar atendente**.
   Esse controle permite iniciar o piloto apenas no número da Vista Alegre.
-- O primeiro rascunho aguarda a importação/mídias e a redução do fluxo inicial.
+- Ao habilitar, o sistema processa em segundo plano o histórico já disponível; novas
+  mensagens e mídias continuam sendo processadas pelo worker. Se a análise já estiver
+  ligada, **Processar histórico disponível agora** solicita uma nova execução para o
+  atendente selecionado, sem esperar outro evento do WhatsApp.
+- O primeiro rascunho aguarda importação/mídias pendentes. Se só há mensagens não
+  confirmadas como humanas, a proposta fica parcial e precisa ser revisada.
   Em uma conta movimentada, a espera por silêncio é limitada a cinco minutos.
 - Textos e transcrições longos são processados por janelas retomáveis, sem descartar
   o final da mensagem. Aproximadamente 10% das conversas são reservadas por hash e
@@ -95,7 +100,7 @@ Respostas usam o envelope geral `{success,data,error}` do servidor.
 | GET `/` | — | Sessões e atendentes da empresa |
 | GET `/:sessionId/status` | — | Contagens, período, lacunas e dez versões recentes com `revision` |
 | POST `/:sessionId/resume` | `{}` | Retoma falhas e libera novas tentativas de histórico anterior |
-| POST `/:sessionId/learning` | `{enabled:boolean,targetAgentKey:string|null}` | Habilita/pausa a análise por número |
+| POST `/:sessionId/learning` | `{enabled:boolean,targetAgentKey:string|null}` | Habilita/pausa a análise por número; ao habilitar, processa o histórico disponível em segundo plano |
 | GET `/:sessionId/evidence?after=0` | Cursor de item | Até 50 evidências anonimizadas e próximo cursor |
 | POST `/:sessionId/evidence/:id/author` | `{origin:"human"|"campaign"|"automation"|"unknown"}` | Corrige autoria de mensagem enviada |
 | PATCH `/:sessionId/drafts/:id` | `{name,personality}` | Salva revisão de um rascunho |

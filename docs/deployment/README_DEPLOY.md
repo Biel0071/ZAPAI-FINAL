@@ -1,6 +1,23 @@
 # Publicação revisada na VPS existente (PM2 / OpenResty)
 
-O ambiente atual usa `zapflow-api` em PM2 e o frontend em `/etc/icontainer/apps/openresty/openresty/www/zapai`. Use `ops/deploy/auto-deploy.sh` com o SHA completo revisado e um artefato do frontend que passou pela verificação de tipos, testes e build.
+O ambiente atual usa `zapflow-api` em PM2 e o frontend em `/etc/icontainer/apps/openresty/openresty/www/zapai`. Use `ops/deploy/auto-deploy.sh` com o SHA completo revisado e um artefato do frontend aprovado nos testes e no build.
+
+O deploy canônico está em `ops/deploy/auto-deploy.sh`; o wrapper local e o workflow
+`.github/workflows/deploy.yml` usam esse mesmo script. O wrapper não cria commits nem
+executa `git add .`. Para publicação manual, primeiro gere o build e o arquivo tar.gz,
+publique o SHA no `origin/main` e então execute:
+
+```bash
+npm run deploy -- --ref=<SHA40> --artifact=<caminho-para-frontend.tar.gz>
+```
+
+Configure `VPS_HOST`, `VPS_USERNAME` e `VPS_SSH_KEY_PATH` para publicação manual.
+No GitHub Actions, configure os secrets `VPS_HOST`, `VPS_USERNAME`, `VPS_SSH_KEY` e
+`VPS_KNOWN_HOSTS`. Este último deve conter a entrada `known_hosts` já verificada para
+o host configurado; o workflow não confia em uma chave obtida por `ssh-keyscan` durante
+o próprio deploy. As conexões SSH usam verificação estrita.
+O deploy interrompe se a árvore Git remota estiver suja ou se qualquer verificação
+de snapshot, migração, API, Socket.IO ou frontend falhar.
 
 O script exige árvore Git limpa, preserva os quatro arquivos de ambiente, sessões WhatsApp, uploads e mídias; cria snapshot do PostgreSQL e do frontend antes de trocar a versão. O banco do snapshot segue a mesma precedência de ambiente do `server.js`. **As migrações pendentes (`backend/scripts/run-migrations.js`) rodam logo após o snapshot e ANTES do `pm2 reload`**, para que o processo novo nunca suba contra o schema antigo (evita a indisponibilidade de ~2 min na inicialização do banco); falha na migração aciona o rollback de código. Use `--skip-migrate` para publicar sem migrar. Não executa seeds. Recarrega somente o processo da aplicação e verifica banco, API, Socket.IO e o HTML servido. A autorização de publicação continua obrigatória.
 

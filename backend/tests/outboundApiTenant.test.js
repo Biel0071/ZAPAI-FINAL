@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const express = require('express');
 
 function stubModule(relativePath, exports) {
   const id = require.resolve(relativePath);
@@ -49,6 +50,7 @@ stubModule('../src/api/controllers/messages/shared', {
 });
 const dedupe = require('../services/messageDedupeService');
 const { sendMessage } = require('../src/api/controllers/messagesController');
+const messagesRouter = require('../src/api/routes/messages');
 
 function response() {
   return { statusCode: 200, sent: false, status(code) { this.statusCode = code; return this; }, json(body) { this.sent = true; this.body = body; return this; } };
@@ -63,6 +65,46 @@ test('manual send requires authentication before persisting or queueing', async 
   await sendMessage(request({ authTenantId: undefined }), res);
   assert.equal(res.statusCode, 401);
   assert.equal(calls.length, 0);
+});
+
+test('HTTP send-message route enforces tenant auth and only queues the authenticated tenant', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    if (req.headers.authorization === 'Bearer synthetic-test-token') req.authTenantId = 'tenant-a';
+    next();
+  });
+  app.use('/api', messagesRouter);
+  app.locals.store = { databaseEnabled: true, io: { to: () => ({ emit() {} }) } };
+  const server = await new Promise(resolve => {
+    const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+  });
+
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/send-message`;
+    const unauthenticated = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'synthetic message', conversationId: 'conv-a' }),
+    });
+    assert.equal(unauthenticated.status, 401);
+    assert.equal(calls.length, 0);
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer synthetic-test-token',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ text: 'synthetic message', conversationId: 'conv-a', companyId: 'tenant-b' }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).success, true);
+    assert.equal(calls.find(call => call.type === 'enqueue').payload.companyId, 'tenant-a');
+    assert.equal(calls.find(call => call.type === 'persist').payload.companyId, 'tenant-a');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('manual send waits for queue acceptance and uses authenticated tenant for persistence, queue and AI pause', async () => {

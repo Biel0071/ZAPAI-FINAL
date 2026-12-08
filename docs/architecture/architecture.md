@@ -54,3 +54,23 @@ A arquitetura do sistema é estruturada em 4 camadas independentes de responsabi
 1. **Isolamento de Views**: Nenhum componente ou página de `src/lovable/*` pode chamar o `apiService` ou importar o `useAppStore` diretamente. Todo o acesso a APIs e estados deve ser encapsulado nas páginas controladoras de `src/pages/*` e repassado através de adapters.
 2. **Ciclo de Vida Único de Conexão**: Não são permitidas conexões ou conexões duplicadas de WebSocket iniciadas de forma fragmentada pelas páginas. A única conexão ativa é aberta e gerida centralizadamente pelo `RuntimeProvider` a partir do `socketManager`.
 3. **Escrita Unificada no Zustand**: Qualquer alteração de dados obtida via HTTP ou WebSocket deve atualizar a store global do Zustand. As páginas devem ouvir as propriedades da store de forma reativa, sem gerenciar estados locais (`useState`) redundantes de dados operacionais.
+
+## Estrutura canônica no repositório
+
+Use estes caminhos existentes antes de criar uma pasta ou mover módulos:
+
+| Responsabilidade | Caminho |
+|---|---|
+| Páginas e composição de UI | `frontend-official/src/pages/` |
+| Views, adapters e estado do frontend | `frontend-official/src/lovable/`, `frontend-official/src/adapters/`, `frontend-official/src/state/` |
+| Rotas e controllers HTTP | `backend/src/api/routes/`, `backend/src/api/controllers/` |
+| Persistência e infraestrutura | `backend/src/data/`, `backend/src/infrastructure/` |
+| Serviços de domínio e integrações, incluindo WhatsApp | `backend/services/` |
+| Testes do backend | `backend/tests/` |
+| Entry points locais e ferramentas de QA | `scripts/`, `scripts/qa/` |
+| Operação e deploy da VPS | `ops/deploy/` |
+| Arquitetura, runtime e operação documentados | `docs/architecture/`, `docs/runtime/`, `docs/deployment/` |
+
+`data/`, `storage/`, `backups/` e `scratch/` guardam estado, cópias ou artefatos locais; não são destinos para código-fonte. `ops/deploy/auto-deploy.sh` é o deploy canônico da VPS: recebe um SHA completo e um `dist` verificado, registra snapshots e aplica rollback se um gate falhar. Entry points de deploy não devem executar `git add .`, criar commits automaticamente ou manter uma segunda implementação paralela.
+
+Antes de mover um módulo, consulte `graphify query` e `graphify affected`, atualize os imports e valide os consumidores. A estrutura atual já separa as responsabilidades centrais; por isso, a organização deve ser incremental, sem arquivamento de código ativo em pastas ignoradas pelo Git.
