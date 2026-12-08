@@ -29,7 +29,7 @@ jobs:
             backend/package-lock.json
 
       - name: Install frontend dependencies
-        run: npm ci --prefix frontend-official
+        run: npm ci --legacy-peer-deps --prefix frontend-official
 
       - name: Test frontend suite
         run: npm test --prefix frontend-official -- --maxWorkers=2 --minWorkers=2
