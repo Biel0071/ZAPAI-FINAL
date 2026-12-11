@@ -3,7 +3,7 @@
  * Points all product images to `/assets/catalog/...` for zero-auth high-performance delivery.
  */
 
-exports.up = async function (knex) {
+exports.up = async function (client) {
   const updates = [
     { code: 'TIJ-8F-MIL', img: '/assets/catalog/tijolo_8f.jpg' },
     { code: 'TIJ-MAC-MIL', img: '/assets/catalog/tijolo_macico.jpg' },
@@ -23,15 +23,13 @@ exports.up = async function (knex) {
   ];
 
   for (const item of updates) {
-    await knex('products')
-      .where({ code: item.code })
-      .update({
-        images: JSON.stringify([item.img]),
-        updated_at: knex.fn.now(),
-      });
+    await client.query(
+      'UPDATE products SET images = $1::jsonb, updated_at = NOW() WHERE code = $2',
+      [JSON.stringify([item.img]), item.code]
+    );
   }
 };
 
-exports.down = async function (knex) {
+exports.down = async function (client) {
   // no-op
 };
