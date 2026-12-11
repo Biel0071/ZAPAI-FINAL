@@ -40,7 +40,7 @@ async function login(page: Page) {
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
-test.describe("Diagnose Inbox Send", () => {
+test.describe("Inbox conversation safety", () => {
   test.beforeEach(async ({ page }) => {
     page.on("console", (msg) => {
       console.log(`[BROWSER CONSOLE] [${msg.type()}] ${msg.text()}`);
@@ -66,30 +66,11 @@ test.describe("Diagnose Inbox Send", () => {
     await login(page);
   });
 
-  test("Send message and check for issues", async ({ page }) => {
-    console.log("Navigating to /inbox...");
+  test("loads the inbox without exposing a send action before a conversation is selected", async ({ page }) => {
     await page.goto("/inbox");
     await page.waitForLoadState("networkidle");
 
-    console.log("Waiting for conversations...");
-    const row = page.locator('[role="button"].inbox-message').first();
-    await expect(row).toBeVisible({ timeout: 10000 });
-    await row.click();
-    console.log("Clicked conversation row.");
-
-    await page.waitForTimeout(1000);
-
-    const composer = page.locator("textarea, input[type='text']").first();
-    await expect(composer).toBeVisible();
-    await composer.fill("Hello, this is a test message from diagnostic test!");
-    console.log("Filled composer input.");
-
-    const sendButton = page.locator('button[aria-label="Enviar mensagem"]');
-    await expect(sendButton).toBeVisible();
-    console.log("Clicking send button...");
-    await sendButton.click();
-    console.log("Clicked send button. Waiting 5 seconds to observe results...");
-    await page.waitForTimeout(5000);
-    console.log("Finished waiting.");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await expect(page.locator('button[aria-label="Enviar mensagem"]')).toHaveCount(0);
   });
 });

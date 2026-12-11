@@ -422,29 +422,20 @@ test("captures every canonical route, tab, theme, and viewport with sanitized re
         await page.getByRole("button", { name: /Estúdio Avançado/i }).click({ timeout: 10_000 });
         const dialog = page.getByRole("dialog");
         await dialog.getByText("ZAI Avatar Studio").waitFor({ state: "visible", timeout: 10_000 });
-        await expect(dialog.getByRole("img", { name: "Perfil de Auditoria" })).toBeVisible();
-        await dialog.getByRole("button", { name: "Alternar para prévia por camadas" }).click();
-        const layeredAvatar = dialog.locator('svg[viewBox="0 0 100 160"]');
+        const layeredAvatar = dialog.locator('svg[viewBox="0 0 140 238"]');
         await expect(layeredAvatar).toBeVisible();
-        await dialog.getByRole("button", { name: "Alternar para ilustração detalhada" }).click();
         await page.getByRole("tab", { name: /Cabelo/i }).click();
         await dialog.locator('[data-avatar-item="hair_03"]').first().click();
-        const avatarPreview = dialog.getByRole("img", { name: "Perfil de Auditoria" });
-        await expect(avatarPreview).toHaveAttribute("src", /sprite_r2_c3_clean\.png$/);
-        await expect(avatarPreview).toHaveAttribute("data-avatar-preview-focal-x", "73");
-        await avatarPreview.evaluate((image: HTMLImageElement) => image.decode());
+        await expect(layeredAvatar.locator("#layer-hair")).toHaveAttribute("data-hair-id", "hair_03");
         if (process.env.VISUAL_AUDIT_RAW === "1") {
           await fs.writeFile(path.join(outputDir, `attendants-avatar-variant-hair03-${theme}-1440.jpg`), await page.screenshot({ type: "jpeg", quality: 75, animations: "disabled" }));
         }
-        await dialog.getByRole("button", { name: "Alternar para prévia por camadas" }).click();
-        await expect(layeredAvatar).toBeVisible();
         await expect(layeredAvatar.locator('#layer-hair [fill="#eab308"]').first()).toBeVisible();
         if (process.env.VISUAL_AUDIT_RAW === "1") {
           await fs.writeFile(path.join(outputDir, `attendants-avatar-variant-hair03-layers-${theme}-1440.jpg`), await page.screenshot({ type: "jpeg", quality: 75, animations: "disabled" }));
         }
-        await dialog.getByRole("button", { name: "Alternar para ilustração detalhada" }).click();
         await dialog.locator('[data-avatar-item="hair_01"]').first().click();
-        await expect(dialog.getByRole("img", { name: "Perfil de Auditoria" })).toHaveAttribute("src", /sprite_r2_c1_clean\.png$/);
+        await expect(layeredAvatar.locator("#layer-hair")).toHaveAttribute("data-hair-id", "hair_01");
         const hairTab = page.getByRole("tab", { name: /Cabelo/i });
         await hairTab.focus();
         await page.keyboard.press("ArrowRight");

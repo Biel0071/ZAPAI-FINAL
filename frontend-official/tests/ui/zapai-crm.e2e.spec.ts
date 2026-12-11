@@ -42,18 +42,19 @@ async function login(page: Page) {
 
 async function waitForHydration(page: Page, readyLocator: Locator) {
   await page.waitForLoadState("networkidle");
-  await expect(page.locator("main")).toBeVisible();
+  await expect(page.locator("main.h-screen")).toBeVisible();
   await expect(readyLocator).toBeVisible();
   await page.waitForTimeout(350);
 }
 
 function visualMask(page: Page) {
+  const content = page.locator("main.h-screen");
   return [
-    page.locator("main .font-display"),
-    page.locator("main .text-2xl"),
-    page.locator("main .text-3xl"),
-    page.locator("main canvas"),
-    page.locator("main svg.recharts-surface"),
+    content.locator(".font-display"),
+    content.locator(".text-2xl"),
+    content.locator(".text-3xl"),
+    content.locator("canvas"),
+    content.locator("svg.recharts-surface"),
   ];
 }
 
@@ -77,65 +78,68 @@ test.describe("ZapAI CRM UI visual regression", () => {
 
   test("dashboard visual baseline", async ({ page }) => {
     await page.goto("/dashboard?tab=map");
-    await waitForHydration(page, page.locator("main").getByText("Densidade de Leads por Localização"));
-    await expect(page.locator("main").getByRole("button", { name: "Resetar" })).toBeVisible();
-    await expect(page.locator("main").getByRole("button", { name: "Exportar Dados" })).toBeVisible();
-    await expect(page.locator("main").getByRole("button", { name: "Regiões", exact: true })).toBeVisible();
-    await expect(page.locator("main").getByRole("button", { name: "Estados", exact: true })).toBeVisible();
-    await expect(page.locator("main").getByRole("button", { name: "DDDs", exact: true })).toBeVisible();
-    await expect(page.locator("main").getByText("Mapa de Origem dos Clientes por DDD")).toHaveCount(0);
+    const content = page.locator("main.h-screen");
+    await waitForHydration(page, content.getByText("Densidade de Leads por Localização"));
+    await expect(content.getByRole("button", { name: "Resetar" })).toBeVisible();
+    await expect(content.getByRole("button", { name: "Exportar Dados" })).toBeVisible();
+    await expect(content.getByRole("button", { name: "Regiões", exact: true })).toBeVisible();
+    await expect(content.getByRole("button", { name: "Estados", exact: true })).toBeVisible();
+    await expect(content.getByRole("button", { name: "DDDs", exact: true })).toBeVisible();
+    await expect(content.getByText("Mapa de Origem dos Clientes por DDD")).toHaveCount(0);
     await expectRouteScreenshot(page, "dashboard-map.png");
   });
 
   test("inbox visual baseline", async ({ page }) => {
     await page.goto("/inbox");
     await waitForHydration(page, page.getByPlaceholder("Buscar conversas..."));
-    await expect(page.locator("main").getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await expect(page.locator("main.h-screen").getByRole("heading", { name: "Inbox" })).toBeVisible();
     await expectRouteScreenshot(page, "inbox.png");
   });
 
   test("campaigns visual baseline", async ({ page }) => {
     await page.goto("/campaigns");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Campanhas" }));
-    await expect(page.locator("main").getByRole("button", { name: "Nova Campanha" })).toBeVisible();
+    const content = page.locator("main.h-screen");
+    await waitForHydration(page, content.getByRole("heading", { name: "Campanhas" }));
+    await expect(content.getByRole("button", { name: "Nova Campanha" })).toBeVisible();
     await expectRouteScreenshot(page, "campaigns.png");
   });
 
   test("connections visual baseline", async ({ page }) => {
     await page.goto("/connections");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Conexões WhatsApp" }));
-    await expect(page.locator("main").getByText("Sessão ativa:")).toBeVisible();
-    await expect(page.locator("main").getByRole("button", { name: "Nova Conexão" })).toBeVisible();
+    const content = page.locator("main.h-screen");
+    await waitForHydration(page, content.getByRole("heading", { name: "Conexões WhatsApp" }));
+    await expect(content.getByText("Sessão ativa:")).toBeVisible();
+    await expect(content.getByRole("button", { name: "Nova Conexão" })).toBeVisible();
     await expectRouteScreenshot(page, "connections.png");
   });
 
   test("analytics visual baseline", async ({ page }) => {
     await page.goto("/analytics");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Analytics Enterprise" }));
+    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Analytics Enterprise" }));
     await expectRouteScreenshot(page, "analytics.png");
   });
 
   test("contacts visual baseline", async ({ page }) => {
     await page.goto("/contacts");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Leads CRM / Contatos" }));
+    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Leads CRM / Contatos" }));
     await expectRouteScreenshot(page, "contacts.png");
   });
 
   test("flows visual baseline", async ({ page }) => {
     await page.goto("/flows");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Fluxos de Automação" }));
+    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Fluxos de Automação" }));
     await expectRouteScreenshot(page, "flows.png");
   });
 
   test("ai visual baseline", async ({ page }) => {
     await page.goto("/ai");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Configuração de IA" }));
+    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Configuração de IA" }));
     await expectRouteScreenshot(page, "ai.png");
   });
 
   test("settings visual baseline", async ({ page }) => {
     await page.goto("/settings");
-    await waitForHydration(page, page.locator("main").getByRole("heading", { name: "Configurações" }));
+    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Configurações" }));
     await expectRouteScreenshot(page, "settings.png");
   });
 });

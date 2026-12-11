@@ -19,7 +19,7 @@ test.describe("Enterprise Level 3: Ultimate Real Journey", () => {
 
     // 1. Autenticação (Ignorando storageState para testar fluxo real de login)
     await page.goto("/login");
-    await page.fill('input[placeholder="Seu usuário"]', 'zapadmin');
+    await page.getByLabel("Usuário").fill('zapadmin');
     await page.fill('input[type="password"]', 'zapadmin123');
     await page.click('button:has-text("Entrar")');
     await expect(page).toHaveURL(/\/dashboard/);
