@@ -199,9 +199,11 @@ async function getConversations(req, res) {
   const rawFilter = String(req.query?.filter || req.query?.status || '').trim().toLowerCase();
   const filter = ['archived', 'unread', 'ai', 'all', 'active'].includes(rawFilter) ? rawFilter : (req.query?.archived === 'true' ? 'archived' : '');
   const requestedLimit = Number(req.query?.limit);
-  const maxLimit = filter === 'archived' ? 1000 : 500;
+  const requestedOffset = Number(req.query?.offset);
+  const maxLimit = search ? 100 : 250;
   const defaultLimit = filter === 'archived' ? 500 : 100;
   const limit = Number.isFinite(requestedLimit) ? Math.min(maxLimit, Math.max(1, Math.floor(requestedLimit))) : defaultLimit;
+  const offset = Number.isFinite(requestedOffset) ? Math.min(2147483647, Math.max(0, Math.floor(requestedOffset))) : 0;
   const store = getStore(req);
   const sessionId = getOptionalSessionId(req);
 
@@ -210,6 +212,7 @@ async function getConversations(req, res) {
       const sortedConversations = await inboxConversationService.listConversations({
         companyId,
         limit,
+        offset,
         sessionId: sessionId || undefined,
         search,
         filter: filter || undefined,
@@ -245,7 +248,7 @@ async function getConversations(req, res) {
     if (owner !== companyId || (sessionId && chatSessionId !== sessionId)) return false;
     return !normalizedSearch || [chat.name, chat.phone, chat.lastMessage].some(value => String(value || '').toLowerCase().includes(normalizedSearch)) ||
       Boolean(phoneSearch && String(chat.phone || '').replace(/\D/g, '').includes(phoneSearch));
-  }).sort((a, b) => new Date(b.lastMessageTimestamp || 0) - new Date(a.lastMessageTimestamp || 0)).slice(0, limit);
+  }).sort((a, b) => new Date(b.lastMessageTimestamp || 0) - new Date(a.lastMessageTimestamp || 0)).slice(offset, offset + limit);
   const normalized = memChats.map((chat) => ({
     assignedAgent: null,
     contactId: chat.phone,

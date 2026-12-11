@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useMemo, memo } from "react";
+import { useRef, useState, useEffect, useMemo, useCallback, memo } from "react";
 import { Check, ChatCircleDots, Star, CaretRight, CaretLeft, Plus, Trash, Robot, Microphone } from "@phosphor-icons/react";
 import { List } from "react-window";
 import type { RowComponentProps } from "react-window";
@@ -60,7 +60,10 @@ interface ChatListPanelProps {
   conversationCounts?: { total: number; active: number; archived: number; unread: number; ai_active: number } | null;
   conversationsLoadFailed: boolean;
   loadingConversations: boolean;
+  loadingMoreConversations?: boolean;
+  hasMoreConversations?: boolean;
   handleRetryConversations: () => Promise<void>;
+  handleLoadMoreConversations?: () => Promise<void>;
   conversationListHeight: number;
   conversationRowData: any;
   activeSession: SessionInfo | null;
@@ -389,7 +392,10 @@ export const ChatListPanel = memo(function ChatListPanel({
   conversationCounts,
   conversationsLoadFailed,
   loadingConversations,
+  loadingMoreConversations = false,
+  hasMoreConversations = false,
   handleRetryConversations,
+  handleLoadMoreConversations,
   conversationListHeight,
   conversationRowData,
   activeSession,
@@ -407,6 +413,13 @@ export const ChatListPanel = memo(function ChatListPanel({
 }: ChatListPanelProps) {
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const [dynamicHeight, setDynamicHeight] = useState(conversationListHeight || 600);
+  const handleConversationRowsRendered = useCallback(({ startIndex, stopIndex }: { startIndex: number; stopIndex: number }) => {
+    if (!hasMoreConversations || loadingMoreConversations || loadingConversations || !handleLoadMoreConversations) return;
+    // Do not fetch another page merely because the first page is shorter than
+    // the viewport; loading starts when the operator has actually scrolled.
+    if (startIndex === 0) return;
+    if (stopIndex >= filteredConversations.length - 8) void handleLoadMoreConversations();
+  }, [filteredConversations.length, handleLoadMoreConversations, hasMoreConversations, loadingConversations, loadingMoreConversations]);
 
   // Drag-to-scroll horizontal handler for funnel filter bar (eliminates clunky scrollbar tracks)
   const funnelScrollRef = useRef<HTMLDivElement | null>(null);
@@ -586,6 +599,7 @@ export const ChatListPanel = memo(function ChatListPanel({
               rowCount={filteredConversations.length}
               rowHeight={COLLAPSED_ROW_HEIGHT}
               rowProps={conversationRowData}
+              onRowsRendered={handleConversationRowsRendered}
               style={{ height: dynamicHeight, width: "100%" }}
             />
           )}
@@ -953,10 +967,26 @@ export const ChatListPanel = memo(function ChatListPanel({
             rowCount={filteredConversations.length}
             rowHeight={CONVERSATION_ROW_HEIGHT}
             rowProps={conversationRowData}
+            onRowsRendered={handleConversationRowsRendered}
             style={{ height: dynamicHeight, width: "100%" }}
           />
         )}
       </div>
+
+      {hasMoreConversations && !searchQuery.trim() && handleLoadMoreConversations && (
+        <div className="shrink-0 border-t border-border px-3 py-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full"
+            disabled={loadingMoreConversations || loadingConversations}
+            onClick={() => void handleLoadMoreConversations()}
+          >
+            {loadingMoreConversations ? "Carregando conversas…" : "Carregar conversas mais antigas"}
+          </Button>
+        </div>
+      )}
 
       {isMultiSelectMode && selectedChatIds.length > 0 && (
         <div className="border-t border-border bg-popover/80 backdrop-blur p-3 space-y-2 shrink-0 animate-slide-up shadow-lg">

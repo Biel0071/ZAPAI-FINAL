@@ -25,7 +25,8 @@ test('searches canonical conversations before limiting, with tenant and exact se
   assert.equal(params[0], 'tenant-a');
   assert.equal(params[1], 'main');
   assert.ok(params.includes('%7167%'));
-  assert.equal(params.at(-1), 50);
+  assert.equal(params.at(-2), 50);
+  assert.equal(params.at(-1), 0);
 });
 
 test('treats SQL wildcard characters and user input as literal parameters', async () => {
@@ -33,6 +34,15 @@ test('treats SQL wildcard characters and user input as literal parameters', asyn
   const { sql, params } = queries[0];
   assert.doesNotMatch(sql, /OR 1=1/);
   assert.ok(params.includes("%50\\%\\_' OR 1=1 --%"));
+});
+
+test('pages older conversations with tenant-safe SQL offset after chronological sorting', async () => {
+  await repository.listConversations('tenant-a', 100, { offset: 300, sessionId: 'main', useCache: false });
+  const { sql, params } = queries[0];
+  assert.match(sql, /ORDER BY is_pinned DESC,\s*last_message_at DESC,\s*id DESC\s+LIMIT \$\d+ OFFSET \$\d+/);
+  assert.equal(params.at(-2), 100);
+  assert.equal(params.at(-1), 300);
+  assert.equal(params[0], 'tenant-a');
 });
 
 test('search cache separates terms, tenants and strict session requests', async () => {

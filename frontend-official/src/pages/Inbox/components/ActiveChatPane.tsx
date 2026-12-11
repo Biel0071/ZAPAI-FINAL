@@ -1530,6 +1530,20 @@ export const ActiveChatPane = memo(function ActiveChatPane({
           {activeFlowData && selectedConversation && matchesConversationFlow(activeFlowData, { conversationId: selectedConversation.id, sessionId: selectedConversation.sessionId, phone: selectedConversation.phone }) && (
             <FlowExecutionBanner key={selectedConversation.id} flowData={activeFlowData} onCancelFlow={() => setActiveFlowData(null)} />
           )}
+          {messages.length > 0 && (
+            <div className="shrink-0 border-b border-border bg-background/80 px-3 py-1.5">
+              <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <Button type="button" variant="ghost" size="sm" className="h-8" disabled={loadingOlderMessages || historySyncStatus === "requesting"} onClick={() => void handleLoadOlderMessages()}>
+                  {loadingOlderMessages || historySyncStatus === "requesting"
+                    ? "Buscando mensagens anteriores…"
+                    : "Carregar mensagens anteriores"}
+                </Button>
+                {historySyncStatus === "requested" && <p role="status" className="text-xs text-muted-foreground">Histórico solicitado; aguardando retorno do WhatsApp.</p>}
+                {historySyncStatus === "imported" && <p role="status" className="text-xs text-muted-foreground">Novas mensagens históricas foram sincronizadas.</p>}
+                {historySyncStatus === "error" && <p role="alert" className="text-xs text-destructive">Não foi possível solicitar o histórico. Tente novamente.</p>}
+              </div>
+            </div>
+          )}
           <ScrollArea className="min-h-0 flex-1 chat-area-bg">
             <div
               key={selectedConversation?.id}
@@ -1555,18 +1569,6 @@ export const ActiveChatPane = memo(function ActiveChatPane({
               }}
             >
               <div ref={loadMoreTriggerRef} className="h-1 w-full" aria-hidden />
-              {messages.length > 0 && (
-                <div className="flex flex-col items-center gap-1 py-1">
-                  <Button type="button" variant="ghost" size="sm" disabled={loadingOlderMessages || historySyncStatus === "requesting"} onClick={() => void handleLoadOlderMessages()}>
-                    {loadingOlderMessages || historySyncStatus === "requesting"
-                      ? "Buscando mensagens anteriores…"
-                      : "Carregar mensagens anteriores"}
-                  </Button>
-                  {historySyncStatus === "requested" && <p role="status" className="text-xs text-muted-foreground">Histórico solicitado; aguardando retorno do WhatsApp.</p>}
-                  {historySyncStatus === "imported" && <p role="status" className="text-xs text-muted-foreground">Novas mensagens históricas foram sincronizadas.</p>}
-                  {historySyncStatus === "error" && <p role="alert" className="text-xs text-destructive">Não foi possível solicitar o histórico. Tente novamente.</p>}
-                </div>
-              )}
               {isDraggingFiles && <p className="text-xs text-muted-foreground">Solte arquivos aqui para anexar.</p>}
 
               {messagesLoadFailed && messages.length > 0 && (

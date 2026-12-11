@@ -65,20 +65,31 @@ function filterOwnSessionConversation(conversations, { sessionId, store } = {}) 
   return conversations.filter((conversation) => !ownPhones.has(getConversationPhone(conversation)));
 }
 
-async function listConversations({ companyId, limit = 50, sessionId, search = '', filter, archived, store }) {
+async function listConversations({ companyId, limit = 50, offset = 0, sessionId, search = '', filter, archived, store }) {
   if (store?.databaseEnabled) {
-    const conversations = await conversationRepository.listConversations(getCompanyId(companyId), limit, {
-      sessionId: sessionId || null,
-      search,
-      filter,
-      archived,
-      strictSession: true,
-    });
-    return filterOwnSessionConversation(conversations, { sessionId, store })
+    const visibleConversations = [];
+    let scanOffset = offset;
+    while (visibleConversations.length < limit) {
+      const batchLimit = limit - visibleConversations.length;
+      const batch = await conversationRepository.listConversations(getCompanyId(companyId), batchLimit, {
+        offset: scanOffset,
+        sessionId: sessionId || null,
+        search,
+        filter,
+        archived,
+        strictSession: true,
+      });
+      scanOffset += batch.length;
+      visibleConversations.push(...filterOwnSessionConversation(batch, { sessionId, store }));
+      if (batch.length < batchLimit) break;
+    }
+    return visibleConversations.slice(0, limit)
       .map((conversation) => conversationRuntimeService.decorateConversation(store, conversation));
   }
 
-  const memChats = filterOwnSessionConversation(messageStore.getChats(), { sessionId, store });
+  const memChats = filterOwnSessionConversation(messageStore.getChats(), { sessionId, store })
+    .sort((a, b) => new Date(b.lastMessageTimestamp || 0) - new Date(a.lastMessageTimestamp || 0))
+    .slice(offset, offset + limit);
 
   return memChats.map((chat) => conversationRuntimeService.decorateConversation(store, {
     assignedAgent: null,

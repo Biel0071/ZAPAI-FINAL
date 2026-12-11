@@ -35,6 +35,14 @@ test('forwards bounded search using verified tenant rather than query or middlew
   assert.equal(calls[0].limit, 100);
 });
 
+test('allows the inbox to request expanded conversation history', async () => {
+  const res = response();
+  await getConversations(request({ limit: '100', offset: '300' }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls[0].limit, 100);
+  assert.equal(calls[0].offset, 300);
+});
+
 test('requires verified tenant and rejects malformed or oversized search', async () => {
   const noAuth = response();
   await getConversations({ ...request(), authTenantId: undefined }, noAuth);

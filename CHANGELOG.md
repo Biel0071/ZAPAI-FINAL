@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - Fichas de pedido não completam valores ou condições ausentes e a finalização automática exige total confirmado e pagamento PIX explícito.
 - Conversas de teste do atendente podem ser salvas e reabertas por empresa, atendente e sessão WhatsApp; não entram no aprendizado de conversas reais.
 - A busca de mensagens antigas do WhatsApp mantém o escopo por empresa e libera a próxima página após a sincronização anterior.
+- A lista do Inbox começa pelas 100 conversas recentes e carrega páginas mais antigas sob demanda ao rolar, sem pré-carregar todo o histórico.
 
 ## Unreleased — evolução do atendimento e controles administrativos
 

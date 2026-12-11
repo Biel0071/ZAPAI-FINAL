@@ -647,12 +647,13 @@ async function updateConversationAfterMessage(conversationId, content, type = 't
 }
 
 async function listConversations(companyId, limit = 50, options = {}) {
+  const offset = Math.max(0, Math.min(2147483647, Math.floor(Number(options?.offset) || 0)));
   const requestedSessionId = options?.sessionId ? String(options.sessionId).trim() : '';
   const search = String(options?.search || '').trim().slice(0, 100);
   const strictSession = options?.strictSession === true;
   const requireMessages = options?.requireMessages === true;
   const filter = options?.filter || (options?.archived ? 'archived' : null);
-  const cacheKey = `${getCacheKey(companyId, limit, requestedSessionId || null)}:${requireMessages ? 'with-messages' : 'all'}:${strictSession ? 'strict' : 'fallback'}:${filter || 'none'}:${encodeURIComponent(search)}`;
+  const cacheKey = `${getCacheKey(companyId, limit, requestedSessionId || null)}:offset:${offset}:${requireMessages ? 'with-messages' : 'all'}:${strictSession ? 'strict' : 'fallback'}:${filter || 'none'}:${encodeURIComponent(search)}`;
 
   if (options.useCache !== false) {
     const cached = readCache(cacheKey);
@@ -701,6 +702,7 @@ async function listConversations(companyId, limit = 50, options = {}) {
     searchClause += ')';
   }
   values.push(limit);
+  values.push(offset);
 
   const result = await query(
     `
@@ -732,7 +734,11 @@ async function listConversations(companyId, limit = 50, options = {}) {
           conv.pinned_at,
           COALESCE(conv.archived, false) as archived,
           conv.archived_at,
-          COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) as last_message_at,
+          COALESCE(
+            conv.last_message_at,
+            (SELECT MAX(COALESCE(m.timestamp, m.created_at)) AT TIME ZONE 'UTC' FROM messages m WHERE m.conversation_id = conv.id),
+            conv.created_at
+          ) as last_message_at,
           COALESCE(lid_map.phone, l.phone, conv.remote_jid) as phone,
           lid_map.phone as mapped_phone,
           COALESCE(NULLIF(l.name, ''), lid_map.phone, conv.remote_jid, 'Contato') as name,
@@ -745,7 +751,7 @@ async function listConversations(companyId, limit = 50, options = {}) {
           conv.company_id,
           COALESCE(conv.remote_jid, l.phone, conv.id::text),
           COALESCE(NULLIF(conv.session_id, ''), 'main'),
-          COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) DESC,
+          last_message_at DESC,
           conv.id DESC
       ),
       filtered AS (
@@ -754,12 +760,9 @@ async function listConversations(companyId, limit = 50, options = {}) {
         ${searchClause}
       )
       SELECT *
-      FROM (
-        (SELECT * FROM filtered ORDER BY is_pinned DESC, last_message_at DESC LIMIT $${values.length})
-        UNION
-        (SELECT * FROM filtered WHERE remote_jid LIKE '%@g.us' OR phone LIKE '%@g.us' ORDER BY is_pinned DESC, last_message_at DESC LIMIT 30)
-      ) combined
-      ORDER BY is_pinned DESC, last_message_at DESC
+      FROM filtered
+      ORDER BY is_pinned DESC, last_message_at DESC, id DESC
+      LIMIT $${values.length - 1} OFFSET $${values.length}
     `,
     values
   );

@@ -73,7 +73,7 @@ import type {
   QuickReplyMediaItem,
 } from "../types";
 
-const CONVERSATIONS_PAGE_SIZE = 250;
+const CONVERSATIONS_PAGE_SIZE = 100;
 const MESSAGE_PAGE_SIZE = 50;
 const MESSAGE_CACHE_TTL_MS = 60_000;
 const DRAFT_TTL_MS = 5 * 60 * 1000;
@@ -83,6 +83,10 @@ const OFFLINE_FALLBACK_SYNC_INTERVAL_MS = 60_000;
 const SOCKET_FORCE_RECONNECT_DEBOUNCE_MS = 15_000;
 
 const EMPTY_MESSAGES_ARRAY: ChatMessage[] = [];
+
+function getConversationPageKey(sessionId: string | null | undefined, filter?: string) {
+  return `${String(sessionId || "all").trim()}:${filter === "archived" ? "archived" : "all"}`;
+}
 
 export function useConversationSearch(query: string, onResults: (rows: Conversation[]) => void) {
   const sessionId = useAppStore((state) => state.activeSessionId) || undefined;
@@ -164,6 +168,10 @@ export function useInboxState() {
   const [conversationSearchQuery, setConversationSearchQuery] = useState("");
   const [activeConversationSearchIndex, setActiveConversationSearchIndex] = useState(0);
   const [loadingConversations, setLoadingConversations] = useState(true);
+  const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
+  const [hasMoreConversations, setHasMoreConversations] = useState(false);
+  const loadingMoreConversationsRef = useRef(false);
+  const conversationPagesRef = useRef(new Map<string, { offset: number; hasMore: boolean }>());
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [historySyncStatus, setHistorySyncStatus] = useState<"idle" | "requesting" | "requested" | "imported" | "error">("idle");
@@ -302,6 +310,8 @@ export function useInboxState() {
 
   // Session management
   const sessions = useAppStore((state) => state.sessions);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   const storeActiveSessionId = useAppStore((state) => state.activeSessionId);
   const setSessions = useCallback((sessionsOrUpdater: SessionInfo[] | ((prev: SessionInfo[]) => SessionInfo[])) => {
     const store = useAppStore.getState();
@@ -1242,11 +1252,17 @@ export function useInboxState() {
           Array.isArray(sessionsData) ? sessionsData : [],
           preferredSessionIdRef.current,
         );
+        conversationPagesRef.current.clear();
         const conversationsData =
           await apiService.getConversations(false, {
             limit: CONVERSATIONS_PAGE_SIZE,
+            offset: 0,
             sessionId: conversationSessionId ?? undefined,
           });
+        const pageKey = getConversationPageKey(conversationSessionId);
+        const hasMore = conversationsData.length === CONVERSATIONS_PAGE_SIZE;
+        conversationPagesRef.current.set(pageKey, { offset: conversationsData.length, hasMore });
+        setHasMoreConversations(hasMore);
         const persistedConversations = filterConversationsForSession(loadPersistedConversations(), conversationSessionId);
         const combinedConversations = [...persistedConversations, ...conversationsData]
           .filter((conversation) => !isOwnSessionConversation(conversation));
@@ -1254,7 +1270,8 @@ export function useInboxState() {
         contactDirectoryRef.current = mergedDirectory;
         persistContactDirectory(mergedDirectory);
 
-        const normalizedConversations = dedupeConversationsByScope(combinedConversations, mergedDirectory);
+        const normalizedConversations = dedupeConversationsByScope(combinedConversations, mergedDirectory)
+          .slice(0, CONVERSATIONS_PAGE_SIZE);
         setConversations(normalizedConversations);
 
         const dbPinnedIds = normalizedConversations
@@ -1313,11 +1330,13 @@ export function useInboxState() {
     const targetSession = storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined;
 
     let cancelled = false;
+    conversationPagesRef.current.clear();
+    setHasMoreConversations(false);
     // Reset open chat and messages immediately to avoid cross-session bleed
     setSelectedConversationId(null);
     setLoadingConversations(true);
 
-    const targetSessionObj = targetSession ? sessions.find(s => s && (s.id === targetSession || s.name === targetSession)) : null;
+    const targetSessionObj = targetSession ? sessionsRef.current.find(s => s && (s.id === targetSession || s.name === targetSession)) : null;
     if (targetSessionObj && !isSessionActive(targetSessionObj)) {
       setConversations([]);
       setLoadingConversations(false);
@@ -1327,11 +1346,16 @@ export function useInboxState() {
     apiService
       .getConversations(true, {
         limit: CONVERSATIONS_PAGE_SIZE,
+        offset: 0,
         sessionId: targetSession,
       })
       .then((data) => {
         if (cancelled) return;
         markBackendOnline();
+        const pageKey = getConversationPageKey(targetSession);
+        const hasMore = data.length === CONVERSATIONS_PAGE_SIZE;
+        conversationPagesRef.current.set(pageKey, { offset: data.length, hasMore });
+        setHasMoreConversations(hasMore);
         const sessionScoped = filterConversationsForSession(data, targetSession);
         const visibleIncoming = sessionScoped.filter((c) => !isOwnSessionConversation(c));
         const mergedDirectory = mergeContactDirectory(contactDirectoryRef.current, visibleIncoming);
@@ -1353,24 +1377,34 @@ export function useInboxState() {
     return () => {
       cancelled = true;
     };
-  }, [storeActiveSessionId, sessions, isOwnSessionConversation, markBackendOnline, setConversations, setSelectedConversationId, refreshConversationCounts]);
+  }, [storeActiveSessionId, isOwnSessionConversation, markBackendOnline, setConversations, setSelectedConversationId, refreshConversationCounts]);
 
-  // Carrega todas as conversas arquivadas completas sob demanda quando a aba "Arquivadas" é ativada
+  // Carrega a primeira página arquivada sob demanda; páginas antigas vêm ao rolar.
   useEffect(() => {
     if (filter !== "archived") return;
     const targetSession = storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined;
+    const pageKey = getConversationPageKey(targetSession, "archived");
+    const existingPage = conversationPagesRef.current.get(pageKey);
+    if (existingPage) {
+      setHasMoreConversations(existingPage.hasMore);
+      return;
+    }
     let cancelled = false;
     setLoadingConversations(true);
 
     apiService
       .getConversations(true, {
-        limit: 1000,
+        limit: CONVERSATIONS_PAGE_SIZE,
+        offset: 0,
         filter: "archived",
         sessionId: targetSession,
       })
       .then((archivedRows) => {
         if (cancelled || !Array.isArray(archivedRows)) return;
         markBackendOnline();
+        const hasMore = archivedRows.length === CONVERSATIONS_PAGE_SIZE;
+        conversationPagesRef.current.set(pageKey, { offset: archivedRows.length, hasMore });
+        setHasMoreConversations(hasMore);
         const sessionScoped = filterConversationsForSession(archivedRows, targetSession);
         const validRows = sessionScoped.filter((c) => !isOwnSessionConversation(c));
 
@@ -1406,6 +1440,14 @@ export function useInboxState() {
       cancelled = true;
     };
   }, [filter, storeActiveSessionId, isOwnSessionConversation, markBackendOnline, setConversations, setArchivedChatIds, refreshConversationCounts]);
+
+  useEffect(() => {
+    const targetSession = filter === "archived"
+      ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
+      : activeSession?.id ?? preferredSessionId ?? undefined;
+    const page = conversationPagesRef.current.get(getConversationPageKey(targetSession, filter));
+    setHasMoreConversations(page?.hasMore ?? false);
+  }, [activeSession?.id, filter, preferredSessionId, storeActiveSessionId]);
 
   const hydrateConversationHistoryForAnalysis = useCallback(async (conversationId: string, seedMessages: ChatMessage[]) => {
     if (!seedMessages.length) return;
@@ -1762,11 +1804,21 @@ export function useInboxState() {
     setLoadingConversations(true);
     setConversationsLoadFailed(false);
     try {
+      const targetSession = filter === "archived"
+        ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
+        : activeSession?.id ?? preferredSessionId ?? undefined;
       const latestConversations = await apiService.getConversations(true, {
         limit: CONVERSATIONS_PAGE_SIZE,
-        sessionId: activeSession?.id ?? preferredSessionId ?? undefined,
+        offset: 0,
+        sessionId: targetSession,
+        filter: filter === "archived" ? "archived" : undefined,
       });
       markBackendOnline();
+      const pageKey = getConversationPageKey(targetSession, filter);
+      const page = conversationPagesRef.current.get(pageKey);
+      const hasMore = page?.hasMore ?? latestConversations.length === CONVERSATIONS_PAGE_SIZE;
+      conversationPagesRef.current.set(pageKey, { offset: page?.offset ?? latestConversations.length, hasMore });
+      setHasMoreConversations(hasMore);
       mergeConversationsSnapshot(latestConversations);
       setError(null);
     } catch {
@@ -1778,7 +1830,45 @@ export function useInboxState() {
     } finally {
       setLoadingConversations(false);
     }
-  }, [activeSession?.id, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, preferredSessionId, showErrorToast, searchQuery, conversationSearch.retry]);
+  }, [activeSession?.id, filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, preferredSessionId, showErrorToast, searchQuery, storeActiveSessionId, conversationSearch.retry]);
+
+  const handleLoadMoreConversations = useCallback(async () => {
+    if (loadingMoreConversationsRef.current) return;
+    const targetSession = filter === "archived"
+      ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
+      : activeSession?.id ?? preferredSessionId ?? undefined;
+    const targetFilter = filter === "archived" ? "archived" : undefined;
+    const pageKey = getConversationPageKey(targetSession, targetFilter);
+    const page = conversationPagesRef.current.get(pageKey);
+    if (!page?.hasMore) return;
+    loadingMoreConversationsRef.current = true;
+    setLoadingMoreConversations(true);
+    try {
+      const olderConversations = await apiService.getConversations(true, {
+        limit: CONVERSATIONS_PAGE_SIZE,
+        offset: page.offset,
+        sessionId: targetSession,
+        filter: targetFilter,
+      });
+      markBackendOnline();
+      const nextPage = {
+        offset: page.offset + olderConversations.length,
+        hasMore: olderConversations.length === CONVERSATIONS_PAGE_SIZE,
+      };
+      conversationPagesRef.current.set(pageKey, nextPage);
+      setHasMoreConversations(nextPage.hasMore);
+      mergeConversationsSnapshot(olderConversations, targetSession ?? null);
+      if (targetFilter === "archived") {
+        setArchivedChatIds((prev) => Array.from(new Set([...prev, ...olderConversations.map((conversation) => String(conversation.id))])));
+      }
+    } catch (err) {
+      markBackendOffline(err);
+      showErrorToast("Não foi possível carregar conversas mais antigas.");
+    } finally {
+      loadingMoreConversationsRef.current = false;
+      setLoadingMoreConversations(false);
+    }
+  }, [activeSession?.id, filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, preferredSessionId, setArchivedChatIds, showErrorToast, storeActiveSessionId]);
 
   const handleRetryMessages = useCallback(async () => {
     if (!selectedConversation?.id) return;
@@ -3706,6 +3796,8 @@ export function useInboxState() {
     conversationSearchQuery, setConversationSearchQuery,
     activeConversationSearchIndex, setActiveConversationSearchIndex,
     loadingConversations: loadingConversations || conversationSearch.loading,
+    loadingMoreConversations,
+    hasMoreConversations,
     loadingMessages,
     loadingOlderMessages,
     historySyncStatus,
@@ -3806,6 +3898,7 @@ export function useInboxState() {
     refreshSessions,
     loadConversationMessages,
     handleRetryConversations,
+    handleLoadMoreConversations,
     handleRetryMessages,
     handleLoadOlderMessages,
     applyPendingBackgroundUpdates,

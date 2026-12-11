@@ -1408,7 +1408,7 @@ export const apiService = {
     return { connected: false, lastUpdate: Date.now() };
   },
 
-  async getConversations(forceRefresh = false, options?: { limit?: number; sessionId?: string; search?: string; filter?: string }) {
+  async getConversations(forceRefresh = false, options?: { limit?: number; offset?: number; sessionId?: string; search?: string; filter?: string }) {
     const authScope = getRequestAuthScope();
     const normalizedSessionId = String(options?.sessionId ?? "").trim();
     const normalizedSearch = String(options?.search ?? "").trim();
@@ -1416,6 +1416,7 @@ export const apiService = {
     const cacheKey = [
       "conversations",
       options?.limit ? `limit:${options.limit}` : "",
+      Number.isFinite(options?.offset) ? `offset:${options?.offset}` : "",
       normalizedSessionId ? `session:${normalizedSessionId}` : "",
       normalizedSearch ? `search:${encodeURIComponent(normalizedSearch)}` : "",
       normalizedFilter ? `filter:${normalizedFilter}` : "",
@@ -1427,6 +1428,7 @@ export const apiService = {
 
     const endpoints = [withQuery("/api/conversations", {
       limit: options?.limit,
+      offset: options?.offset,
       sessionId: normalizedSessionId,
       search: normalizedSearch,
       filter: normalizedFilter || undefined,

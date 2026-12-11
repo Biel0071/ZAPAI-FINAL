@@ -719,7 +719,10 @@ export default function Inbox() {
               conversationCounts={state.conversationCounts}
               conversationsLoadFailed={state.conversationsLoadFailed}
               loadingConversations={state.loadingConversations}
+              loadingMoreConversations={state.loadingMoreConversations}
+              hasMoreConversations={state.hasMoreConversations}
               handleRetryConversations={state.handleRetryConversations}
+              handleLoadMoreConversations={state.handleLoadMoreConversations}
               conversationListHeight={state.conversationListHeight}
               conversationRowData={conversationRowData}
               activeSession={state.activeSession}
