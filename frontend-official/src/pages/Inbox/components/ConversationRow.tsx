@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, memo } from "react";
+import type { CSSProperties } from "react";
 import type { RowComponentProps } from "react-window";
 import {
   Star,
@@ -79,9 +80,16 @@ export interface ConversationRowData {
 
 const BUSINESS_TAG_OPTIONS = ["Novo Lead", "Cliente", "Orçamento", "Venda", "Suporte", "VIP", "Urgente"] as const;
 
-export const ConversationRow = memo(function ConversationRow(props: RowComponentProps<ConversationRowData>) {
+type ConversationRowProps = RowComponentProps<ConversationRowData> | {
+  index: number;
+  style: CSSProperties;
+  data: ConversationRowData;
+  isScrolling?: boolean;
+};
+
+export const ConversationRow = memo(function ConversationRow(props: ConversationRowProps) {
   const { index, style } = props;
-  const data: ConversationRowData = ((props as any).data || props) as ConversationRowData;
+  const data: ConversationRowData = "data" in props ? props.data : props;
   const {
     conversations = [],
     conversationControls = {},
@@ -385,7 +393,9 @@ export const ConversationRow = memo(function ConversationRow(props: RowComponent
                 <PushPin weight="fill" className="h-3.5 w-3.5 text-amber-400 shrink-0" />
               )}
               {isMuted && (
-                <BellSimpleSlash className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0" title="Silenciado" />
+                <span title="Silenciado" aria-label="Silenciado">
+                  <BellSimpleSlash className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0" />
+                </span>
               )}
               <span className="text-[10px] text-muted-foreground/70 font-medium tabular-nums">
                 {formatConversationTimestamp((conversation as any).lastMessageAt || (conversation as any).lastInteractionAt || (conversation as any).timestamp || conversation.updatedAt)}

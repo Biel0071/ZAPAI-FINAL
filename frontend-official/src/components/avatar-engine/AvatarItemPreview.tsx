@@ -1,6 +1,7 @@
 import React from "react";
 import { cn } from "@/core/lib/utils";
 import { ZaiAvatarRenderer } from "./ZaiAvatarRenderer";
+import type { BodyType } from "./AvatarDefinition";
 
 export type AvatarPreviewFocus =
   | "hair"
@@ -13,7 +14,7 @@ export type AvatarPreviewFocus =
 export interface AvatarItemPreviewProps {
   spriteRef?: string;
   itemId?: string;
-  gender?: "male" | "female";
+  gender?: BodyType;
   focus?: AvatarPreviewFocus;
   title?: string;
   accentColor?: string;

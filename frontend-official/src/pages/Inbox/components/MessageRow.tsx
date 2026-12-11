@@ -46,6 +46,7 @@ import {
   logInboxDebug,
   formatPlaybackTime,
   formatTime,
+  formatPhoneNumber,
 } from "../utils";
 
 interface ParsedCatalogItem {
@@ -226,7 +227,7 @@ function parseDisparoCard(text: string, message: ChatMessage): ParsedDisparoItem
     currentStep: Number(currentStep) || 1,
     status: "Enviado no WhatsApp",
     previewText: previewText.replace(/\[DISPARO[^\]]*\]/gi, "").trim(),
-    dispatchedAt: message.timestamp || message.createdAt,
+    dispatchedAt: String(message.timestamp || message.createdAt),
   };
 }
 
@@ -626,7 +627,7 @@ export const MessageRow = memo(function MessageRow({
                       <button
                         type="button"
                         disabled={isTranscribing}
-                        onClick={handleTranscribe}
+                        onClick={() => void handleTranscribe()}
                         className="flex items-center justify-center gap-1.5 rounded-full border border-blue-500/50 bg-blue-500/10 px-4 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 transition-all hover:bg-blue-500/20 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-50"
                       >
                         <span className="text-xs">Mic</span>

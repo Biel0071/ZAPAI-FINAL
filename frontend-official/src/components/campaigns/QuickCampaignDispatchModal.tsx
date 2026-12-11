@@ -25,9 +25,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { apiService } from "@/core/services/apiService";
 import { notify } from "@/core/services/notifyService";
-import { formatPhoneNumber } from "@/pages/Inbox/utils";
 import { useNavigate } from "react-router-dom";
 import { cn } from "@/core/lib/utils";
+import { formatPhoneNumber } from "@/pages/Inbox/utils";
 
 export interface QuickCampaignContact {
   id?: string;
@@ -173,32 +173,10 @@ export function QuickCampaignDispatchModal({
       } else {
         // Disparar mensagem avulsa com simulação humanizada
         await apiService.sendMessage({
-          to: targetPhone,
-          content: customText.trim(),
-          sessionId: session,
-          simulatedTyping: cadence === "human",
-          typingDelayMs: cadence === "human" ? 6000 : 1000,
-        });
-      }
-
-      // Save formatted disparo card message to conversation database
-      try {
-        await apiService.createMessage({
-          conversationId: contact.id,
           phone: targetPhone,
-          text: `[DISPARO REALIZADO]\n📢 Fluxo: ${flowName}\n🛡️ Modo: ${cadenceLabel}\n📱 Destinatário: ${contact.name} (${formatPhoneNumber(targetPhone)})\n⏱️ Etapas: ${resolvedSteps.length} etapa(s)\n━━━━━━━━━━━━━━━━━━━━\n${previewText}`,
-          content: `[DISPARO REALIZADO]\n📢 Fluxo: ${flowName}\n🛡️ Modo: ${cadenceLabel}\n📱 Destinatário: ${contact.name} (${formatPhoneNumber(targetPhone)})\n⏱️ Etapas: ${resolvedSteps.length} etapa(s)\n━━━━━━━━━━━━━━━━━━━━\n${previewText}`,
-          direction: "outgoing",
-          fromMe: true,
-          sender: "campaign",
-          type: "disparo",
-          status: "sent",
+          text: customText.trim(),
           sessionId: session,
-          analysis_json: disparoData,
-          metadata: disparoData,
-        } as any);
-      } catch (saveErr) {
-        console.warn("[QuickCampaignDispatchModal] Failed to persist message record:", saveErr);
+        });
       }
 
       notify.success(`Disparo iniciado com sucesso para ${contact.name}!`);

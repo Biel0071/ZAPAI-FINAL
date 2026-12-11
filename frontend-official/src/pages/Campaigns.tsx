@@ -1034,6 +1034,7 @@ export default function Campaigns() {
           warmupDelayMultiplier: Number(warmupDelayMultiplier) || 1,
           dailyLimit: dailyLimit ? Number(dailyLimit) : null,
           hourlyLimit: hourlyLimit ? Number(hourlyLimit) : null,
+          allowOutsideHours: false,
         },
         queue: {
           total: selectedContacts.length,
@@ -3999,6 +4000,10 @@ listSection={
                       ...targetCampaign,
                       status: "scheduled",
                       settings: {
+                        intervalSeconds: Number(targetCampaign.settings?.intervalSeconds) || 12,
+                        pauseEvery: Number(targetCampaign.settings?.pauseEvery) || 20,
+                        pauseSeconds: Number(targetCampaign.settings?.pauseSeconds) || 60,
+                        typingDelaySeconds: Number(targetCampaign.settings?.typingDelaySeconds) || 3,
                         ...(targetCampaign.settings || {}),
                         startAt: suggestedDate.toISOString(),
                       },
@@ -4029,6 +4034,10 @@ listSection={
                     await apiService.updateCampaign(campaignId, {
                       ...targetCampaign,
                       settings: {
+                        intervalSeconds: Number(targetCampaign.settings?.intervalSeconds) || 12,
+                        pauseEvery: Number(targetCampaign.settings?.pauseEvery) || 20,
+                        pauseSeconds: Number(targetCampaign.settings?.pauseSeconds) || 60,
+                        typingDelaySeconds: Number(targetCampaign.settings?.typingDelaySeconds) || 3,
                         ...(targetCampaign.settings || {}),
                         allowOutsideHours: true,
                       },

@@ -54,6 +54,7 @@ import { EXAMPLE_ATTENDANTS } from "@/components/attendants/exampleAttendants";
 import { Pagination } from "@/components/ui/pagination";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   Select,
   SelectContent,
@@ -1564,7 +1565,7 @@ export default function AttendantsPage() {
                 renderStyle={resolvedInlineAvatar.renderStyle || "chibi_25d"}
                 state={
                   isAgentActive && studioMovement3D === "idle" && !isStudioDragging
-                    ? previewPresence?.state === "TYPING" || previewPresence?.state === "TALKING"
+                    ? previewPresence?.state === "TYPING"
                       ? previewPresence.state
                       : "WORKING"
                     : "WAITING"

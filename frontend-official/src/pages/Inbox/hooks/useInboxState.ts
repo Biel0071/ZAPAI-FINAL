@@ -3104,7 +3104,7 @@ export function useInboxState() {
     }
   }, [selectedConversation, toast, showErrorToast, setConversations]);
 
-  const persistConversationMetadata = useCallback(async (conversationId: string, payload: { tags?: string[]; funnel_stage?: string; notes?: string; is_pinned?: boolean; pinned?: boolean; status?: string; archived?: boolean }) => {
+  const persistConversationMetadata = useCallback(async (conversationId: string, payload: { tags?: string[]; funnel_stage?: string; notes?: string; is_pinned?: boolean; pinned?: boolean; status?: string; archived?: boolean; unread_count?: number }) => {
     try {
       await apiService.patchConversation(conversationId, payload);
       return true;
@@ -3272,7 +3272,7 @@ export function useInboxState() {
           : c
       )
     );
-    void persistConversationMetadata(conversationId, { unread_count: nextUnread, unreadCount: nextUnread });
+    void persistConversationMetadata(conversationId, { unread_count: nextUnread });
     toast({ title: nextUnread > 0 ? "Conversa marcada como não lida." : "Conversa marcada como lida." });
   }, [persistConversationMetadata, setConversations, toast]);
 

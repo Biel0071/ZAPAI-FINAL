@@ -406,15 +406,10 @@ describe("Comprehensive Attendants Frontend Simulation & Render Validation", () 
         <TooltipProvider>
           <MemoryRouter>
             <AgentTab
-              agentsList={ALL_ARCHETYPE_AGENTS as any}
+              agents={ALL_ARCHETYPE_AGENTS as any}
               selectedAgentKey="joao"
               onSelectAgent={onSelectAgent}
               onOpenCustomizer={onOpenCustomizer}
-              objective="suporte"
-              tone="consultative"
-              temperature={0.4}
-              responseStyle="detailed"
-              customInstructions="Instruções específicas para o João"
             />
           </MemoryRouter>
         </TooltipProvider>
@@ -490,14 +485,14 @@ describe("Comprehensive Attendants Frontend Simulation & Render Validation", () 
       root?.render(
         <TooltipProvider>
           <MemoryRouter>
-            <SidebarPanel
-              isOpen={true}
-              onClose={vi.fn()}
-              selectedConversation={mockConversation as any}
-              aiAgents={ALL_ARCHETYPE_AGENTS as any}
-              loadingAgents={false}
-              handleSetConversationAgent={handleSetConversationAgent}
-            />
+            <SidebarPanel {...({
+              isOpen: true,
+              onClose: vi.fn(),
+              selectedConversation: mockConversation,
+              aiAgents: ALL_ARCHETYPE_AGENTS,
+              loadingAgents: false,
+              handleSetConversationAgent,
+            } as any)} />
           </MemoryRouter>
         </TooltipProvider>
       );

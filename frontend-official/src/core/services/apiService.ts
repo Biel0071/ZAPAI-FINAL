@@ -92,7 +92,7 @@ export interface Conversation {
   updatedAt: string;
   phone: string;
   unread?: number;
-  status?: "online" | "offline" | "typing" | "open" | "archived";
+  status?: string;
   tags?: string[];
   whatsappLabels?: string[];
   isAI?: boolean;
@@ -105,6 +105,8 @@ export interface Conversation {
   summary?: string;
   notes?: string;
   funnel_stage?: string;
+  funnelStage?: string;
+  unread_count?: number;
   controlMode?: string;
   humanActive?: boolean;
   assignedAgentName?: string;
@@ -123,6 +125,10 @@ export interface Conversation {
 
 export interface ChatMessage {
   id: string;
+  type?: string;
+  text?: string;
+  phone?: string;
+  sessionId?: string;
   conversationId?: string;
   chatId?: string;
   content: string;
@@ -163,6 +169,7 @@ export interface Contact {
   phone: string;
   status: string;
   updatedAt?: string;
+  createdAt?: string;
   remoteJid?: string;
   lid?: string;
   isGroup?: boolean;
@@ -198,6 +205,7 @@ export interface MetricsSummary {
   newLeads?: number;
   leads?: number;
   aiMemories?: number;
+  tokensToday?: number;
 }
 
 export interface AIAutomationScope {
@@ -307,6 +315,7 @@ export interface CampaignMessage {
   mediaPath?: string | null;
   fileName?: string | null;
   mimetype?: string | null;
+  transcription?: string | null;
   ptt?: boolean;
   delaySeconds?: number;
 }
@@ -324,6 +333,7 @@ export interface CampaignSettings {
   warmupDelayMultiplier?: number;
   dailyLimit?: number | null;
   hourlyLimit?: number | null;
+  allowOutsideHours?: boolean;
   randomDelayMin?: number | null;
   randomDelayMax?: number | null;
 }
@@ -2798,7 +2808,7 @@ export const apiService = {
     conversationId?: string;
     sessionId?: string;
   }) {
-    return request<{ success: boolean; whatsappMessageId?: string; product?: any; results?: any[] }>({
+    return request<{ success: boolean; error?: string; whatsappMessageId?: string; product?: any; results?: any[] }>({
       endpoint: "/api/commerce/send-product",
       method: "POST",
       body: payload,

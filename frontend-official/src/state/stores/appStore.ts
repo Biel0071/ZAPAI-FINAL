@@ -399,6 +399,8 @@ export type SessionItem = {
   isBanned?: boolean;
   id: string;
   name: string;
+  sessionId?: string;
+  connected?: boolean;
   phone?: string | null;
   profilePicture?: string | null;
   pushName?: string | null;

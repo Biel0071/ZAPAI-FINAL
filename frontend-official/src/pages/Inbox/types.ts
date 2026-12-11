@@ -93,6 +93,7 @@ export interface QuickReplyItem {
   title: string;
   category: string;
   text: string;
+  mediaUrl?: string | null;
   favorite?: boolean;
   items?: QuickReplyMediaItem[];
   tags?: string[];

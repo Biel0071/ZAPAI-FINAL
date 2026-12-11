@@ -40,6 +40,7 @@ import {
   Cell,
 } from "recharts";
 import type { AnalyticsLovableViewModel } from "@/core/adapters/lovable/analyticsAdapter";
+import { cn } from "@/core/lib/utils";
 
 import { apiService } from "@/core/services/apiService";
 

@@ -594,9 +594,9 @@ export const ActiveChatPane = memo(function ActiveChatPane({
     if (product.id === 'catalog_root') {
       try {
         await handleSendMessage(formattedMessage || `https://wa.me/c/553193672075`);
-        toast.success('Catálogo enviado no chat!');
+        toast({ title: 'Catálogo enviado no chat!' });
       } catch (e: any) {
-        toast.error('Erro ao enviar catálogo');
+        toast({ title: 'Erro ao enviar catálogo', variant: 'destructive' });
       }
       return;
     }
@@ -625,16 +625,14 @@ export const ActiveChatPane = memo(function ActiveChatPane({
       });
 
       if (res?.success) {
-        toast.success(`"${product.name || 'Produto'}" enviado como produto oficial no WhatsApp!`);
+        toast({ title: `"${product.name || 'Produto'}" enviado como produto oficial no WhatsApp!` });
         return;
       } else {
         throw new Error(res?.error || 'Erro ao processar produto');
       }
     } catch (commerceErr: any) {
       console.error('[handleSendProductMessage] Direct native commerce dispatch failed:', commerceErr);
-      toast.error('Erro ao enviar produto comercial', {
-        description: commerceErr?.message || 'Verifique a conexão do WhatsApp.',
-      });
+      toast({ title: 'Erro ao enviar produto comercial', description: commerceErr?.message || 'Verifique a conexão do WhatsApp.', variant: 'destructive' });
     }
   };
 
@@ -649,10 +647,10 @@ export const ActiveChatPane = memo(function ActiveChatPane({
         sessionId: selectedConversation.sessionId || 'main',
       });
       if (res?.success) {
-        toast.success(`${products.length} produtos enviados no chat!`);
+        toast({ title: `${products.length} produtos enviados no chat!` });
       }
     } catch (err: any) {
-      toast.error('Falha ao enviar produtos', { description: err?.message });
+      toast({ title: 'Falha ao enviar produtos', description: err?.message, variant: 'destructive' });
     }
   };
 

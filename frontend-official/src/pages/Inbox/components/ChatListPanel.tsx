@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useMemo, useCallback, memo } from "react";
+import type { ReactElement } from "react";
 import { Check, ChatCircleDots, Star, CaretRight, CaretLeft, Plus, Trash, Robot, Microphone } from "@phosphor-icons/react";
 import { List } from "react-window";
 import type { RowComponentProps } from "react-window";
@@ -27,8 +28,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/core/lib/utils";
 import type { Conversation, SessionInfo } from "@/core/services/apiService";
+import type { ConversationFunnelState } from "../utils";
 import { ConversationRow } from "./ConversationRow";
 import type { ConversationRowData } from "./ConversationRow";
+
+const ConversationListRow = (props: RowComponentProps<ConversationRowData>): ReactElement => <ConversationRow {...props} />;
 import {
   isSessionActive,
   getTagColor,
@@ -53,8 +57,8 @@ interface ChatListPanelProps {
   setSelectedChatIds: (ids: string[]) => void;
   filter: string;
   setFilter: (val: string) => void;
-  funnelFilter?: string;
-  setFunnelFilter?: (val: string) => void;
+  funnelFilter?: ConversationFunnelState;
+  setFunnelFilter?: React.Dispatch<React.SetStateAction<ConversationFunnelState>>;
   filteredConversations: Conversation[];
   allConversations?: Conversation[];
   conversationCounts?: { total: number; active: number; archived: number; unread: number; ai_active: number } | null;
@@ -84,7 +88,14 @@ const BUSINESS_TAG_OPTIONS = ["Novo Lead", "Cliente", "Orçamento", "Venda", "Su
 const CONVERSATION_ROW_HEIGHT = 72;
 const COLLAPSED_ROW_HEIGHT = 64;
 
-export const CollapsedConversationRow = memo(function CollapsedConversationRow(props: RowComponentProps<ConversationRowData>) {
+type CollapsedConversationRowProps = RowComponentProps<ConversationRowData> | {
+  index: number;
+  style: React.CSSProperties;
+  data: ConversationRowData;
+  isScrolling?: boolean;
+};
+
+export const CollapsedConversationRow = memo(function CollapsedConversationRow(props: CollapsedConversationRowProps) {
   const { index, style } = props;
   const data: ConversationRowData = ((props as any).data || props) as ConversationRowData;
   const {
@@ -321,7 +332,7 @@ export const CollapsedConversationRow = memo(function CollapsedConversationRow(p
                   )}
                   {/* Lead Funnel status badge */}
                   <div className="flex items-center gap-1.5 pt-0.5">
-                    <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full", leadStatus.badgeClass || "bg-muted text-muted-foreground")}>
+                    <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full border", leadStatus.badgeBg, leadStatus.badgeText, leadStatus.badgeBorder)}>
                       {leadStatus.label}
                     </span>
                     <span className={cn("text-[10px] px-1.5 py-0.5 rounded-md font-medium", aiEnabled ? "bg-emerald-500/15 text-emerald-400" : "bg-muted text-muted-foreground")}>
@@ -373,6 +384,8 @@ export const CollapsedConversationRow = memo(function CollapsedConversationRow(p
     </div>
   );
 });
+
+const CollapsedConversationListRow = (props: RowComponentProps<ConversationRowData>): ReactElement => <CollapsedConversationRow {...props} />;
 
 export const ChatListPanel = memo(function ChatListPanel({
   isCollapsed = false,
@@ -595,7 +608,7 @@ export const ChatListPanel = memo(function ChatListPanel({
             </div>
           ) : (
             <List
-              rowComponent={CollapsedConversationRow}
+              rowComponent={CollapsedConversationListRow}
               rowCount={filteredConversations.length}
               rowHeight={COLLAPSED_ROW_HEIGHT}
               rowProps={conversationRowData}
@@ -963,7 +976,7 @@ export const ChatListPanel = memo(function ChatListPanel({
           )
         ) : (
           <List
-            rowComponent={ConversationRow}
+            rowComponent={ConversationListRow}
             rowCount={filteredConversations.length}
             rowHeight={CONVERSATION_ROW_HEIGHT}
             rowProps={conversationRowData}

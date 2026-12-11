@@ -86,6 +86,7 @@ export interface ModularAvatarConfig {
 export interface AgentAvatarConfig {
   id?: string;
   agentId: string;
+  name?: string;
   storeId?: string;
   body: BodyType;
   base?: "female" | "male";
