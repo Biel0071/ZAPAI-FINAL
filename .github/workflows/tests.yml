@@ -31,6 +31,10 @@ jobs:
         working-directory: ./frontend-official
         run: npm run build
 
+      - name: Install Backend Dependencies
+        working-directory: ./backend
+        run: npm ci
+
       - name: Run Frontend Unit Tests
         working-directory: ./frontend-official
         run: npm run test
@@ -43,6 +47,3 @@ jobs:
         working-directory: ./frontend-official
         run: npm run test-ui
 
-      - name: Install Backend Dependencies
-        working-directory: ./backend
-        run: npm ci
