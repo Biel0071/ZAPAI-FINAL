@@ -1,10 +1,13 @@
 import { chromium, type FullConfig } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
 async function globalSetup(config: FullConfig) {
   const { baseURL } = config.projects[0].use;
-  const authDir = path.resolve(__dirname, '.auth');
+  const authDir = path.resolve(currentDir, '.auth');
   const authFile = path.join(authDir, 'user.json');
 
   if (!fs.existsSync(authDir)) {
