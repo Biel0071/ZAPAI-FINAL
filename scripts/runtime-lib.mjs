@@ -187,10 +187,15 @@ export function getListeningPorts() {
       .filter((item) => Number.isFinite(item.port) && Number.isFinite(item.pid));
   }
 
-  const raw = execSync("lsof -nP -iTCP -sTCP:LISTEN", {
-    cwd: repoRoot,
-    encoding: "utf8",
-  });
+  let raw = "";
+  try {
+    raw = execSync("lsof -nP -iTCP -sTCP:LISTEN", {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+  } catch {
+    return [];
+  }
 
   return raw
     .split(/\r?\n/)
