@@ -15,7 +15,8 @@
     "audit:production": "node scripts/audit-production-data.js",
     "cleanup:dry-run": "node scripts/safe-cleanup-production.js",
     "cleanup:execute": "node -e \"process.env.ALLOW_PRODUCTION_CLEANUP='true'; require('./scripts/safe-cleanup-production')\"",
-    "db:maintain": "node scripts/db-performance-maintenance.js"
+    "db:maintain": "node scripts/db-performance-maintenance.js",
+    "test:plan-regressions": "node --test --test-reporter=dot tests/adminUserInvite.test.js tests/agentEvolutionLearningScope.test.js tests/aiPromptTenant.test.js tests/aiTestSessionService.test.js tests/campaignSafety.test.js tests/conversationHistorySyncTenant.test.js tests/conversationSearch.test.js tests/conversationSearchApi.test.js tests/conversationServicePaging.test.js tests/featurePermission.test.js tests/freightPricing.test.js tests/historyBootstrap.test.js tests/messagingConsent.test.js tests/outboundApiTenant.test.js tests/outboundQueueAcceptance.test.js tests/zaiAssistantSecurity.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "6.7.23",

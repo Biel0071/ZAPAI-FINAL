@@ -40,8 +40,8 @@ jobs:
       - name: Build frontend
         run: npm run build --prefix frontend-official
 
-      - name: Test conversation and history APIs
-        run: node --test backend/tests/outboundApiTenant.test.js backend/tests/historyBootstrap.test.js
+      - name: Test backend plan regressions
+        run: npm run test:plan-regressions --prefix backend
 
       - name: Package verified frontend
         run: tar -czf frontend.tar.gz -C frontend-official/dist .

@@ -64,6 +64,9 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
+      - name: Run Backend Plan Regression Tests
+        run: npm run test:plan-regressions --prefix backend
+
       - name: Install root runtime and visual test dependencies
         run: npm ci
 
