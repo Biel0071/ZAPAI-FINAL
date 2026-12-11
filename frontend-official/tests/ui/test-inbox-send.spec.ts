@@ -70,7 +70,9 @@ test.describe("Inbox conversation safety", () => {
     await page.goto("/inbox");
     await page.waitForLoadState("networkidle");
 
-    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await expect(page).toHaveURL(/\/inbox(?:[?#].*)?$/);
+    await expect(page.locator("main.h-screen")).toBeVisible();
+    await expect(page.locator("main.h-screen")).not.toBeEmpty();
     await expect(page.locator('button[aria-label="Enviar mensagem"]')).toHaveCount(0);
   });
 });

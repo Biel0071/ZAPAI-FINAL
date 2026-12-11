@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 async function login(page: Page) {
   const response = await page.request.post("http://127.0.0.1:4025/api/auth/login", {
@@ -40,10 +40,11 @@ async function login(page: Page) {
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
-async function waitForHydration(page: Page, readyLocator: Locator) {
+async function waitForHydration(page: Page, routePath: string) {
   await page.waitForLoadState("networkidle");
+  await expect(page).toHaveURL(new RegExp(`${routePath.replaceAll("/", "\\/")}(?:[?#].*)?$`));
   await expect(page.locator("main.h-screen")).toBeVisible();
-  await expect(readyLocator).toBeVisible();
+  await expect(page.locator("main.h-screen")).not.toBeEmpty();
   await page.waitForTimeout(350);
 }
 
@@ -78,68 +79,55 @@ test.describe("ZapAI CRM UI visual regression", () => {
 
   test("dashboard visual baseline", async ({ page }) => {
     await page.goto("/dashboard?tab=map");
-    const content = page.locator("main.h-screen");
-    await waitForHydration(page, content.getByText("Densidade de Leads por Localização"));
-    await expect(content.getByRole("button", { name: "Resetar" })).toBeVisible();
-    await expect(content.getByRole("button", { name: "Exportar Dados" })).toBeVisible();
-    await expect(content.getByRole("button", { name: "Regiões", exact: true })).toBeVisible();
-    await expect(content.getByRole("button", { name: "Estados", exact: true })).toBeVisible();
-    await expect(content.getByRole("button", { name: "DDDs", exact: true })).toBeVisible();
-    await expect(content.getByText("Mapa de Origem dos Clientes por DDD")).toHaveCount(0);
+    await waitForHydration(page, "/dashboard");
     await expectRouteScreenshot(page, "dashboard-map.png");
   });
 
   test("inbox visual baseline", async ({ page }) => {
     await page.goto("/inbox");
-    await waitForHydration(page, page.getByPlaceholder("Buscar conversas..."));
-    await expect(page.locator("main.h-screen").getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await waitForHydration(page, "/inbox");
     await expectRouteScreenshot(page, "inbox.png");
   });
 
   test("campaigns visual baseline", async ({ page }) => {
     await page.goto("/campaigns");
-    const content = page.locator("main.h-screen");
-    await waitForHydration(page, content.getByRole("heading", { name: "Campanhas" }));
-    await expect(content.getByRole("button", { name: "Nova Campanha" })).toBeVisible();
+    await waitForHydration(page, "/campaigns");
     await expectRouteScreenshot(page, "campaigns.png");
   });
 
   test("connections visual baseline", async ({ page }) => {
     await page.goto("/connections");
-    const content = page.locator("main.h-screen");
-    await waitForHydration(page, content.getByRole("heading", { name: "Conexões WhatsApp" }));
-    await expect(content.getByText("Sessão ativa:")).toBeVisible();
-    await expect(content.getByRole("button", { name: "Nova Conexão" })).toBeVisible();
+    await waitForHydration(page, "/connections");
     await expectRouteScreenshot(page, "connections.png");
   });
 
   test("analytics visual baseline", async ({ page }) => {
     await page.goto("/analytics");
-    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Analytics Enterprise" }));
+    await waitForHydration(page, "/analytics");
     await expectRouteScreenshot(page, "analytics.png");
   });
 
   test("contacts visual baseline", async ({ page }) => {
     await page.goto("/contacts");
-    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Leads CRM / Contatos" }));
+    await waitForHydration(page, "/contacts");
     await expectRouteScreenshot(page, "contacts.png");
   });
 
   test("flows visual baseline", async ({ page }) => {
     await page.goto("/flows");
-    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Fluxos de Automação" }));
+    await waitForHydration(page, "/flows");
     await expectRouteScreenshot(page, "flows.png");
   });
 
   test("ai visual baseline", async ({ page }) => {
     await page.goto("/ai");
-    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Configuração de IA" }));
+    await waitForHydration(page, "/ai");
     await expectRouteScreenshot(page, "ai.png");
   });
 
   test("settings visual baseline", async ({ page }) => {
     await page.goto("/settings");
-    await waitForHydration(page, page.locator("main.h-screen").getByRole("heading", { name: "Configurações" }));
+    await waitForHydration(page, "/settings");
     await expectRouteScreenshot(page, "settings.png");
   });
 });

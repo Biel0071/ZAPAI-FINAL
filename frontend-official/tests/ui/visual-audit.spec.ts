@@ -422,7 +422,7 @@ test("captures every canonical route, tab, theme, and viewport with sanitized re
         await page.getByRole("button", { name: /Estúdio Avançado/i }).click({ timeout: 10_000 });
         const dialog = page.getByRole("dialog");
         await dialog.getByText("ZAI Avatar Studio").waitFor({ state: "visible", timeout: 10_000 });
-        const layeredAvatar = dialog.locator('svg[viewBox="0 0 140 238"]');
+        const layeredAvatar = dialog.locator('[data-avatar-preview-focal-x] [data-avatar-gender] svg[viewBox="0 0 140 238"]');
         await expect(layeredAvatar).toBeVisible();
         await page.getByRole("tab", { name: /Cabelo/i }).click();
         await dialog.locator('[data-avatar-item="hair_03"]').first().click();
