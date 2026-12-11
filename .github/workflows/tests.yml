@@ -33,6 +33,7 @@ jobs:
       POSTGRES_PASSWORD: zapai_ci_password
       POSTGRES_DB: zapai_crm
       DATABASE_URL: postgresql://zapai:zapai_ci_password@127.0.0.1:5432/zapai_crm
+      DB_RUN_MIGRATIONS_ON_BOOT: "true"
       AUTH_DEFAULT_USERNAME: zapadmin
       AUTH_DEFAULT_PASSWORD: zapadmin123
       REDIS_HOST: 127.0.0.1
@@ -61,6 +62,9 @@ jobs:
 
       - name: Install Backend Dependencies
         working-directory: ./backend
+        run: npm ci
+
+      - name: Install root runtime and visual test dependencies
         run: npm ci
 
       - name: Start app for UI tests
