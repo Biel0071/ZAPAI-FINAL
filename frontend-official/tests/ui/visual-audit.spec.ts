@@ -255,7 +255,7 @@ async function installReadOnlyMocks(context: BrowserContext, fixture?: AuditRout
 async function openAuditRoute(page: Page, baseURL: string, route: AuditRoute, viewport: typeof VIEWPORTS[number]) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await page.goto(new URL(route.path, baseURL).toString(), { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(auditPageReady, undefined, { timeout: 60_000 }).catch(() => undefined);
+  await page.waitForFunction(auditPageReady, undefined, { timeout: 15_000 }).catch(() => undefined);
 
   let tabSelected = true;
   if (route.tabText) {
@@ -277,7 +277,6 @@ async function captureState(page: Page, viewport: typeof VIEWPORTS[number], tabS
     window.scrollTo(0, 0);
     document.querySelectorAll("main").forEach((main) => main.scrollTo(0, 0));
   });
-  await page.waitForFunction(auditPageReady, undefined, { timeout: 10_000 }).catch(() => undefined);
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.addStyleTag({
     content: "*,*::before,*::after{animation-duration:0s!important;transition-duration:0s!important;caret-color:transparent!important}",
