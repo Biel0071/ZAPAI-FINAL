@@ -40,8 +40,8 @@ if (!host || !/^[A-Za-z0-9.-]+$/.test(host)) {
 if (!username || !/^[A-Za-z0-9._-]+$/.test(username)) {
   fail('Set VPS_USERNAME to the authorized SSH account.');
 }
-if (!/^\/[A-Za-z0-9/_-]+$/.test(appRoot)) {
-  fail('ZAPAI_ROOT must be an absolute path containing only letters, digits, /, _ or -.');
+if (appRoot !== '/opt/zapai') {
+  fail('ZAPAI_ROOT must match the configured VPS deployment path.');
 }
 if (keyPath && !fs.existsSync(keyPath)) {
   fail('VPS_SSH_KEY_PATH does not point to an existing SSH key file.');
@@ -66,7 +66,7 @@ if (archiveCheck.status !== 0 || !archiveCheck.stdout.split(/\r?\n/).some(entry 
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes'];
 if (keyPath) sshOptions.push('-i', keyPath);
 const target = `${username}@${host}`;
-const remoteArtifact = `${appRoot}/releases/frontend-${ref}.tar.gz`;
+const remoteArtifact = `/tmp/zapai-frontend-${ref}.tar.gz`;
 
 function run(command, args) {
   const result = spawnSync(command, args, {
@@ -84,7 +84,7 @@ function run(command, args) {
 run('ssh', [
   ...sshOptions,
   target,
-  `mkdir -p '${appRoot}/releases' && cd '${appRoot}' && git fetch origin main`,
+  `sudo -n /usr/local/sbin/zapai-deploy fetch ${ref}`,
 ]);
 run('scp', [
   ...sshOptions,
@@ -94,5 +94,5 @@ run('scp', [
 run('ssh', [
   ...sshOptions,
   target,
-  `cd '${appRoot}' && bash ops/deploy/auto-deploy.sh --ref=${ref} --artifact='${remoteArtifact}'`,
+  `sudo -n /usr/local/sbin/zapai-deploy deploy ${ref} ${remoteArtifact}`,
 ]);

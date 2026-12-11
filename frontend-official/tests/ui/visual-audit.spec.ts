@@ -94,6 +94,7 @@ const EMPTY_API_RESPONSE = {
 
 const AVATAR_AUDIT_AGENT = {
   key: "qa-visual-audit",
+  sessionId: "qa-session",
   name: "Perfil de Auditoria",
   role: "Atendimento",
   active: true,
@@ -207,11 +208,24 @@ async function installReadOnlyMocks(context: BrowserContext, fixture?: AuditRout
     }
 
     if ((fixture === "evolution-graph" || fixture === "evolution-error") && request.method() === "GET") {
+      if (url.pathname.endsWith("/connections")) {
+        return fulfillJson(route, request, [{ id: "qa-session", sessionId: "qa-session", status: "connected", connected: true }]);
+      }
       if (url.pathname.endsWith("/config/ai-agents")) {
         return fulfillJson(route, request, { success: true, agents: [AVATAR_AUDIT_AGENT] });
       }
       if (url.pathname.endsWith("/ai/agent-evolution/qa-visual-audit")) {
-        return fulfillJson(route, request, { success: true });
+        return fulfillJson(route, request, {
+          success: true,
+          evolution: {
+            score: 0,
+            level: "Iniciante",
+            goal: { current: 0, target: 10, percentage: 0 },
+            components: { answers: 0, refinements: 0, coverage: 0, queue: 0 },
+          },
+          history: [],
+          stats: {},
+        });
       }
       if (url.pathname.endsWith("/ai/agent-learning/qa-visual-audit")) {
         return fulfillJson(route, request, { success: true, pending: [], stats: {} });
@@ -444,6 +458,8 @@ test("captures every canonical route, tab, theme, and viewport with sanitized re
         await page.getByText("Contato de QA", { exact: false }).first().click({ timeout: 10_000 });
         await page.getByText("Mensagem segura de QA", { exact: false }).last().waitFor({ state: "visible", timeout: 10_000 });
       } else if (route.interaction === "explore-evolution-graph") {
+        await page.getByRole("button", { name: /Cérebro & Memória/i }).click({ timeout: 10_000 });
+        await page.locator('[data-testid="active-brain-graph"]').waitFor({ state: "visible", timeout: 10_000 });
         await page.getByRole("button", { name: /Preferências\s*\d*/i }).first().click({ timeout: 10_000 });
         const memoryNode = page.getByRole("button", { name: "Selecionar memória: Preferência QA" });
         await memoryNode.waitFor({ state: "visible", timeout: 10_000 });
