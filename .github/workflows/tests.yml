@@ -67,6 +67,9 @@ jobs:
       - name: Run Backend Plan Regression Tests
         run: npm run test:plan-regressions --prefix backend
 
+      - name: Apply Database Migrations
+        run: node backend/scripts/run-migrations.js
+
       - name: Install root runtime and visual test dependencies
         run: npm ci
 
