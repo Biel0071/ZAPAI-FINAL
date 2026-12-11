@@ -9,6 +9,34 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: zapai
+          POSTGRES_PASSWORD: zapai_ci_password
+          POSTGRES_DB: zapai_crm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zapai -d zapai_crm"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_USER: zapai
+      POSTGRES_PASSWORD: zapai_ci_password
+      POSTGRES_DB: zapai_crm
+      DATABASE_URL: postgresql://zapai:zapai_ci_password@127.0.0.1:5432/zapai_crm
+      AUTH_DEFAULT_USERNAME: zapadmin
+      AUTH_DEFAULT_PASSWORD: zapadmin123
+      REDIS_HOST: 127.0.0.1
+      REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +62,9 @@ jobs:
       - name: Install Backend Dependencies
         working-directory: ./backend
         run: npm ci
+
+      - name: Start app for UI tests
+        run: npm run start:official
 
       - name: Run Frontend Unit Tests
         working-directory: ./frontend-official
