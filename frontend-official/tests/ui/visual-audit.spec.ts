@@ -472,6 +472,7 @@ test("captures every canonical route, tab, theme, and viewport with sanitized re
         await expect(details).not.toContainText("Exemplo de Conversa");
         await expect(details).not.toContainText("Observações & Fatos Aprendidos");
       } else if (route.interaction === "show-evolution-error") {
+        await page.getByRole("button", { name: /Cérebro & Memória/i }).click({ timeout: 10_000 });
         const error = page.getByRole("alert");
         await expect(error).toContainText("Não foi possível carregar as memórias");
         await expect(page.getByText("PIX com 5% de Desconto")).toHaveCount(0);
