@@ -29,6 +29,7 @@ type LoginResult = {
 type ParsedAuthPayload = {
   ok: boolean;
   role: AdminSessionRole;
+  originalRole: string;
   token: string | null;
   refreshToken: string | null;
   username: string | null;
@@ -63,6 +64,17 @@ function decodeJwtExpiry(token: string | null): number | null {
   }
 }
 
+function decodeJwtRole(token: string | null): string {
+  if (!token) return "";
+  try {
+    const base64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(window.atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))) as { role?: unknown };
+    return String(payload.role ?? "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 function normalizeExpiryTimestamp(value: unknown): number | null {
   const numeric = Number(value ?? 0);
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
@@ -72,6 +84,7 @@ function normalizeExpiryTimestamp(value: unknown): number | null {
 function buildSession(
   username: string,
   role: AdminSessionRole,
+  originalRole: string,
   remember: boolean,
   token: string,
   tenantId?: string | null,
@@ -90,6 +103,7 @@ function buildSession(
     token,
     username,
     role,
+    originalRole,
     ...(normalizedTenantId ? { tenantId: normalizedTenantId } : {}),
     ...(normalizedCompanyId ? { companyId: normalizedCompanyId } : {}),
     issuedAt,
@@ -115,7 +129,7 @@ function parseAuthPayload(raw: unknown): ParsedAuthPayload {
   const refreshToken = normalizeToken(data.refreshToken) ?? normalizeToken(data.refresh_token);
 
   const userObj = data.user && typeof data.user === "object" ? (data.user as Record<string, unknown>) : null;
-  const rawRole = data.role ?? userObj?.role;
+  const rawRole = data.role ?? userObj?.role ?? decodeJwtRole(token);
   const username = normalizeToken(data.username) ?? normalizeToken(userObj?.username);
 
   const tenantId = normalizeToken(data.tenantId) ?? normalizeToken(data.companyId) ?? normalizeToken(userObj?.tenantId) ?? normalizeToken(userObj?.companyId);
@@ -138,6 +152,7 @@ function parseAuthPayload(raw: unknown): ParsedAuthPayload {
   return {
     ok,
     role: normalizeRole(rawRole),
+    originalRole: String(rawRole || "").trim().toLowerCase(),
     token,
     refreshToken,
     username,
@@ -277,6 +292,7 @@ export function useAdminAuth() {
       ...buildSession(
         check.username ?? safeUsername,
         check.role,
+        check.originalRole,
         remember,
         check.token,
         check.tenantId,

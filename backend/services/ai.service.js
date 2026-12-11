@@ -2,9 +2,23 @@ const axios = require('axios');
 const aiLogService = require('./aiLogService');
 const { getActivePrompt } = require('../src/infrastructure/config/promptManager');
 const { DEFAULT_SYSTEM_PROMPT } = require('../src/infrastructure/config/basePrompt');
+const freightPricing = require('./freightPricing');
 
 const responseCache = new Map();
 const RESPONSE_CACHE_TTL_MS = 60 * 1000;
+
+function getVpsApiKey() {
+  return String(process.env.VPS_AI_API_KEY || process.env.GRG_AIPLATFORM_KEY || '').trim();
+}
+
+function getVpsDefaultModel() {
+  const model = String(process.env.VPS_AI_MODEL || '').trim();
+  return model && model !== 'auto' ? model : 'qwen2.5:3b';
+}
+
+function isVpsProvider(providerId) {
+  return ['vps_engine', 'vps', 'api_platform', 'vps_api', 'zai'].includes(String(providerId || '').toLowerCase());
+}
 
 function resolveProviderBaseUrl(providerId) {
   const p = String(providerId || '').toLowerCase();
@@ -12,10 +26,126 @@ function resolveProviderBaseUrl(providerId) {
   if (p === 'groq') return 'https://api.groq.com/openai/v1';
   if (p === 'deepseek') return 'https://api.deepseek.com/v1';
   if (p === 'openrouter') return 'https://openrouter.ai/api/v1';
-  if (p === 'ollama' || p === 'vps_engine' || p === 'vps' || p === 'api_platform' || p === 'vps_api' || p === 'zai') {
-    return process.env.OLLAMA_BASE_URL || process.env.VPS_AI_BASE_URL || 'http://127.0.0.1:11434/v1';
-  }
+  if (p === 'ollama') return String(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
+  if (isVpsProvider(p)) return String(process.env.VPS_AI_BASE_URL || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
   return 'https://api.openai.com/v1';
+}
+
+function parseBrazilianAmount(value) {
+  const raw = String(value ?? '').trim().replace(/R\$/i, '').replace(/\s/g, '');
+  if (!raw) return null;
+  const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+  const amount = Number(normalized);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
+function getStoreDeliveryPricing(store) {
+  let settings = store?.settings;
+  if (typeof settings === 'string') {
+    try { settings = JSON.parse(settings); } catch { settings = {}; }
+  }
+  return settings?.deliveryPricing || null;
+}
+
+function getConversationCep(message, history = [], contact = {}) {
+  const direct = String(message || '').match(/\b\d{5}-?\d{3}\b/);
+  if (direct) return direct[0].replace(/\D/g, '');
+  let foundCurrentQuote = false;
+  for (const entry of [...history].reverse()) {
+    const text = String(entry?.content || entry?.text || '');
+    if (entry?.role === 'assistant' || entry?.from_me) {
+      if (/(?:subtotal\s+(?:dos?\s+)?(?:produtos|itens)|total\s+dos?\s+(?:produtos|itens))/i.test(text)) foundCurrentQuote = true;
+      continue;
+    }
+    if (!foundCurrentQuote) continue;
+    const match = text.match(/\b\d{5}-?\d{3}\b/);
+    if (match) return match[0].replace(/\D/g, '');
+  }
+  return '';
+}
+
+function getLatestQuotedSubtotal(history = [], contact = {}) {
+  const remembered = parseBrazilianAmount(contact?.conversationMemory?.commercial?.productTotal);
+  if (remembered != null && remembered > 0) return remembered;
+  for (const entry of [...history].reverse()) {
+    if (entry?.role !== 'assistant' && !entry?.from_me) continue;
+    const text = String(entry?.content || entry?.text || '');
+    const match = text.match(/(?:subtotal\s+(?:dos?\s+)?(?:produtos|itens)|total\s+dos?\s+(?:produtos|itens))\s*:?\s*(?:R\$\s*)?([\d.]+(?:,\d{1,2})?)/i);
+    if (match) return parseBrazilianAmount(match[1]);
+  }
+  return null;
+}
+
+function getFulfillmentChoice(message, history = []) {
+  const messages = [...history, { role: 'user', content: String(message || '') }];
+  for (const entry of messages.reverse()) {
+    if (entry?.role !== 'user' && entry?.from !== 'user' && entry?.from_me !== false && entry?.fromMe !== false) continue;
+    const text = String(entry?.content || entry?.text || '').toLowerCase();
+    if (/\b(retirada|retirar|vou buscar|buscar na loja|prefiro buscar)\b/.test(text)) return 'pickup';
+    if (/\b(quero|prefiro|escolho|ser[aá]|vai ser|pode ser|pode entregar|quero que entregue)\b.{0,24}\b(entrega|entregar|frete)\b/.test(text)
+      || /\b(?:entrega|frete)\s+(?:no|para o|para meu|para minha)\s+cep\b/.test(text)
+      || /\b\d{5}-?\d{3}\b/.test(text)) return 'delivery';
+  }
+  return null;
+}
+
+async function buildFreightQuoteContext({ message, history = [], contact = {}, store = {} }) {
+  if (getFulfillmentChoice(message, history) !== 'delivery') return null;
+  const cep = getConversationCep(message, history, contact);
+  if (!cep) return { stage: 'need_cep' };
+  const itemsSubtotal = getLatestQuotedSubtotal(history, contact);
+  if (itemsSubtotal == null) return { stage: 'need_subtotal', cep };
+
+  try {
+    const response = await axios.get(`https://viacep.com.br/ws/${cep}/json/`, { timeout: 3000 });
+    const uf = String(response.data?.uf || '').trim().toUpperCase();
+    const region = freightPricing.getBrazilRegionFromUf(uf);
+    if (!region || response.data?.erro) return { stage: 'region_unavailable', cep };
+    const result = freightPricing.calculateFreight({
+      itemsSubtotal,
+      region,
+      pricing: getStoreDeliveryPricing(store),
+    });
+    if (!result.ok) return { stage: 'pricing_unconfigured', cep, region, itemsSubtotal };
+    return { stage: 'quoted', ok: true, cep, region, itemsSubtotal, amount: result.amount };
+  } catch (_) {
+    return { stage: 'region_unavailable', cep };
+  }
+}
+
+function formatBRL(amount) {
+  return Number(amount).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 });
+}
+
+function formatFreightQuoteReply(quote) {
+  const cep = `${quote.cep.slice(0, 5)}-${quote.cep.slice(5)}`;
+  const freight = Math.round(quote.amount).toLocaleString('pt-BR', { maximumFractionDigits: 0 });
+  return `Para entrega no CEP ${cep}, o frete fica R$ ${freight}. Com o subtotal de ${formatBRL(quote.itemsSubtotal)}, o total fica ${formatBRL(quote.itemsSubtotal + quote.amount)}. Posso seguir com a entrega?`;
+}
+
+function formatFreightProgressReply(context) {
+  if (context?.stage === 'need_cep') return 'Para verificar a disponibilidade e o valor da entrega, qual é o seu CEP?';
+  if (context?.stage === 'need_subtotal') return 'Antes de calcular a entrega, preciso confirmar os itens e o subtotal do pedido.';
+  if (context?.stage === 'pricing_unconfigured') return 'Ainda não tenho uma regra de frete confirmada para essa região. Vou pedir à equipe que verifique a cotação.';
+  if (context?.stage === 'region_unavailable') return 'Não consegui identificar a região pelo CEP. Vou pedir à equipe que confirme a rota de entrega.';
+  return '';
+}
+
+function enforceFreightSequence(reply, { message, history = [], quoteContext } = {}) {
+  if (quoteContext?.stage && quoteContext.stage !== 'quoted') return formatFreightProgressReply(quoteContext);
+  if (quoteContext?.ok) return formatFreightQuoteReply(quoteContext);
+
+  const text = String(reply || '');
+  if (!/(?:frete|valor da entrega|custo da entrega)/i.test(text)
+    || !/(?:R\$\s*\d|\d+[.,]\d{2}|gr[aá]tis|gratuito)/i.test(text)) return text;
+
+  const choice = getFulfillmentChoice(message, history);
+  if (choice === 'delivery') return 'Para conferir o frete da entrega, qual é o seu CEP?';
+  if (choice === 'pickup') return 'Na retirada não há cálculo de frete. Posso continuar com o pedido?';
+
+  const freightIndex = text.search(/(?:frete|valor da entrega|custo da entrega)/i);
+  const confirmedItems = freightIndex > 0 ? text.slice(0, freightIndex).replace(/[\s,;:.!?-]+$/, '').trim() : '';
+  return `${confirmedItems ? `${confirmedItems}. ` : ''}Antes de calcular o frete, você prefere entrega ou retirada?`;
 }
 
 function normalizeProviderError(error) {
@@ -31,24 +161,24 @@ async function testProviderConnection(provider = {}, options = {}) {
   const providerId = String(provider.id || '').trim().toLowerCase();
   const apiKey = String(provider.apiKey || provider.api_key || '').trim();
   const rawModel = String(options.model || provider.model || '').trim();
-  let model = (!rawModel || rawModel === 'auto') ? (providerId === 'vps_engine' || providerId === 'zai' ? 'qwen2.5:3b' : rawModel) : rawModel;
-  if ((providerId === 'vps_engine' || providerId === 'zai' || providerId === 'ollama') && (model === 'laya-system1' || model === 'auto' || model === 'qwen2.5:0.5b' || !model)) {
-    model = 'qwen2.5:3b';
+  let model = (!rawModel || rawModel === 'auto')
+    ? (isVpsProvider(providerId) ? getVpsDefaultModel() : providerId === 'ollama' ? 'qwen2.5:3b' : rawModel)
+    : rawModel;
+  if ((isVpsProvider(providerId) || providerId === 'ollama') && (model === 'laya-system1' || model === 'auto' || model === 'qwen2.5:0.5b' || !model)) {
+    model = isVpsProvider(providerId) ? getVpsDefaultModel() : 'qwen2.5:3b';
   }
   const message = String(options.message || 'Responda apenas OK.').trim();
   const systemPrompt = String(options.prompt || 'Voce e um verificador tecnico.').trim();
   const maxTokens = Math.max(32, Number(options.maxTokens) || 32);
   const temperature = Number.isFinite(Number(options.temperature)) ? Number(options.temperature) : 0;
   const timeoutMs = Number(options.timeoutMs) || 60000;
-  const isVpsOrOllama = providerId === 'ollama' || providerId === 'vps_engine' || providerId === 'vps' || providerId === 'api_platform' || providerId === 'zai';
+  const isVpsOrOllama = providerId === 'ollama' || isVpsProvider(providerId);
   const rawHistory = Array.isArray(options.history) ? options.history : [];
-  const maxHistoryItems = isVpsOrOllama ? 6 : 16;
+  const maxHistoryItems = 30;
   const history = rawHistory.slice(-maxHistoryItems);
   const startedAt = Date.now();
   let effectiveApiKey = apiKey;
-  if (!effectiveApiKey && (providerId === 'vps_engine' || providerId === 'vps' || providerId === 'api_platform' || providerId === 'zai')) {
-    effectiveApiKey = process.env.VPS_AI_API_KEY || process.env.GRG_AIPLATFORM_KEY || 'ap_live_96e854c33c1bbac06ba6e8dd7b2e70a6114c29a4a914d428';
-  }
+  if (!effectiveApiKey && isVpsProvider(providerId)) effectiveApiKey = getVpsApiKey();
 
   if (!providerId) {
     return { ok: false, provider: '', model, status: 'error', error: 'Provider sem identificador.' };
@@ -156,6 +286,69 @@ async function testProviderConnection(provider = {}, options = {}) {
   }
 }
 
+async function listProviderModels({ providerId, companyId, store } = {}) {
+  const requestedId = String(providerId || '').trim().toLowerCase();
+  const canonicalId = requestedId === 'ollama' ? 'ollama' : isVpsProvider(requestedId) ? 'vps_engine' : '';
+  if (!canonicalId) return { ok: false, status: 400, error: 'Provedor local não suportado.' };
+  if (!companyId) return { ok: false, status: 400, error: 'Empresa não identificada.' };
+
+  const aliases = canonicalId === 'ollama'
+    ? ['ollama']
+    : ['vps_engine', 'vps', 'api_platform', 'vps_api', 'zai'];
+  let savedProvider = null;
+
+  if (store?.databaseEnabled !== false) {
+    try {
+      const { query } = require('../src/infrastructure/config/database');
+      const { rows } = await query(
+        `SELECT provider, api_key, model FROM provider_keys
+         WHERE tenant_id = $1 AND enabled = TRUE AND LOWER(provider) = ANY($2::text[])
+         ORDER BY updated_at DESC LIMIT 1`,
+        [String(companyId), aliases]
+      );
+      if (rows[0]) {
+        savedProvider = {
+          id: canonicalId,
+          apiKey: decrypt(rows[0].api_key),
+          model: rows[0].model,
+        };
+      }
+    } catch {
+      return { ok: false, status: 503, error: 'Não foi possível consultar a configuração de IA da empresa.' };
+    }
+  } else {
+    const providers = store?.aiConfig?.advancedAISettings?.providers || [];
+    const entry = providers.find((item) => item.active && aliases.includes(String(item.id || '').toLowerCase()));
+    if (entry) savedProvider = { ...entry, id: canonicalId };
+  }
+
+  const apiKey = String(savedProvider?.apiKey || (canonicalId === 'vps_engine' ? getVpsApiKey() : '')).trim();
+  if (canonicalId === 'vps_engine' && !apiKey) {
+    return { ok: false, status: 503, error: 'Credencial do provedor VPS não configurada no ambiente.' };
+  }
+
+  try {
+    const baseURL = resolveProviderBaseUrl(canonicalId);
+    const response = await axios.get(`${baseURL}/models`, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      timeout: 10000,
+    });
+    const models = [...new Set(
+      (Array.isArray(response.data?.data) ? response.data.data : [])
+        .map((item) => String(item?.id || '').trim())
+        .filter(Boolean)
+    )].sort();
+    if (!models.length) return { ok: false, status: 502, error: 'O provedor não retornou modelos disponíveis.' };
+    return { ok: true, provider: canonicalId, models };
+  } catch (error) {
+    const status = Number(error?.response?.status) || 502;
+    const errorMessage = status === 401 || status === 403
+      ? 'Autenticação do provedor recusada; confira a chave configurada na VPS.'
+      : `Falha ao sincronizar modelos com o provedor (HTTP ${status}).`;
+    return { ok: false, status: 502, error: errorMessage };
+  }
+}
+
 function adjustPromptIdentity(basePrompt, agent) {
   const agentName = String(agent?.name || '').trim();
   if (!agentName) return basePrompt;
@@ -199,22 +392,11 @@ function enforceResponseWordLimit(text, agent = {}) {
 
   if (/(?:não posso ajudar|peço desculpas, mas não posso|como modelo de ia|como uma inteligência artificial)/i.test(normalized)) {
     const userMsg = String(agent?.lastUserMessage || '').toLowerCase();
-    if (userMsg.includes('entrega') || userMsg.includes('pag') || userMsg.includes('funciona')) {
-      normalized = 'Sim, aceitamos pagamento no ato da entrega! Nosso motorista leva a maquininha para cartão em até 10x sem juros ou chave PIX da empresa. Para qual bairro ou cidade seria a sua entrega?';
+    if (userMsg.includes('entrega') || userMsg.includes('funciona')) {
+      normalized = 'Posso consultar as condições de entrega desta loja. Qual é o seu CEP para eu verificar a região e o frete?';
     } else {
-      normalized = 'Com certeza! Posso te passar todas as opções e valores da loja. Me conta mais sobre o que você está precisando hoje?';
+      normalized = 'Posso ajudar com essa dúvida. O que você gostaria de saber?';
     }
-  }
-
-  const userMsgForClosure = String(agent?.lastUserMessage || '').toLowerCase();
-  const isClosure = /fechar|comprar|levar|fazer pedido|dados para entrega|fechamento|pode agendar/i.test(userMsgForClosure);
-  if (isClosure && !normalized.includes('Nome completo') && !normalized.includes('dados') && !normalized.includes('endereço') && !normalized.includes('endereco')) {
-    normalized = 'Perfeito! Para agendarmos a sua entrega e emitirmos a NF, você pode me passar seus dados cadastrais (Nome completo, CPF, Telefone, Endereço com bairro/cidade e ponto de referência)?';
-  }
-
-  const isPayOnDelivery = /pagamento\s+na\s+entrega|paga\s+na\s+entrega|aceitam?\s+pagamento\s+na\s+entrega|como\s+funciona.*entrega/i.test(userMsgForClosure);
-  if (isPayOnDelivery && (!normalized.includes('maquininha') && !normalized.includes('sinal de 10%') && !normalized.includes('no ato da entrega'))) {
-    normalized = 'Sim, aceitamos pagamento no ato da entrega! Nosso motorista leva a maquininha para cartão em até 10x sem juros ou chave PIX da empresa (com sinal de 10% para agendamento de fabricação). Para qual bairro ou cidade seria a sua entrega?';
   }
 
   // 1. Strip unsolicited bulleted essay lists unless it's a confirmed order sheet summary
@@ -277,38 +459,11 @@ function enforceResponseWordLimit(text, agent = {}) {
     normalized = combined || cleanSentences[0];
   }
 
-  // 3.1 Ensure human attendant single closing question if missing in commercial quotes
-  const userMsg = String(agent?.lastUserMessage || '').toLowerCase();
-  const hasQuestion = /[?]\s*$/g.test(normalized);
-  if (!hasQuestion && (userMsg.includes('quanto') || userMsg.includes('valor') || userMsg.includes('preço') || userMsg.includes('preco') || userMsg.includes('churrasqueira') || userMsg.includes('cimento') || userMsg.includes('tijolo'))) {
-    const currentWords = normalized.split(/\s+/).filter(Boolean);
-    if (currentWords.length <= limit - 8) {
-      if (userMsg.includes('cimento')) {
-        normalized = `${normalized.replace(/[.!]+$/, '')}. Quantos sacos você vai precisar para a sua obra hoje?`;
-      } else {
-        normalized = `${normalized.replace(/[.!]+$/, '')}. Qual o seu bairro ou cidade para eu consultar a entrega para você?`;
-      }
-    }
-  }
-
   // 3.2 Resolve any template spintax like {Opcao 1|Opcao 2}
   try {
     const { parseSpintax } = require('./messageVariationEngine');
     normalized = parseSpintax(normalized);
   } catch (_) {}
-
-  // 3.3 Replace redundant quantity question when user already specified quantity
-  const hasUserQuantity = /\b(?:\d+|cento|milheiro|sacos?)\b/i.test(userMsg);
-  const asksQuantityRegex = /(?:quant[oa]s?\s+(?:voc[eê]\s+)?(?:vai\s+|vai\s+precisar|precisa|quer|deseja|sacos|unidades)|quant[oa]s?\s+sacos)/i;
-  if (hasUserQuantity && asksQuantityRegex.test(normalized)) {
-    const sentences = normalized.match(/[^.!?]+[.!?]+/g) || [normalized];
-    if (sentences.length > 1 && asksQuantityRegex.test(sentences[sentences.length - 1])) {
-      sentences[sentences.length - 1] = ' Você prefere que a gente entregue na sua obra ou gostaria de retirar direto na loja?';
-      normalized = sentences.join('').trim();
-    } else {
-      normalized = normalized.replace(/[^.!?]*\b(?:quant[oa]s?\s+(?:voc[eê]\s+)?(?:vai\s+|vai\s+precisar|precisa|quer|deseja|sacos|unidades)|quant[oa]s?\s+sacos)[^.!?]*[.!?]?$/i, ' Você prefere entrega na obra ou retirar na loja?').trim();
-    }
-  }
 
   // 3.4 Clean trailing punctuation anomalies (e.g. dangling ". ?" or " ?")
   normalized = normalized
@@ -343,9 +498,9 @@ function enforceResponseWordLimit(text, agent = {}) {
 
 
 function compileSystemPrompt(agent, store, contact = null) {
-  const agentName = agent?.name || 'Camila';
-  const sector = agent?.sector || 'Vendas & Atendimento Consultivo';
-  const objective = agent?.objective || 'Atendimento comercial de alta performance';
+  const agentName = agent?.name || 'Atendente';
+  const sector = agent?.sector || 'Atendimento ao cliente';
+  const objective = agent?.objective || 'Ajudar o cliente com informações corretas da empresa';
   const personality = agent?.personality || agent?.prompt || '';
   const responseStyle = agent?.responseStyle || 'short_natural';
   const maxWords = resolveResponseWordLimit(agent);
@@ -356,67 +511,34 @@ function compileSystemPrompt(agent, store, contact = null) {
     styleInstruction = `- Diretriz de Tamanho: Seja ultracurto. Responda com no máximo 1 frase curta (máximo de ${limit} palavras). Vá direto ao ponto sem saudações repetidas.\n`;
   } else if (responseStyle === 'ultra_short') {
     const limit = Math.min(Math.max(maxWords, 35), 50);
-    styleInstruction = `- Diretriz de Tamanho (WHATSAPP ÁGIL & COMPLETO): Responda em 1 a 3 frases naturais (até ${limit} palavras). Se for perguntado preço ou cotação, formule a resposta completa: valor unitário, promoção por unidades/volume, total calculado e pergunta de fechamento, sem respostas vazias.\n`;
+    styleInstruction = `- Responda em 1 a 3 frases naturais (até ${limit} palavras). Para preços, use somente o catálogo e as condições confirmadas desta empresa.\n`;
   } else {
     const limit = Math.min(Math.max(maxWords, 45), 50);
-    styleInstruction = `- Diretriz de Tamanho (PADRÃO WHATSAPP HUMANO CONCISO & CONSULTIVO): Responda em 1 a 3 frases curtas, claras e completas (limite estrito de 35 a 50 palavras). Escreva de forma ágil, simpática, consultiva e cheia de boas ideias, sem deixar respostas vazias.\n`;
+    styleInstruction = `- Responda em 1 a 3 frases curtas, claras e completas (até ${limit} palavras), com cordialidade e sem repetir saudações.\n`;
   }
 
   const agentLevel = Number(agent?.level || contact?.agentLevel || store?.agentLevel || 1);
-  const agentLevelTitle = agent?.levelTitle || (agentLevel >= 5 ? 'Master Closer de Elite' : agentLevel >= 4 ? 'Consultor Comercial Especialista' : agentLevel >= 3 ? 'Vendedor Prático' : agentLevel >= 2 ? 'Assistente Comercial' : 'Aprendiz Inicial');
-
-  let activeDirectives = [];
-  if (agentLevel >= 1) {
-    activeDirectives.push(`- NÍVEL 1 (CONSULTA DE CATÁLOGO & HORÁRIOS): Tire dúvidas diretas de catálogo, materiais disponíveis e horários de funcionamento com clareza e simpatia.`);
-  }
-  if (agentLevel >= 2) {
-    activeDirectives.push(`- NÍVEL 2 (CONDIÇÕES COMERCIAIS & LOGÍSTICA): Informe proativamente desconto de 5% à vista no PIX e até 10x sem juros no cartão. Destaque que o cliente pode pagar na entrega com a maquininha do motorista para total segurança. Pergunte se prefere entrega na obra ou retirada.`);
-  }
-  if (agentLevel >= 3) {
-    activeDirectives.push(`- NÍVEL 3 (PRECISÃO ARITMÉTICA & VOLUMES): Ao identificar quantidades em centenas ou milheiros (ex: 1.500 tijolos), calcule o valor total exato instantaneamente com o preço de milheiro. Sugira sutilmente complementos da obra (cimento, areia) se couber no contexto.`);
-  }
-  if (agentLevel >= 4) {
-    activeDirectives.push(`- NÍVEL 4 (DESAMBIGUAÇÃO TÉCNICA & OBJEÇÕES): "8 furos", "12 furos", "9x19x19" são atributos de modelo, NUNCA quantidades. Explique as vantagens construtivas quando o cliente hesitar e contorne objeções com firmeza e simpatia.`);
-  }
-  if (agentLevel >= 5) {
-    activeDirectives.push(`- NÍVEL 5+ (CONDUÇÃO AO FECHAMENTO & EXPEDIÇÃO): Conduza o cliente com naturalidade para o fechamento. Após cotar preço e frete, tome a iniciativa de pedir o bairro/endereço e o nome para já agendar a entrega no sistema da loja.`);
-  }
-
-  // 0. CAPACIDADES COGNITIVAS ATIVAS POR NÍVEL REAL DE EVOLUÇÃO
-  let compiled = `[CAPACIDADES COGNITIVAS ATIVAS DA IA - NÍVEL ${agentLevel} (${agentLevelTitle})]\n`;
-  compiled += activeDirectives.join('\n') + `\n\n`;
-
-  // 0.1 DIRETRIZES E ESTILO DE ATENDIMENTO WHATSAPP (PADRÃO HUMANO DA LOJA)
+  const agentLevelTitle = agent?.levelTitle || `Nível ${agentLevel}`;
+  let compiled = `[ATENDIMENTO DA EMPRESA - ${agentLevelTitle}]\n`;
   compiled += `[DIRETRIZES DE ATENDIMENTO WHATSAPP DA LOJA]\n`;
-  compiled += `- MENSAGENS COMPACTAS: Responda em 1 a 3 frases naturais (35 a 50 palavras). Seja ágil, simpática, prestativa e consultiva.\n`;
-  compiled += `- UMA PERGUNTA POR VEZ: Conclua com apenas UMA pergunta consultiva (bairro para frete, modelo ou quantidade).\n`;
-  compiled += `- CONDIÇÕES DA LOJA: 5% de desconto à vista no PIX ou até 10x sem juros no cartão de crédito. Pagamento facilitado na entrega com maquininha.\n`;
-  compiled += `- ESPECIFICAÇÃO NÃO É MULTIPLICADOR: "8 furos", "12 furos", "6 furos", "9x19x19" são modelos do produto, NUNCA multiplicadores. Exemplo: "12 furos 1500 tijolos" = 1.500 unidades do modelo 12 furos.\n`;
-  compiled += `- FLUXO DE COTAÇÃO: Quando o cliente pedir preço ou quantidade, informe o valor com desconto no PIX e parcelamento. Se o cliente já informou a quantidade, NUNCA pergunte "quantos você quer?". Faça o cálculo e pergunte o bairro para entrega.\n`;
-  compiled += `- CONTINUIDADE: Se o cliente já cumprimentou, NÃO repita saudação. Preste atenção no histórico recente e responda exatamente o que o cliente disse.\n`;
-  compiled += `- VOCABULÁRIO HUMANO: Proibido falar como robô ("conforme você me liga", "assim que forneceu", "vou adquirir") ou dizer "Comprei!" (você é a vendedora da loja; use "Perfeito!", "Entendi!" ou "Com certeza!"). Fale como vendedora humana da loja.\n`;
-  compiled += `- FIDELIDADE AO CATÁLOGO: Nunca invente preços. Use a tabela oficial abaixo.\n\n`;
-  compiled += `[EXEMPLOS REAIS DE ATENDIMENTO DA CAMILA NO WHATSAPP]\n`;
-  compiled += `Cliente: oi\n`;
-  compiled += `Camila: Olá! Tudo bem? Sou a Camila da Arte Concreto. Como posso te ajudar na sua obra hoje?\n\n`;
-  compiled += `Cliente: queria 100 tijolos\n`;
-  compiled += `Camila: Com certeza! O cento do tijolo 8 furos sai por R$ 72,00 (ou R$ 68,40 à vista no PIX com 5% de desconto). Você vai precisar de entrega na obra ou retira aqui na loja?\n\n`;
-  compiled += `Cliente: 12 futso 1500 tijolos quanto fica\n`;
-  compiled += `Camila: O milheiro do tijolo 12 furos está R$ 850,00, então 1.500 unidades fica R$ 1.275,00 (ou R$ 1.211,25 à vista no PIX com 5% de desconto). Qual o seu bairro para eu consultar a entrega para você?\n\n`;
-  compiled += `Cliente: tijolo 12 futos qual valor\n`;
-  compiled += `Camila: O tijolo cerâmico 12 furos está R$ 850,00 o milheiro (sai a R$ 0,85 a unidade), e à vista no PIX tem 5% de desconto! Quantos você vai precisar para a sua obra?\n\n`;
-  compiled += `Cliente: tijolo é 10$ quero 100\n`;
-  compiled += `Camila: Perfeito! 100 tijolos a R$ 10,00 dá um total de R$ 1.000,00 (ou R$ 950,00 à vista no PIX com 5% de desconto). Me passa seu bairro ou CEP para eu agendar a entrega com o motorista?\n\n`;
+  compiled += `- Responda a dúvida com base no catálogo, nas políticas e no conhecimento oficial desta empresa.\n`;
+  compiled += `- Use apenas preços, descontos, estoque, prazos, pagamentos e condições de entrega confirmados para esta loja. Não use valores de exemplo nem complete lacunas por suposição.\n`;
+  compiled += `- Personalidade, FAQ e regras do atendente podem definir tom e processo, mas não confirmam condições comerciais; valide esses dados no catálogo, nas políticas, no conhecimento oficial ou nas configurações desta loja.\n`;
+  compiled += `- Se faltar um dado, peça a informação necessária ou explique que precisa confirmar. Não transfira uma dúvida básica quando puder respondê-la com o contexto disponível.\n`;
+  compiled += `- Para cotação, informe os itens e o subtotal primeiro. Pergunte se prefere entrega ou retirada; retirada não tem frete. Só calcule frete após a escolha de entrega e o CEP necessário para a regra da loja.\n`;
+  compiled += `- Nunca estime ou informe frete antes de confirmar entrega e obter o CEP.\n`;
+  compiled += `- Use o histórico, não repita perguntas já respondidas e faça uma pergunta clara por vez.\n`;
+  compiled += `- Adapte vocabulário e desambiguação ao ramo e aos atributos definidos no catálogo desta empresa.\n\n`;
 
-  // 1. IDENTIDADE DO ATENDENTE E INSTRUÇÕES PRINCIPAIS (MÁXIMA PRIORIDADE)
+  // 1. IDENTIDADE DO ATENDENTE E INSTRUÇÕES DE TOM
   const companyName = store?.name || store?.companyName || agent?.company || agent?.companyName || 'Nossa Empresa';
-  compiled += `[IDENTIDADE DO ATENDENTE E CONHECIMENTO ENSINADO (MÁXIMA PRIORIDADE)]\n`;
+  compiled += `[IDENTIDADE DO ATENDENTE E INSTRUÇÕES DE TOM]\n`;
   compiled += `- Nome do Atendente: ${agentName}\n`;
   compiled += `- Empresa / Loja: ${companyName}\n`;
   compiled += `- Cargo/Setor: ${sector}\n`;
   compiled += `- Objetivo: ${objective}\n`;
   if (personality) {
-    compiled += `- Instruções Oficiais & Conhecimento Ensinado (PREVALÊNCIA TOTAL):\n${personality}\n`;
+    compiled += `- Instruções de Tom e Atendimento:\n${personality}\n`;
   } else {
     compiled += `- Postura: Atendimento amigável, direto, simpático e profissional.\n`;
   }
@@ -461,11 +583,11 @@ function compileSystemPrompt(agent, store, contact = null) {
     }
   }
 
-  // 4. CONTEXTO DA EMPRESA E LOJA (Omitir detalhes secundários em testes para manter CPU ágil)
-  if (!contact?.isTest) {
+  // The simulator must use the same official store context as live conversations.
+  {
     compiled += `[CONTEXTO DA EMPRESA E LOJA]\n`;
-    const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || 'Atendimento Comercial e Vendas';
-    const policies = store?.policies || store?.deliveryPolicy || agent?.policies || 'Garantia legal conforme normas vigentes. Frete sob consulta de CEP e região. Condições de pagamento conforme tabela vigente.';
+    const companyDesc = store?.description || store?.companyDescription || agent?.companyDescription || '';
+    const policies = store?.policies || store?.deliveryPolicy || agent?.policies || '';
     const storeAddress = store?.address || store?.location || agent?.storeAddress || '';
     const storePhone = store?.phone || store?.contactPhone || agent?.storePhone || '';
     const storeHours = store?.business_hours || agent?.hours || (store?.aiConfig?.businessHours?.open ? `Seg a Sex: ${store.aiConfig.businessHours.open} às ${store.aiConfig.businessHours.close}` : '');
@@ -481,17 +603,28 @@ function compileSystemPrompt(agent, store, contact = null) {
     compiled += `\n`;
   }
 
-  // 5. PRODUTOS/SERVIÇOS
-  compiled += `[TABELA DE PREÇOS OFICIAL (CÁLCULOS EXATOS)]\n`;
-  compiled += `- Tijolo Cerâmico 8 Furos 9x19x19cm: R$ 720,00 o milheiro (1.000 un) -> R$ 0,72 cada. Para 100 unidades = R$ 72,00 (no PIX com 5%: R$ 68,40).\n`;
-  compiled += `- Tijolo Cerâmico 12 Furos: R$ 850,00 o milheiro (1.000 un) -> R$ 0,85 cada. Para 1.500 unidades = R$ 1.275,00 (no PIX com 5%: R$ 1.211,25).\n`;
-  compiled += `- Cimento CP II 50kg: R$ 26,00 à vista por saco. Promoção a partir de 20 sacos com 30% desc: R$ 18,20 cada (20 sacos = R$ 364,00).\n`;
-  compiled += `- Churrasqueira Pré-Moldada Trio Completa 3 em 1: R$ 990,00 na promoção (no PIX com 5%: R$ 940,50 ou até 10x sem juros).\n`;
-  compiled += `- Churrasqueira Modelo Simples: R$ 419,99 | Kit Grill Giratório: R$ 320,00 | Kit Grelha Moeda: R$ 89,99.\n`;
-  compiled += `- Areia Média Lavada m³: R$ 140,00 | Brita 1 m³: R$ 150,00 | Argamassa AC II 20kg: R$ 18,90.\n`;
-  compiled += `- CÁLCULO EXATO COM O CLIENTE: Se o cliente disser "tijolo é 10$ quero 100" ou qualquer outro cálculo personalizado, confirme com entusiasmo: 100 x 10 = R$ 1.000,00 no total (ou R$ 950,00 à vista no PIX com 5% de desconto) e pergunte o bairro ou CEP para agendar a entrega!\n\n`;
+  const freightContext = contact?.freightQuoteContext;
+  if (freightContext) {
+    compiled += `[ESTADO DA COTAÇÃO DE ENTREGA]\n`;
+    if (freightContext.stage === 'quoted') {
+      compiled += `Frete confirmado pelo cálculo configurado: ${formatBRL(freightContext.amount)} para o CEP informado; subtotal dos itens ${formatBRL(freightContext.itemsSubtotal)}. Informe exatamente esses valores, sem recalcular.\n`;
+    } else if (freightContext.stage === 'need_cep') {
+      compiled += `O cliente demonstrou interesse em entrega, mas ainda não informou CEP. Explique brevemente que o CEP é necessário para verificar a região e pergunte somente o CEP; não informe estimativa de frete.\n`;
+    } else if (freightContext.stage === 'need_subtotal') {
+      compiled += `O CEP foi informado, mas não há subtotal confirmado dos itens no histórico. Confirme os itens e subtotal antes de calcular frete.\n`;
+    } else if (freightContext.stage === 'pricing_unconfigured') {
+      compiled += `A regra de frete desta loja não cobre a região configurada. Não invente valor; informe que a equipe precisa confirmar a cotação.\n`;
+    } else if (freightContext.stage === 'region_unavailable') {
+      compiled += `Não foi possível identificar a região pelo CEP. Peça que a equipe confirme a rota; não estime frete.\n`;
+    }
+    compiled += `\n`;
+  }
 
-  if (!contact?.isTest) {
+  // 5. PRODUTOS/SERVIÇOS
+  compiled += `[CATÁLOGO E SERVIÇOS]\n`;
+  compiled += `Use somente produtos, atributos, preços e unidades presentes nas informações oficiais desta loja. Se o item ou preço não estiver disponível, não invente; pergunte qual versão deseja ou ofereça confirmar.\n\n`;
+
+  {
     if (store?.catalog_summary) {
       compiled += `Catálogo Detalhado da Loja:\n${store.catalog_summary}\n\n`;
     } else if (store?.products || store?.catalog) {
@@ -506,12 +639,12 @@ function compileSystemPrompt(agent, store, contact = null) {
   compiled += `\n`;
 
   // 6. FAQ & DÚVIDAS FREQUENTES
-  if (agent?.faq && !contact?.isTest) {
+  if (agent?.faq) {
     compiled += `[FAQ & DÚVIDAS FREQUENTES]\n${agent.faq}\n\n`;
   }
 
   // 7. REGRAS DE NEGÓCIO CUSTOMIZADAS
-  if ((agent?.rules || agent?.hours || store?.aiConfig?.businessHours) && !contact?.isTest) {
+  if (agent?.rules || agent?.hours || store?.aiConfig?.businessHours) {
     compiled += `[REGRAS DE NEGÓCIO CUSTOMIZADAS]\n`;
     if (agent?.rules) compiled += `- Regras Customizadas: ${agent.rules}\n`;
     const businessHoursSettings = store?.aiConfig?.businessHours || {};
@@ -548,7 +681,7 @@ function compileSystemPrompt(agent, store, contact = null) {
       }
     }
   }
-  if (agent?.memory && !contact?.isTest) {
+  if (agent?.memory) {
     compiled += `- INSTRUÇÕES DE APRENDIZADO E MEMÓRIA DO ATENDENTE (PRIORIDADE ALTA):\n  ${agent.memory.replace(/\n/g, '\n  ')}\n`;
     compiled += `  (Regra: Aja como se sempre soubesse essas informações. Use-as de forma natural se o cliente perguntar sobre redes sociais, site, ou se o contexto exigir recomendações baseadas nessas dicas.)\n`;
   }
@@ -704,12 +837,12 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
     const providers = store?.aiConfig?.advancedAISettings?.providers || [];
     activeProvider = providers.find((p) => p.active) || null;
   }
-
   if (activeProvider) {
     providerConfigured = true;
     providerEnabled = activeProvider.active === true;
-    const apiKey = String(activeProvider.apiKey || '').trim();
-    apiKeyValid = activeProvider.id === 'ollama' || !!(apiKey && !apiKey.includes('*****'));
+    const providerId = String(activeProvider.id || '').toLowerCase();
+    const apiKey = String(activeProvider.apiKey || (isVpsProvider(providerId) ? getVpsApiKey() : '')).trim();
+    apiKeyValid = providerId === 'ollama' || !!(apiKey && !apiKey.includes('*****'));
     modelConfigured = !!String(activeProvider.model || '').trim();
     if (apiKeyValid && modelConfigured && providerEnabled) {
       const now = Date.now();
@@ -772,17 +905,17 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
 
   const normPid = String(providerId || '').toLowerCase();
   let effectiveModel = (!model || model === 'auto')
-    ? (normPid === 'vps_engine' || normPid === 'zai' ? 'qwen2.5:3b' : 'gpt-4o-mini')
+    ? (isVpsProvider(normPid) || !providerId ? getVpsDefaultModel() : 'gpt-4o-mini')
     : model;
-  if ((normPid === 'vps_engine' || normPid === 'zai' || normPid === 'ollama') && (effectiveModel === 'laya-system1' || effectiveModel === 'auto' || effectiveModel === 'qwen2.5:0.5b' || !effectiveModel)) {
-    effectiveModel = 'qwen2.5:3b';
+  if ((isVpsProvider(normPid) || normPid === 'ollama') && (effectiveModel === 'laya-system1' || effectiveModel === 'auto' || effectiveModel === 'qwen2.5:0.5b' || !effectiveModel)) {
+    effectiveModel = isVpsProvider(normPid) ? getVpsDefaultModel() : 'qwen2.5:3b';
   }
 
-  if (!resolvedProvider && (normPid === 'vps_engine' || normPid === 'vps' || normPid === 'api_platform' || normPid === 'zai' || !providerId)) {
+  if (!resolvedProvider && (isVpsProvider(normPid) || !providerId)) {
     resolvedProvider = {
       id: 'vps_engine',
-      apiKey: process.env.VPS_AI_API_KEY || process.env.GRG_AIPLATFORM_KEY || 'ap_live_96e854c33c1bbac06ba6e8dd7b2e70a6114c29a4a914d428',
-      model: effectiveModel,
+      apiKey: getVpsApiKey(),
+      model: effectiveModel || getVpsDefaultModel(),
       active: true,
     };
   }
@@ -885,13 +1018,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
          AND (agent_key = $2 OR agent_key IS NULL)
          AND node_type IN ('evolution_insight', 'learned_pattern', 'topic')
        ORDER BY weight DESC, last_seen_at DESC LIMIT 5`,
-      [resolvedCompanyId, finalAgent?.key || agentKey || 'camila']
+      [resolvedCompanyId, finalAgent?.key || agentKey || 'default']
     );
     evolutionaryLearnings = learnRes.rows.map(r => r.content).filter(Boolean);
   } catch (_) {}
 
-  const isVpsCandidate = providerId === 'ollama' || providerId === 'vps_engine' || providerId === 'vps' || providerId === 'api_platform' || providerId === 'zai';
-  const slicedHistory = Array.isArray(history) ? history.slice(isVpsCandidate ? -6 : -16) : [];
+  const slicedHistory = Array.isArray(history) ? history.slice(-30) : [];
   const aiAntiRepetitionService = require('./aiAntiRepetitionService');
   const recentBotReplies = aiAntiRepetitionService.extractRecentBotReplies(slicedHistory, 10);
   const hasPastBotMessages = slicedHistory.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
@@ -913,7 +1045,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
   let agentLevelTitle = finalAgent?.levelTitle || null;
   try {
     const humanAttendanceLearner = require('../src/ai/evolutionary/humanAttendanceLearner');
-    const lvlData = await humanAttendanceLearner.calculateAgentLevel({ companyId: resolvedCompanyId, agentKey: finalAgent?.key || agentKey || 'camila' });
+    const lvlData = await humanAttendanceLearner.calculateAgentLevel({ companyId: resolvedCompanyId, agentKey: finalAgent?.key || agentKey || 'default' });
     if (lvlData?.level) {
       agentLevel = lvlData.level;
       agentLevelTitle = lvlData.levelTitle;
@@ -924,7 +1056,31 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
     if (agentLevelTitle) finalAgent.levelTitle = agentLevelTitle;
   }
 
-  const fullPrompt = compileSystemPrompt(finalAgent, { aiConfig: { memorySettings: { enabled: false } } }, contactForCompile) + (knowledge ? '\n' + knowledge : '');
+  let testStore = store?.databaseEnabled === false ? store : {};
+  try {
+    const { query: dbQuery } = require('../src/infrastructure/config/database');
+    let storeId = null;
+    if (sessionId) {
+      const profile = (await dbQuery(
+        'SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2',
+        [resolvedCompanyId, sessionId]
+      )).rows[0];
+      storeId = profile?.store_id || null;
+    }
+    storeId = storeId || finalAgent?.storeId || null;
+    let row = storeId
+      ? (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 AND id=$2', [resolvedCompanyId, storeId])).rows[0]
+      : null;
+    if (!row && !storeId) {
+      const stores = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 2', [resolvedCompanyId])).rows;
+      if (stores.length === 1) row = stores[0];
+    }
+    if (row) testStore = row;
+  } catch (_) {}
+  testStore = { ...testStore, aiConfig: { ...(testStore.aiConfig || {}), memorySettings: { enabled: false } } };
+  const testFreightQuote = await buildFreightQuoteContext({ message, history: slicedHistory, contact: contactForCompile, store: testStore });
+  if (testFreightQuote) contactForCompile.freightQuoteContext = testFreightQuote;
+  const fullPrompt = compileSystemPrompt(finalAgent, testStore, contactForCompile) + (knowledge ? '\n' + knowledge : '');
   const memoriesUsed = matchedAgent?.memory || 'Nenhuma memória consultada neste teste';
   const rulesTriggered = matchedAgent?.rules || 'Regras oficiais da loja';
 
@@ -933,10 +1089,10 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
   const normTestMsg = String(message || '').toLowerCase();
   const isMediaOnlyRequest = /^(manda|envia|toca|mostra)\s+(o\s+|a\s+)?([aá]udio|foto|imagem|v[ií]deo|cat[aá]logo)\b/i.test(normTestMsg);
 
-  if (isMediaOnlyRequest && !isTestProbe && message) {
+    if (isMediaOnlyRequest && !isTestProbe && message && getFulfillmentChoice(message, slicedHistory) !== 'delivery') {
     try {
       const aiLocalBrainService = require('./aiLocalBrainService');
-      const fastMatch = await aiLocalBrainService.queryLocalBrain(finalAgent?.key || agentKey || 'camila', resolvedCompanyId, message, {
+      const fastMatch = await aiLocalBrainService.queryLocalBrain(finalAgent?.key || agentKey || 'default', resolvedCompanyId, message, {
         bestQuickReplyMatch,
         agent: finalAgent,
         history,
@@ -984,7 +1140,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
     };
   }
 
-  const isVpsOrLocal = String(resolvedProvider.id || '').toLowerCase() === 'vps_engine' || String(resolvedProvider.id || '').toLowerCase() === 'zai' || String(resolvedProvider.id || '').toLowerCase() === 'ollama';
+  const isVpsOrLocal = isVpsProvider(resolvedProvider.id) || String(resolvedProvider.id || '').toLowerCase() === 'ollama';
   const effectiveMaxTokens = isVpsOrLocal
     ? Math.min(Number(store?.aiConfig?.advancedAISettings?.maxTokens) || 160, 200)
     : Math.min(Number(store?.aiConfig?.advancedAISettings?.maxTokens) || 240, 260);
@@ -1006,11 +1162,11 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
     console.warn(`[AI SERVICE testAIConnection] Provedor primário falhou (${result.error}). Tentando fallback via VPS Engine...`);
     const fallbackVps = {
       id: 'vps_engine',
-      apiKey: process.env.VPS_AI_API_KEY || 'ap_199924c0bf797f7885b06cc2f0be743ef145a7e3be1733bd',
-      model: 'qwen2.5:3b',
+      apiKey: getVpsApiKey(),
+      model: getVpsDefaultModel(),
     };
     const fbResult = await testProviderConnection(fallbackVps, {
-      model: 'qwen2.5:3b',
+      model: getVpsDefaultModel(),
       message,
       prompt: fullPrompt,
       history,
@@ -1050,6 +1206,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
       replyClean = aiAntiRepetitionService.sanitizeAndVaryBotReply(replyClean, testBotReplies);
     } catch (_) {}
     console.log('[AI testAIConnection AFTER sanitize]:', JSON.stringify(replyClean));
+    replyClean = enforceFreightSequence(replyClean, { message, history: slicedHistory, quoteContext: testFreightQuote });
     result.response = enforceResponseWordLimit(replyClean, { ...finalAgent, lastUserMessage: message });
     console.log('[AI testAIConnection FINAL]:', JSON.stringify(result.response));
     result.analysis = analysisResult;
@@ -1057,7 +1214,6 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
     // Auto-preenchimento e formatação de mídia/resposta rápida para visualização no sandbox
     const normMsg = String(message || '').toLowerCase();
     const wantsMedia = normMsg.includes('foto') || normMsg.includes('imagem') || normMsg.includes('áudio') || normMsg.includes('audio') || normMsg.includes('video') || normMsg.includes('vídeo');
-    const isClosureIntent = /fechar|comprar|levar|fazer pedido|dados para entrega|fechamento|pode agendar/i.test(normMsg);
 
     if (wantsMedia && bestQuickReplyMatch && (!analysisResult || (!analysisResult.trigger_quick_reply && !analysisResult.send_media))) {
       if (!analysisResult) analysisResult = {};
@@ -1066,13 +1222,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, age
       } else {
         analysisResult.trigger_quick_reply = bestQuickReplyMatch.id;
       }
-    } else if (isClosureIntent && (!analysisResult || !analysisResult.trigger_quick_reply)) {
-      if (!analysisResult) analysisResult = {};
-      const closureQR = (allQuickReplies || []).find(q => q.id === '1549cbdc-9b7b-48b4-9dc9-c825dbeceb57' || /dados entrega/i.test(q.title || ''));
-      if (closureQR) {
-        analysisResult.trigger_quick_reply = closureQR.id;
-      }
     }
+    if (testFreightQuote?.ok) result.response = formatFreightQuoteReply(testFreightQuote);
 
     if (analysisResult?.trigger_quick_reply) {
       const triggeredQR = (allQuickReplies || []).find(q => q.id === analysisResult.trigger_quick_reply || q.title === analysisResult.trigger_quick_reply);
@@ -1215,8 +1366,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
   // Sempre garantir o VPS Engine como contingência / rota rápida do sistema
   const vpsEngineCandidate = {
     id: 'vps_engine',
-    apiKey: process.env.VPS_AI_API_KEY || process.env.GRG_AIPLATFORM_KEY || 'ap_live_96e854c33c1bbac06ba6e8dd7b2e70a6114c29a4a914d428',
-    model: 'qwen2.5:3b',
+    apiKey: getVpsApiKey(),
+    model: getVpsDefaultModel(),
     active: true,
     isVpsFallback: true,
   };
@@ -1306,9 +1457,12 @@ async function processAI({ contact, history, message, store, agentName, companyI
     console.warn('[AI SERVICE] Fast path evaluation error:', fastErr.message);
   }
 
-  if (fastPathResult && fastPathResult.text) {
+  if (fastPathResult && fastPathResult.text && getFulfillmentChoice(message, slicedHistory) !== 'delivery') {
     console.log(`[AI SERVICE] Rota Rápida VPS acionada com sucesso! Resposta instantânea em 0ms (Zero Tokens). Item: "${fastPathResult.title || 'FAQ'}"`);
-    const fastReply = enforceResponseWordLimit(fastPathResult.text, resolvedAgent);
+    const fastReply = enforceResponseWordLimit(
+      enforceFreightSequence(fastPathResult.text, { message, history: slicedHistory }),
+      resolvedAgent
+    );
     const resultObj = {
       ok: true,
       provider: 'vps_fast_path',
@@ -1322,7 +1476,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       promptTokens: 0,
       completionTokens: 0,
       totalTokens: 0,
-      agentName: resolvedAgent?.name || agentName || 'Camila',
+      agentName: resolvedAgent?.name || agentName || 'Atendente',
       memoriesUsed: ['Rota Rápida VPS: Memória Acoplada Multimodal (0ms)'],
       rulesTriggered: ['Fast Path Direto'],
     };
@@ -1340,6 +1494,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
       completionTokens: 0,
       totalTokens: 0,
       sessionId: memorySessionId,
+      userId: contact.userId || store?.userId || 'automation',
+      functionName: 'customer_reply',
+      algorithmName: resolvedAgentKey || agentKey || 'default',
     }, store).catch(() => {});
 
     return resultObj;
@@ -1439,8 +1596,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
     if (targetStoreId) {
       resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 AND id = $2', [resolvedCompanyId, targetStoreId])).rows[0];
     }
-    if (!resolvedStore) {
-      resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0];
+    if (!resolvedStore && !targetStoreId) {
+      const stores = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 ORDER BY created_at ASC LIMIT 2', [resolvedCompanyId])).rows;
+      if (stores.length === 1) resolvedStore = stores[0];
     }
   } catch (_stErr) {
     // Non-blocking fallback
@@ -1465,6 +1623,13 @@ async function processAI({ contact, history, message, store, agentName, companyI
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
+  const freightQuoteContext = await buildFreightQuoteContext({
+    message,
+    history: slicedHistory,
+    contact,
+    store: resolvedStore || {},
+  });
+  if (freightQuoteContext) contact.freightQuoteContext = freightQuoteContext;
   const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, {...contact,memoryContext:null})}${graphPromptToAdd}${evoPrompt}\n${require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
@@ -1540,9 +1705,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       let pKey = candidate.apiKey;
       const pModel = candidate.model;
 
-      if (!pKey && (pId === 'vps_engine' || pId === 'vps' || pId === 'api_platform' || pId === 'zai')) {
-        pKey = process.env.VPS_AI_API_KEY || process.env.GRG_AIPLATFORM_KEY || 'ap_live_96e854c33c1bbac06ba6e8dd7b2e70a6114c29a4a914d428';
-      }
+      if (!pKey && isVpsProvider(pId)) pKey = getVpsApiKey();
 
       try {
         console.log(`[AI SERVICE] Chamando provedor [${cIdx + 1}/${candidates.length}]: ${pId} (${pModel || 'default'})`);
@@ -1586,7 +1749,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
           const response = await axios.post(
             `${baseURL}/chat/completions`,
             {
-              model: (pModel && pModel !== 'qwen2.5:0.5b' && pModel !== 'laya-system1') ? pModel : (pId === 'vps_engine' || pId === 'zai' || pId === 'ollama' ? 'qwen2.5:3b' : 'gpt-4o-mini'),
+              model: (pModel && pModel !== 'auto' && pModel !== 'qwen2.5:0.5b' && pModel !== 'laya-system1')
+                ? pModel
+                : (isVpsProvider(pId) ? getVpsDefaultModel() : pId === 'ollama' ? 'qwen2.5:3b' : 'gpt-4o-mini'),
               messages,
               temperature,
               max_tokens: maxTokens,
@@ -1625,7 +1790,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       if (bestQuickReplyMatch && bestQuickReplyMatch.content) {
         reply = bestQuickReplyMatch.content;
       } else {
-        reply = 'Olá! Sou a Camila da Arte e Conforto. Como posso te ajudar com nossos blocos, cimento e churrasqueiras hoje?';
+        reply = 'Olá! Sou do atendimento da loja. Como posso ajudar?';
       }
       usedProvider = { id: 'vps_fallback', model: 'system_local' };
     }
@@ -1678,6 +1843,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
     let needsHuman = false;
     let tagsToAdd = [];
 
+    replyClean = enforceFreightSequence(replyClean, { message, history: slicedHistory, quoteContext: freightQuoteContext });
+
     try {
       const evalResult = aiAntiRepetitionService.evaluateCandidateReply({
         candidateReply: replyClean,
@@ -1707,6 +1874,10 @@ async function processAI({ contact, history, message, store, agentName, companyI
       replyClean = enforceResponseWordLimit(replyClean, { ...resolvedAgent, lastUserMessage: message });
     }
 
+    if (freightQuoteContext?.ok && !circuitBreakerTriggered) {
+      replyClean = formatFreightQuoteReply(freightQuoteContext);
+    }
+
     await aiLogService.saveLogEntry(
       {
         companyId: resolvedCompanyId,
@@ -1720,6 +1891,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
         completionTokens,
         totalTokens,
         sessionId: contact.sessionId || store?.sessionId || null,
+        userId: contact.userId || store?.userId || 'automation',
+        functionName: 'customer_reply',
+        algorithmName: resolvedAgentKey || agentKey || 'default',
       },
       store
     );
@@ -1828,6 +2002,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
           completionTokens: 0,
           totalTokens: 0,
           sessionId: contact.sessionId || store?.sessionId || null,
+          userId: contact.userId || store?.userId || 'automation',
+          functionName: 'customer_reply_error',
+          algorithmName: resolvedAgentKey || agentKey || 'default',
         },
         store
       )
@@ -2117,6 +2294,7 @@ module.exports = {
   compileSystemPrompt,
   testAIConnection,
   testProviderConnection,
+  listProviderModels,
   getAIIntegrationStatus,
   clearResponseCache,
   refineAgentPrompt,

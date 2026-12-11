@@ -4,6 +4,7 @@ const { pool } = require('../../infrastructure/config/database');
 const agents = require('../agents/services/aiAgentService');
 const ai = require('../../../services/ai.service');
 const { redact, isHeldOut, GUARDRAILS } = require('./historyLearning');
+const { validateDeliveryPricing } = require('../../../services/freightPricing');
 const { rateLimit } = require('express-rate-limit');
 
 function requireHistoryAuth(req, res, next) {
@@ -63,6 +64,13 @@ function createHistoryRouter({ repository = historySync.repository, db = pool, a
       settings={}
     }=req.body || {};
     if(typeof name!=='string' || !name.trim() || name.length>200 || typeof knowledge!=='string' || knowledge.length>30000) return res.status(400).json({error:'Informe nome e conhecimento válidos.'});
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+      return res.status(400).json({ error: 'As configurações da loja são inválidas.' });
+    }
+    if (settings.deliveryPricing != null) {
+      const validation = validateDeliveryPricing(settings.deliveryPricing);
+      if (!validation.valid) return res.status(400).json({ error: validation.error });
+    }
     const id=require('crypto').randomUUID();
     await db.query(`INSERT INTO ai_stores(
         company_id, id, name, segment, knowledge, phone, website, business_hours, policies, catalog_summary,
@@ -100,6 +108,15 @@ function createHistoryRouter({ repository = historySync.repository, db = pool, a
     }={...current,...(req.body || {})};
     const safeKnowledge = typeof knowledge === 'string' ? knowledge : '';
     if(typeof name!=='string' || !name.trim() || name.length>200 || typeof knowledge!=='string' || safeKnowledge.length>30000) return res.status(400).json({error:'Dados da loja inválidos.'});
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'settings')) {
+      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        return res.status(400).json({ error: 'As configurações da loja são inválidas.' });
+      }
+      if (settings.deliveryPricing != null) {
+        const validation = validateDeliveryPricing(settings.deliveryPricing);
+        if (!validation.valid) return res.status(400).json({ error: validation.error });
+      }
+    }
     const result=await db.query(`UPDATE ai_stores SET
         name=CASE WHEN $17::jsonb ? 'name' THEN $3 ELSE name END,
         knowledge=CASE WHEN $17::jsonb ? 'knowledge' THEN $4 ELSE knowledge END,

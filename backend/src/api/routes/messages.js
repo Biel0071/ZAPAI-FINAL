@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('inbox'));
 const messagesController = require('../controllers/messagesController');
 const outboundQueueController = require('../controllers/outboundQueueController');
 

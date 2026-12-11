@@ -8,20 +8,25 @@ let sessionStatus = 'connected';
 let sessionAutomationPaused = false;
 const queueSock = {};
 let sendCalls = 0;
+let humanTakeover = false;
+let campaignConsentAllowed = true;
 stub('fs/promises', { mkdir: async () => {}, access: async () => {}, readFile: async () => JSON.stringify(persisted), writeFile: async (_path, text) => { if (failWrites) throw new Error('disk failed'); persisted = JSON.parse(text); }, rename: async () => {} });
 stub('../src/data/store/messageStore', { addMessage: () => ({ id: 'message-a' }) });
 stub('../services/sessionManager', { DEFAULT_SESSION: 'main', normalizeSessionName: value => value, isRuntimeActive: () => true, getSession: () => ({ sessionId: 'wa-a', companyId: sessionOwner, status: sessionStatus, automationPaused: sessionAutomationPaused, sock: queueSock }) });
-stub('../services/whatsappService', { normalizePhone: value => String(value).split('@')[0], sendMessage: async () => { sendCalls++; return { key: { id: 'wa-message', remoteJid: '5511888888888@s.whatsapp.net' } }; } });
+stub('../services/whatsappService', { normalizePhone: value => String(value).split('@')[0], sendMessage: async (_sock, _phone, _text, options = {}) => { const allowed = await options.beforeSend?.(); if (allowed === false || allowed?.allowed === false) throw Object.assign(new Error('send denied'), { code: 'AUTOMATED_REPLY_CANCELLED', reason: allowed?.reason, nonRetryable: true }); sendCalls++; return { key: { id: 'wa-message', remoteJid: '5511888888888@s.whatsapp.net' } }; } });
 stub('../src/api/controllers/messages', { registerOutgoingMessage: async () => ({ message: { id: 'message-a' } }) });
 stub('../src/api/controllers/messagesController', { registerOutgoingMessage: async () => ({ message: { id: 'message-a' } }) });
 stub('../services/aiReplyGuard', { getAutomatedReplyPermission: async () => ({ allowed: true }) });
 stub('../services/correlationTracker', { generateMessageTraceId: () => Math.random().toString(), traceLog() {}, startTrace: () => ({ traceId: 't-1', finish() {} }), getTrace: () => null, endTrace() {} });
 stub('../services/messageAckPipeline', { ACK_STATES: { PENDING: 'pending' }, transitionAck() {}, registerDbMapping() {}, getAckState: () => null, emitAckUpdate() {} });
-stub('../src/infrastructure/config/database', { query: async () => ({ rows: [{ session_id: 'wa-a' }] }) });
+stub('../src/infrastructure/config/database', { query: async sql => ({ rows: String(sql).includes('from_me = FALSE') ? [] : [{ session_id: 'wa-a' }] }) });
+stub('../src/data/repositories/conversationRepository', { getConversationById: async id => ({ id }), getConversationByPhone: async () => null });
+stub('../src/messaging/inbox/inbox/services/ConversationRuntimeService', { getConversationRuntime: () => ({ controlMode: humanTakeover ? 'human_active' : 'ai_active', aiPausedUntil: null }) });
+stub('../services/messagingConsentService', { checkCampaignConsent: async () => ({ allowed: campaignConsentAllowed, reason: campaignConsentAllowed ? 'consented' : 'consent_required' }) });
 let mediaAllowed = true;
 stub('../services/enterprise/media-service', { normalizeMediaReference: value => value, canAccessMedia: async () => mediaAllowed, findMediaFile: async () => '/owned/file.jpg' });
 const queue = require('../services/outboundQueueService');
-test.beforeEach(async () => { persisted = { items: [], version: 1 }; failWrites = false; sessionOwner = 'tenant-a'; sessionStatus = 'connected'; sessionAutomationPaused = false; sendCalls = 0; await queue.initializeOutboundQueue({ store: { databaseEnabled: true } }); await queue.shutdownOutboundQueue(); });
+test.beforeEach(async () => { persisted = { items: [], version: 1 }; failWrites = false; sessionOwner = 'tenant-a'; sessionStatus = 'connected'; sessionAutomationPaused = false; sendCalls = 0; humanTakeover = false; campaignConsentAllowed = true; await queue.initializeOutboundQueue({ store: { databaseEnabled: true } }); await queue.shutdownOutboundQueue(); });
 const payload = (overrides = {}) => ({ phone: '5511888888888', text: 'Teste', companyId: 'tenant-a', sessionId: 'wa-a', correlationId: 'request-a', nextAttemptAt: new Date(Date.now() + 60000).toISOString(), metadata: { conversationId: 'conv-a', isFlowStep: true, currentStep: 1, totalSteps: 2 }, ...overrides });
 
 test('queue idempotency includes company, session, conversation and individual flow step', async () => {
@@ -180,6 +185,32 @@ test('flow steps strictly execute sequentially and dynamically reschedule subseq
   // Verify dynamic rescheduling: step 2's nextAttemptAt was rescheduled after step 1 finished
   const scheduledTime = new Date(queuedStep2.nextAttemptAt).getTime();
   assert.ok(scheduledTime >= Date.now() - 50, 'Step 2 must be scheduled relative to Step 1 completion');
+});
+
+test('campaign conversation sequence stops when a human takes over', async () => {
+  humanTakeover = true;
+  const now = new Date().toISOString();
+  const campaignMetadata = { campaignId: 'campaign-a', conversationId: 'conv-a', flowRunId: 'campaign-run-a', isFlowStep: true, source: 'campaign_flow', sequenceStartedAt: now, currentStep: 1, totalSteps: 2 };
+  await queue.enqueueBatch([
+    payload({ correlationId: 'campaign-human-step-1', nextAttemptAt: now, metadata: campaignMetadata }),
+    payload({ correlationId: 'campaign-human-step-2', nextAttemptAt: now, metadata: { ...campaignMetadata, currentStep: 2 } }),
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sendCalls, 0);
+  assert.equal(persisted.items.filter(item => item.state === 'cancelled').length, 2);
+});
+
+test('campaign delivery is cancelled at transport when consent is missing', async () => {
+  campaignConsentAllowed = false;
+  const now = new Date().toISOString();
+  await queue.enqueue(payload({
+    correlationId: 'campaign-no-consent',
+    nextAttemptAt: now,
+    metadata: { campaignId: 'campaign-a', source: 'campaign_flow', isFlowStep: true, currentStep: 1, totalSteps: 1 },
+  }));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sendCalls, 0);
+  assert.equal(persisted.items.find(item => item.correlationId === 'campaign-no-consent')?.state, 'cancelled');
 });
 
 test('concurrency lock prevents picking a second message for the same phone while one is in-flight', async () => {

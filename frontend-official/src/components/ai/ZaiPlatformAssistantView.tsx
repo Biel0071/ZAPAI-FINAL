@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Send, ShieldCheck, Loader2 } from "lucide-react";
 import { apiService } from "@/core/services/apiService";
 import { cn } from "@/core/lib/utils";
+import { useAdminAuth } from "@/state/hooks/useAdminAuth";
 
 interface ZaiPlatformAssistantViewProps {
   onOpenNewAgentWizard?: (defaultRole?: string) => void;
@@ -45,6 +46,7 @@ function normalize(value: string) {
 }
 
 export function ZaiPlatformAssistantView({ onOpenNewAgentWizard, onRefreshAgents, onNavigate }: ZaiPlatformAssistantViewProps) {
+  const { session } = useAdminAuth();
   const [assistantConfig, setAssistantConfig] = useState<ZaiAssistantConfig>(() => getZaiAssistantConfig());
   const [input, setInput] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
@@ -184,6 +186,10 @@ export function ZaiPlatformAssistantView({ onOpenNewAgentWizard, onRefreshAgents
   const avatarSrc = assistantConfig.mascotAvatarUrl || "/assets/mascot/zaibot_avatar.png";
   const toneLabel =
     ZAI_PERSONALITY_TONES.find((t) => t.id === assistantConfig.personality?.tone)?.label || "Executivo & Direto";
+
+  if (session?.originalRole !== "master_admin") {
+    return <div role="alert" className="rounded-xl border border-border p-4 text-sm text-muted-foreground">Assistente ZAI disponível somente para o administrador mestre.</div>;
+  }
 
   return (
     <div className="space-y-4 min-w-0 max-w-full overflow-hidden">

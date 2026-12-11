@@ -52,7 +52,9 @@ test('AI logs and metrics isolate canonical conversations and reject unowned fal
     unavailable = false;
     await service.saveLogEntry({ companyId: 'tenant-a', conversationId: '5531993807167', sessionId: 'main', totalTokens: 2 }, store);
     const inserted = queries.find(item => item.sql.includes('INSERT INTO ai_logs'));
-    assert.equal(inserted.params[0], '7');
+    assert.equal(inserted.params[0], 'tenant-a');
+    assert.equal(inserted.params[1], 'automation');
+    assert.equal(inserted.params[4], '7');
     const saved = JSON.parse(stored)[0];
     assert.equal(saved.companyId, 'tenant-a');
     assert.equal(saved.conversationId, '7');

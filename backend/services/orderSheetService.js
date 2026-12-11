@@ -24,20 +24,6 @@ const messageRepository = require('../src/data/repositories/messageRepository');
 const conversationRuntimeService = require('../src/messaging/inbox/inbox/services/ConversationRuntimeService');
 const { normalizePhone } = require('./whatsapp/shared/identifiers');
 
-// Preços de referência padrão do catálogo oficial
-const DEFAULT_CATALOG_PRICES = {
-  'churrasqueira': { name: 'Churrasqueira Pré-Moldada Trio Completa', defaultPrice: 990.00, unit: 'unidade' },
-  'tijolo': { name: 'Tijolo 8 Furos Cerâmico (Milheiro)', defaultPrice: 720.00, unit: 'milheiro' },
-  'cimento': { name: 'Cimento CP II 50kg', defaultPrice: 34.90, unit: 'saco' },
-  'caixa_5000': { name: "Caixa d'Água 5.000 Litros Polietileno com Tampa", defaultPrice: 2490.00, unit: 'unidade' },
-  'caixa_3000': { name: "Caixa d'Água 3.000 Litros Polietileno com Tampa", defaultPrice: 1690.00, unit: 'unidade' },
-  'caixa_1000': { name: "Caixa d'Água 1.000 Litros Polietileno com Tampa", defaultPrice: 449.00, unit: 'unidade' },
-  'caixa_500': { name: "Caixa d'Água 500 Litros Polietileno com Tampa", defaultPrice: 289.00, unit: 'unidade' },
-  'bloco': { name: 'Bloco de Concreto Estrutural 14x19x39', defaultPrice: 4.80, unit: 'unidade' },
-  'telha': { name: 'Telha Fibrocimento 2,44 x 1,10m', defaultPrice: 49.90, unit: 'unidade' },
-  'betoneira': { name: 'Betoneira 400L com Motor Monofásico', defaultPrice: 3890.00, unit: 'unidade' },
-};
-
 function formatMoneyBRL(amount = 0) {
   const num = Number(amount) || 0;
   return num.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -47,7 +33,40 @@ function cleanText(val = '') {
   return String(val || '').trim();
 }
 
-const PRODUCT_EXCLUDE_REGEX = /(?:churrasqueira|trio|forno|fog[aã]o|caixa|d['’]?\s*agua|d['’]?\s*água|reservat[oó]rio|tijolo|milheiro|cimento|bloco|telha|areia|brita|produto|material|pre[çc]o|valor|quanto|qual|entrega\s+d[ao]|loja|gr[aá]tis|frete|sem\s+custo|promo[çc][aã]o|desconto)/i;
+const PRODUCT_EXCLUDE_REGEX = /(?:produto|item|material|pre[çc]o|valor|quanto|qual|entrega\s+d[ao]|loja|gr[aá]tis|frete|sem\s+custo|promo[çc][aã]o|desconto|pagamento|retirada|pedido)/i;
+
+function parseMoneyBRL(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const cleaned = raw.replace(/R\$/i, '').replace(/\s/g, '');
+  const normalized = cleaned.includes(',') ? cleaned.replace(/\./g, '').replace(',', '.') : cleaned;
+  const amount = Number(normalized);
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
+}
+
+function findQuotedSubtotal(messages = []) {
+  for (const message of [...messages].reverse()) {
+    if (!message.from_me) continue;
+    const text = String(message.text || message.content || '');
+    const match = text.match(/(?:subtotal\s+(?:dos?\s+)?(?:produtos|itens)|total\s+dos?\s+(?:produtos|itens))\s*:?\s*(?:R\$\s*)?([\d.]+(?:,\d{1,2})?)/i);
+    if (match) return parseMoneyBRL(match[1]);
+  }
+  return null;
+}
+
+function findExplicitQuantity(messages = []) {
+  const quantities = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, três: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };
+  const words = Object.keys(quantities).join('|');
+  for (const message of [...messages].reverse()) {
+    if (message.from_me) continue;
+    const text = String(message.text || message.content || '').toLowerCase();
+    const match = text.match(new RegExp(`\\b(?:quero|preciso|vou querer|gostaria de|separe|separa|manda|leve|leva|seriam?)\\s+(\\d{1,4}|${words})\\b`, 'i'));
+    if (!match) continue;
+    const value = Number(match[1]) || quantities[match[1].toLowerCase()];
+    if (value > 0 && value <= 10000) return value;
+  }
+  return null;
+}
 
 function sanitizeDeliveryField(val) {
   if (!val) return '';
@@ -120,9 +139,9 @@ async function extractSheetDataFromConversation(conversationId, companyId = 'def
   const messagesResult = await query(
     `SELECT id, text, content, from_me, sender, direction, created_at
      FROM messages
-     WHERE conversation_id = $1
+     WHERE conversation_id = $1 AND company_id = $2
      ORDER BY created_at ASC`,
-    [conversationId]
+    [conversationId, cleanCompany]
   );
   const messages = messagesResult.rows;
 
@@ -237,121 +256,57 @@ async function extractSheetDataFromConversation(conversationId, companyId = 'def
     deliveryAddress = parts.length > 0 ? parts.join(', ') : '';
   }
 
-  // Helper para extrair quantidades dinâmicas (dígitos ou por extenso)
-  const parseItemQuantity = (text = '', keywords = []) => {
-    const wordNums = { 'uma': 1, 'um': 1, 'duas': 2, 'dois': 2, 'tres': 3, 'três': 3, 'quatro': 4, 'cinco': 5, 'seis': 6, 'dez': 10 };
-    for (const [w, n] of Object.entries(wordNums)) {
-      for (const kw of keywords) {
-        if (new RegExp(`\\b${w}\\s+${kw}`, 'i').test(text)) return n;
-      }
-      if (new RegExp(`(?:quero|preciso de|manda|leva|seriam?)\\s+${w}\\b`, 'i').test(text)) return n;
-    }
-    for (const kw of keywords) {
-      const m = text.match(new RegExp(`(\\d+)\\s*(?:unidades?|un|pe[çc]as?)?\\s*${kw}`, 'i'));
-      if (m && Number(m[1]) > 0 && Number(m[1]) < 1000) return Number(m[1]);
-    }
-    const general = text.match(/(?:quero|comprar|preciso de|seriam?|manda)\s+(\d+)\b/i);
-    if (general && Number(general[1]) > 0 && Number(general[1]) < 1000) return Number(general[1]);
-    return 1;
-  };
-
-  // Identifica itens do pedido e quantidade
-  const items = [];
+  // Use explicit conversation memory/quotes; never populate a tenant order with another shop's catalog.
   const allCustomerText = messages.filter(m => !m.from_me).map(m => String(m.text || m.content || '')).join(' ');
   const normalizedAll = allCustomerText.toLowerCase();
-
-  // 1. Caixa d'água
-  if (normalizedAll.includes('caixa') || normalizedAll.includes('dagua') || normalizedAll.includes('reservatorio') || memoryCommercial.activeProduct?.toLowerCase().includes('caixa')) {
-    let capacity = memoryCommercial.capacity;
-    if (!capacity) {
-      if (normalizedAll.includes('5000') || normalizedAll.includes('5 mil')) capacity = '5.000 Litros';
-      else if (normalizedAll.includes('3000') || normalizedAll.includes('3 mil')) capacity = '3.000 Litros';
-      else if (normalizedAll.includes('1000') || normalizedAll.includes('1 mil') || normalizedAll.includes('mil litros')) capacity = '1.000 Litros';
-      else if (normalizedAll.includes('500')) capacity = '500 Litros';
-      else capacity = '5.000 Litros'; // Default mais comum no anúncio
-    }
-    const catKey = capacity.includes('5.000') ? 'caixa_5000' : capacity.includes('3.000') ? 'caixa_3000' : capacity.includes('1.000') ? 'caixa_1000' : 'caixa_500';
-    const def = DEFAULT_CATALOG_PRICES[catKey] || DEFAULT_CATALOG_PRICES.caixa_5000;
-    const qty = parseItemQuantity(normalizedAll, ['caixas?', 'reservat[oó]rios?']);
+  const items = Array.isArray(memoryCommercial.items)
+    ? memoryCommercial.items.map(item => {
+      const quantity = Math.max(1, Number(item.quantity) || 1);
+      const unitPrice = parseMoneyBRL(item.unitPrice);
+      const totalPrice = parseMoneyBRL(item.totalPrice) ?? (unitPrice == null ? null : unitPrice * quantity);
+      return { item: cleanText(item.name || item.item || 'Item'), specification: cleanText(item.specification), quantity, unitPrice, totalPrice };
+    })
+    : [];
+  if (!items.length) {
+    const explicitQuantity = Number(memoryCommercial.quantity || memoryFacts.quantity) || findExplicitQuantity(messages);
+    const quantity = Math.max(1, Number(explicitQuantity) || 1);
+    const unitPrice = parseMoneyBRL(memoryCommercial.unitPrice ?? memoryCommercial.price);
+    const totalPrice = parseMoneyBRL(memoryCommercial.productTotal ?? memoryCommercial.subtotal) ?? findQuotedSubtotal(messages);
     items.push({
-      item: def.name,
-      specification: `Capacidade ${capacity}`,
-      quantity: qty,
-      unitPrice: def.defaultPrice,
-      totalPrice: def.defaultPrice * qty,
-    });
-  }
-
-  // 2. Churrasqueira
-  if (normalizedAll.includes('churrasqueira') || normalizedAll.includes('trio') || memoryCommercial.activeProduct?.toLowerCase().includes('churrasqueira')) {
-    const def = DEFAULT_CATALOG_PRICES.churrasqueira;
-    const qty = parseItemQuantity(normalizedAll, ['churrasqueiras?', 'trios?']);
-    items.push({
-      item: def.name,
-      specification: 'Modelo Tijolinho 3 em 1 (Churrasqueira + Forno + Fogão)',
-      quantity: qty,
-      unitPrice: def.defaultPrice,
-      totalPrice: def.defaultPrice * qty,
-    });
-  }
-
-  // 3. Tijolos
-  if (normalizedAll.includes('tijolo') || normalizedAll.includes('milheiro') || memoryCommercial.activeProduct?.toLowerCase().includes('tijolo')) {
-    let qty = 1;
-    const qtyMatch = normalizedAll.match(/(\d+)\s*(?:milheiro|mil|milheiros)/);
-    if (qtyMatch && Number(qtyMatch[1]) > 0) qty = Number(qtyMatch[1]);
-    const def = DEFAULT_CATALOG_PRICES.tijolo;
-    items.push({
-      item: def.name,
-      specification: '8 Furos Cerâmico Alta Resistência',
-      quantity: qty,
-      unitPrice: def.defaultPrice,
-      totalPrice: def.defaultPrice * qty,
-    });
-  }
-
-  // 4. Cimento
-  if (normalizedAll.includes('cimento') || memoryCommercial.activeProduct?.toLowerCase().includes('cimento')) {
-    let qty = 10;
-    const qtyMatch = normalizedAll.match(/(\d+)\s*(?:saco|sacos)/);
-    if (qtyMatch && Number(qtyMatch[1]) > 0) qty = Number(qtyMatch[1]);
-    const def = DEFAULT_CATALOG_PRICES.cimento;
-    items.push({
-      item: def.name,
-      specification: 'CP II Nacional 50kg',
-      quantity: qty,
-      unitPrice: def.defaultPrice,
-      totalPrice: def.defaultPrice * qty,
-    });
-  }
-
-  // Se nenhum item foi detectado por padrão, usa produto geral de cotação
-  if (items.length === 0) {
-    const primaryName = memoryCommercial.activeProduct || conv.summary || 'Item sob cotação';
-    items.push({
-      item: primaryName,
-      specification: 'Conforme interesse manifestado na conversa',
-      quantity: 1,
-      unitPrice: 0.00,
-      totalPrice: 0.00,
+      item: cleanText(memoryCommercial.activeProduct || memoryFacts.product || conv.summary || 'Item não especificado'),
+      specification: '',
+      quantity,
+      unitPrice,
+      totalPrice: totalPrice ?? (unitPrice == null ? null : unitPrice * quantity),
     });
   }
 
   // Resumo financeiro estruturado
-  const productTotal = items.reduce((acc, curr) => acc + (Number(curr.totalPrice) || 0), 0);
-  let freight = Number(memoryCommercial.freightPrice) || 0;
-  if (!freight && (deliveryAddress !== 'A combinar com o atendente' || neighborhood || city || cep)) {
-    freight = 65.12;
-  }
+  const productTotalConfirmed = items.every(item => item.totalPrice != null)
+    && items.some(item => Number(item.totalPrice) > 0);
+  const productTotal = productTotalConfirmed
+    ? items.reduce((acc, curr) => acc + Number(curr.totalPrice), 0)
+    : 0;
+  const configuredFreight = Number(memoryCommercial.freightPrice);
+  const freightConfirmed = Number.isFinite(configuredFreight) && configuredFreight >= 0
+    && memoryCommercial.freightConfirmed === true;
+  const freight = freightConfirmed ? Math.round(configuredFreight) : 0;
   const orderTotal = productTotal + freight;
-  const deliveryTime = memoryCommercial.deliveryTime || '3 a 5 dias úteis';
-  const pixDiscountRate = 0.05; // 5% de desconto à vista no valor dos produtos
+  const deliveryTime = memoryCommercial.deliveryTime || '';
+  const pixDiscountRate = Math.max(0, Math.min(1, Number(memoryCommercial.pixDiscountRate) || 0));
   const pixTotal = (productTotal * (1 - pixDiscountRate)) + freight;
-  const installment10x = orderTotal > 0 ? orderTotal / 10 : 0;
+  const installments = Math.max(0, Math.floor(Number(memoryCommercial.installments) || 0));
+  const installmentAmount = installments > 0 && orderTotal > 0 ? orderTotal / installments : null;
+  const deliveryMethod = String(memoryCommercial.deliveryMethod || memoryCommercial.fulfillmentMethod || '').toLowerCase();
+  const isPickup = /pickup|retirada|retirar|buscar/.test(deliveryMethod);
+  const isDelivery = /delivery|entrega/.test(deliveryMethod);
+  const orderTotalConfirmed = productTotalConfirmed && (isPickup || (isDelivery && freightConfirmed));
 
   // Forma de pagamento
-  let paymentMethod = 'pix';
-  if (normalizedAll.includes('cartao') || normalizedAll.includes('cartão') || normalizedAll.includes('parcel')) {
+  let paymentMethod = null;
+  if (normalizedAll.includes('pix')) {
+    paymentMethod = 'pix';
+  } else if (normalizedAll.includes('cartao') || normalizedAll.includes('cartão') || normalizedAll.includes('parcel')) {
     paymentMethod = 'cartao';
   }
 
@@ -371,12 +326,18 @@ async function extractSheetDataFromConversation(conversationId, companyId = 'def
     reference: reference || null,
     items,
     productTotal,
+    productTotalConfirmed,
     freight,
     orderTotal,
     totalPrice: orderTotal,
     deliveryTime,
+    freightConfirmed,
+    deliveryMethod,
+    orderTotalConfirmed,
+    pixDiscountRate,
     pixTotal,
-    installment10x,
+    installments,
+    installmentAmount,
     paymentMethod,
     summary: conv.summary || '',
   };
@@ -407,7 +368,13 @@ async function saveConversationSheet(sheetData, companyId = 'default') {
     totalPrice,
     deliveryTime,
     pixTotal,
-    installment10x,
+    installments,
+    installmentAmount,
+    freightConfirmed,
+    pixDiscountRate,
+    deliveryMethod,
+    productTotalConfirmed,
+    orderTotalConfirmed,
     paymentMethod,
     observations,
     status = 'generated',
@@ -431,7 +398,13 @@ async function saveConversationSheet(sheetData, companyId = 'default') {
     totalPrice: orderTotal ?? totalPrice,
     deliveryTime,
     pixTotal,
-    installment10x,
+    installments,
+    installmentAmount,
+    freightConfirmed,
+    pixDiscountRate,
+    deliveryMethod,
+    productTotalConfirmed,
+    orderTotalConfirmed,
     paymentMethod,
     observations,
     status,
@@ -478,7 +451,7 @@ async function saveConversationSheet(sheetData, companyId = 'default') {
         deliveryCep,
         JSON.stringify(items || []),
         totalPrice || orderTotal || 0,
-        paymentMethod || 'pix',
+        paymentMethod,
         status,
         summaryText,
         JSON.stringify(sheetData),
@@ -511,7 +484,7 @@ async function saveConversationSheet(sheetData, companyId = 'default') {
         deliveryCep,
         JSON.stringify(items || []),
         totalPrice || orderTotal || 0,
-        paymentMethod || 'pix',
+        paymentMethod || null,
         status,
         summaryText,
         JSON.stringify(sheetData),
@@ -606,11 +579,22 @@ function buildSheetText(sheet) {
     .join('\n');
 
   const productTotal = Number(sheet.productTotal ?? sheet.totalPrice) || 0;
+  const productTotalConfirmed = sheet.productTotalConfirmed !== false
+    && (sheet.productTotalConfirmed === true || (sheet.items || []).some(item => Number(item.totalPrice) > 0));
   const freight = Number(sheet.freight) || 0;
+  const freightConfirmed = sheet.freightConfirmed === true;
+  const deliveryMethod = String(sheet.deliveryMethod || '').toLowerCase();
+  const isPickup = /pickup|retirada|retirar|buscar/.test(deliveryMethod);
+  const isDelivery = /delivery|entrega/.test(deliveryMethod) || deliveryLines.length > 0;
+  const orderTotalConfirmed = sheet.orderTotalConfirmed !== false
+    && productTotalConfirmed && (isPickup || (isDelivery && freightConfirmed));
   const orderTotal = Number(sheet.orderTotal ?? (productTotal + freight)) || productTotal;
-  const deliveryTime = sheet.deliveryTime || '3 a 5 dias úteis';
-  const pixTotal = Number(sheet.pixTotal ?? (productTotal * 0.95 + freight));
-  const installment10x = Number(sheet.installment10x ?? (orderTotal > 0 ? orderTotal / 10 : 0));
+  const deliveryTime = sheet.deliveryTime || '';
+  const pixDiscountRate = Math.max(0, Math.min(1, Number(sheet.pixDiscountRate) || 0));
+  const pixTotal = Number(sheet.pixTotal ?? (productTotal * (1 - pixDiscountRate) + freight));
+  const installments = Math.max(0, Math.floor(Number(sheet.installments) || 0));
+  const installmentAmount = Number(sheet.installmentAmount)
+    || (installments > 0 && orderTotal > 0 ? orderTotal / installments : 0);
 
   const textBlocks = [
     '📋 *FICHA DE PEDIDO & ORÇAMENTO*',
@@ -630,14 +614,14 @@ function buildSheetText(sheet) {
     '📦 *Itens*',
     itemsText || '• Materiais conforme negociação',
     '',
-    `💰 *Valor dos Produtos:* ${formatMoneyBRL(productTotal)}`,
-    freight > 0 ? `🚚 *Frete:* ${formatMoneyBRL(freight)}` : null,
-    `💵 *Total do Pedido:* ${formatMoneyBRL(orderTotal)}`,
-    deliveryLines.length > 0 ? `⏱️ *Prazo de Entrega:* ${deliveryTime}` : null,
+    `💰 *Valor dos Produtos:* ${productTotalConfirmed ? formatMoneyBRL(productTotal) : 'A confirmar'}`,
+    isPickup ? '🚚 *Frete:* R$ 0' : isDelivery ? `🚚 *Frete:* ${freightConfirmed ? formatMoneyBRL(Math.round(freight)) : 'A confirmar após consulta do CEP'}` : null,
+    `💵 *Total do Pedido:* ${orderTotalConfirmed ? formatMoneyBRL(orderTotal) : 'A confirmar'}`,
+    deliveryLines.length > 0 && deliveryTime ? `⏱️ *Prazo de Entrega:* ${deliveryTime}` : null,
     '',
-    '💳 *Condições de Pagamento*',
-    `• PIX à Vista: ${formatMoneyBRL(pixTotal)} (com 5% de desconto nos produtos)`,
-    `• Cartão: 10x sem juros de ${formatMoneyBRL(installment10x)}`,
+    pixDiscountRate > 0 ? '💳 *Condições de Pagamento*' : null,
+    pixDiscountRate > 0 ? `• PIX: ${formatMoneyBRL(pixTotal)} (${(pixDiscountRate * 100).toLocaleString('pt-BR')}% de desconto informado)` : null,
+    installments > 0 ? `• Cartão: ${installments}x conforme condição informada, de ${formatMoneyBRL(installmentAmount)}` : null,
   );
 
   if (sheet.observations) {
@@ -646,7 +630,7 @@ function buildSheetText(sheet) {
 
   textBlocks.push(
     '──────────────────────────────',
-    'Por favor confirme se os dados e o endereço acima estão corretos para agendarmos sua entrega e gerarmos a chave PIX!'
+    'Por favor confirme se os dados e os valores acima estão corretos para darmos continuidade ao atendimento.'
   );
 
   return textBlocks.filter(line => line !== null && line !== undefined).join('\n');

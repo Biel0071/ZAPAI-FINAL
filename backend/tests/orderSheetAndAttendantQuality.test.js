@@ -62,7 +62,8 @@ test('1. Extract sheet data and calculate pricing from customer messages', async
   assert.ok(sheetData.deliveryAddress.includes('Vila Hortência'));
   assert.ok(sheetData.items.length >= 1);
   assert.equal(sheetData.paymentMethod, 'pix');
-  assert.ok(sheetData.totalPrice >= 2000);
+  assert.equal(sheetData.productTotalConfirmed, false, 'A quoted unit price is not treated as an item subtotal');
+  assert.equal(sheetData.orderTotalConfirmed, false);
 
   // 2. Salva a ficha de pedido gerada
   const savedSheet = await orderSheetService.saveConversationSheet(sheetData, TEST_TENANT);
@@ -70,7 +71,8 @@ test('1. Extract sheet data and calculate pricing from customer messages', async
   assert.equal(savedSheet.status, 'generated');
   assert.ok(savedSheet.summary_text.includes('FICHA DE PEDIDO'));
   assert.ok(savedSheet.summary_text.includes('Carlos Eduardo'));
-  assert.ok(savedSheet.summary_text.includes('PIX à Vista'));
+  assert.ok(savedSheet.summary_text.includes('Valor dos Produtos:* A confirmar'));
+  assert.ok(!savedSheet.summary_text.includes('PIX:'));
 
   // 3. Consulta ficha por conversationId
   const fetchedSheet = await orderSheetService.getLatestSheetForConversation(convId, TEST_TENANT);
@@ -164,7 +166,7 @@ test('4. Conversational revision: handles dynamic quantities and updated address
   assert.equal(sheetData.customerName, 'Mariana Silva');
   assert.ok(sheetData.deliveryAddress.includes('Trujillo'), 'Must adopt revised neighborhood Trujillo');
   assert.equal(sheetData.items[0].quantity, 2, 'Must detect 2 units from "duas caixas"');
-  assert.equal(sheetData.items[0].totalPrice, 4980.00, 'Total price must be 2x unit price');
+  assert.equal(sheetData.items[0].totalPrice, null, 'An unconfirmed catalog price must not be calculated into the order');
 
   // Salva ficha e verifica idempotência
   const sheet1 = await orderSheetService.saveConversationSheet(sheetData, TEST_TENANT);
@@ -173,7 +175,7 @@ test('4. Conversational revision: handles dynamic quantities and updated address
   assert.equal(sheet1.id, sheet2.id, 'Idempotent save must update existing open sheet without duplicate records');
 });
 
-test('5. Customer confirmation auto-finalization in attendantQualityDaemon sweep', async () => {
+test('5. Customer confirmation does not finalize an order with unconfirmed totals', async () => {
   const convRes = await query(
     `SELECT id FROM conversations WHERE company_id = $1 AND remote_jid = '5511988887777@s.whatsapp.net' LIMIT 1`,
     [TEST_TENANT]
@@ -190,14 +192,14 @@ test('5. Customer confirmation auto-finalization in attendantQualityDaemon sweep
   // Executa o sweep do daemon
   await attendantQualityDaemon.runAnalysisSweep({ companyId: TEST_TENANT });
 
-  // A conversa agora deve estar finalizada e AI pausada para atendente humano com PIX
+  // A conversa remains active until its catalog price and order total are confirmed.
   const updatedConv = await conversationRepository.getConversationById(convId);
   assert.ok(updatedConv);
-  assert.equal(updatedConv.aiEnabled, false, 'AI must be disabled for human takeover');
-  assert.equal(updatedConv.status, 'aguarda_pix');
+  assert.equal(updatedConv.aiEnabled, true);
+  assert.notEqual(updatedConv.status, 'aguarda_pix');
   const tags = updatedConv.tags || [];
-  assert.ok(tags.includes('aguarda_pix'));
-  assert.ok(tags.includes('atendimento_finalizado'));
+  assert.ok(!tags.includes('aguarda_pix'));
+  assert.ok(!tags.includes('atendimento_finalizado'));
 });
 
 test('6. Dynamic order sheet: omits CPF, E-mail, and Reference when not provided by customer', async () => {
@@ -209,13 +211,19 @@ test('6. Dynamic order sheet: omits CPF, E-mail, and Reference when not provided
     deliveryCity: 'Ipojuca',
     deliveryState: 'PE',
     deliveryCep: '55590-000',
-    items: [{ item: "Caixa d'Água Fortlev 2000L", quantity: 1 }],
+    items: [{ item: "Caixa d'Água Fortlev 2000L", quantity: 1, totalPrice: 499 }],
     productTotal: 499.00,
     freight: 65.12,
     orderTotal: 564.12,
     deliveryTime: '3 a 5 dias úteis',
     pixTotal: 539.17,
-    installment10x: 56.41,
+    installments: 10,
+    installmentAmount: 56.41,
+    pixDiscountRate: 0.05,
+    deliveryMethod: 'delivery',
+    freightConfirmed: true,
+    productTotalConfirmed: true,
+    orderTotalConfirmed: true,
   });
 
   // Must contain base fields
@@ -232,8 +240,8 @@ test('6. Dynamic order sheet: omits CPF, E-mail, and Reference when not provided
   assert.ok(sheetWithoutOptionals.includes('Total do Pedido:'));
   assert.ok(sheetWithoutOptionals.includes('Prazo de Entrega:'));
   assert.ok(sheetWithoutOptionals.includes('3 a 5 dias úteis'));
-  assert.ok(sheetWithoutOptionals.includes('PIX à Vista:'));
-  assert.ok(sheetWithoutOptionals.includes('Cartão: 10x sem juros de'));
+  assert.ok(sheetWithoutOptionals.includes('PIX:'));
+  assert.ok(sheetWithoutOptionals.includes('Cartão: 10x conforme condição informada'));
 
   // Must NOT contain empty CPF, E-mail or Reference lines
   assert.ok(!sheetWithoutOptionals.includes('CPF:'));
@@ -302,7 +310,7 @@ test('8. ERP webhook integration: dispatchSheetToErp prepares payload and sends 
   assert.ok(result.payload.sheet);
 });
 
-test('9. Empty/bugged delivery sanitization: omits delivery block completely from dispatch text while generating sheet with PIX and Cartão', async () => {
+test('9. Empty delivery sanitization omits the delivery block and unconfigured payment claims', async () => {
   const convRes = await query(
     `INSERT INTO conversations (company_id, remote_jid, status, lead_temperature, funnel_stage, ai_enabled)
      VALUES ($1, '5511966665555@s.whatsapp.net', 'open', 'warm', 'negociacao', TRUE)
@@ -333,9 +341,10 @@ test('9. Empty/bugged delivery sanitization: omits delivery block completely fro
   assert.ok(!savedSheet.summary_text.includes('📍 *Entrega*'));
   assert.ok(!savedSheet.summary_text.includes('A combinar com o atendente'));
 
-  // O texto DEVE conter itens, totais, PIX e Cartão
-  assert.ok(savedSheet.summary_text.includes('Churrasqueira Pré-Moldada Trio Completa'));
-  assert.ok(savedSheet.summary_text.includes('PIX à Vista:'));
-  assert.ok(savedSheet.summary_text.includes('Cartão: 10x sem juros de'));
+  // The sheet must not invent a store catalog price or payment conditions.
+  assert.ok(savedSheet.summary_text.includes('A confirmar'));
+  assert.ok(!savedSheet.summary_text.includes('Churrasqueira Pré-Moldada Trio Completa'));
+  assert.ok(!savedSheet.summary_text.includes('PIX:'));
+  assert.ok(!savedSheet.summary_text.includes('Cartão:'));
 });
 

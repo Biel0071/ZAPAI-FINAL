@@ -171,6 +171,12 @@ function createCampaignState(campaign) {
       warmupDelayMultiplier: Number(settings.warmupDelayMultiplier) || 1.5,
       dailyLimit: settings.dailyLimit ? Number(settings.dailyLimit) : null,
       hourlyLimit: settings.hourlyLimit ? Number(settings.hourlyLimit) : null,
+      hardDailyLimit: settings.hardDailyLimit ? Number(settings.hardDailyLimit) : null,
+      hardHourlyLimit: settings.hardHourlyLimit ? Number(settings.hardHourlyLimit) : null,
+      warmupDailyCaps: Array.isArray(settings.warmupDailyCaps) ? settings.warmupDailyCaps : null,
+      consecutiveErrorLimit: Math.max(1, Number(settings.consecutiveErrorLimit) || 3),
+      throttleMultiplier: Math.max(1, Number(settings.throttleMultiplier) || 2),
+      throttled: false,
       enableAIPostDispatch: Boolean(settings.enableAIPostDispatch),
       aiSetup: settings.aiSetup || {},
     },
@@ -381,6 +387,7 @@ async function dispatchSingleMessage(state, contact, io) {
       }
 
       const outboundQueueService = require('./outboundQueueService');
+      const conversationRepository = require('../src/data/repositories/conversationRepository');
       let cumulativeDelayMs = 0;
       const now = Date.now();
 
@@ -394,8 +401,18 @@ async function dispatchSingleMessage(state, contact, io) {
 
       const destination = await resolveContactDestination(contact, state);
       const targetPhone = destination || phone;
+      const sessionId = state.sessionId || 'main';
+      const maturation = await require('./campaignMaturationService').getChipMaturationStats(state.companyId, sessionId);
+      const campaignCaps = require('./campaignSafety').resolveCampaignCaps(state.settings, maturation.stage);
+      let conversation = contact?.conversationId
+        ? await conversationRepository.getConversationById(contact.conversationId, state.companyId).catch(() => null)
+        : null;
+      if (!conversation) conversation = await conversationRepository.getConversationByPhone(targetPhone, state.companyId, sessionId).catch(() => null);
+      const flowRunId = `campaign-${state.id}-${campaignContactKey(contact)}-${Date.now()}`;
+      const sequenceStartedAt = new Date().toISOString();
 
-      for (const step of steps) {
+      for (let stepIndex = 0; stepIndex < steps.length; stepIndex += 1) {
+        const step = steps[stepIndex];
         cumulativeDelayMs += Number(step.delayMs || step.delay || 0);
         const scheduledTime = new Date(now + cumulativeDelayMs).toISOString();
 
@@ -414,6 +431,13 @@ async function dispatchSingleMessage(state, contact, io) {
             stepId: step.id,
             isFlowStep: true,
             source: 'campaign_flow',
+            campaignCaps: state.settings,
+            warmupStage: maturation.stage,
+            flowRunId,
+            currentStep: stepIndex + 1,
+            totalSteps: steps.length,
+            sequenceStartedAt,
+            conversationId: conversation?.id || null,
           },
           actions: step.actions,
         };
@@ -471,14 +495,10 @@ async function dispatchSingleMessage(state, contact, io) {
     const session = resolveCampaignSession(state.sessionId, state.companyId, state.allowSessionResume === true);
 
     if (!session?.sock) {
-      contact._sessionRetries = (contact._sessionRetries || 0) + 1;
-      if (contact._sessionRetries <= (state.settings.maxRetries || 3)) {
-        console.warn(`[CampaignEngine] Session not ready for ${phone}, retrying in 5s (attempt ${contact._sessionRetries}/${state.settings.maxRetries || 3})...`);
-        return { success: false, error: 'no_session', retry: true };
-      }
-      state.failedQueue.push({ contact, phone, error: 'no_session', at: new Date().toISOString() });
-      state.metrics.failed += 1;
-      return { success: false, error: 'no_session' };
+      state.pendingQueue.unshift(contact);
+      state.status = 'paused';
+      state.pauseReason = 'session_connection_error';
+      return { success: false, paused: true, error: 'no_session' };
     }
 
     // Check company business hours (default 08:00 - 18:00) unless allowOutsideHours is true
@@ -508,33 +528,10 @@ async function dispatchSingleMessage(state, contact, io) {
       }
     }
 
-    // Check hourly and daily limits if set
-    if (state.settings.dailyLimit || state.settings.hourlyLimit) {
-      const { query } = require('../src/infrastructure/config/database');
-      const sessionId = session.id || state.sessionId || 'main';
-      
-      if (state.settings.hourlyLimit) {
-        const { rows } = await query(
-          `SELECT COUNT(*) FROM messages WHERE session_id = $1 AND from_me = TRUE AND created_at > NOW() - INTERVAL '1 hour'`,
-          [sessionId]
-        );
-        const sentInLastHour = Number(rows[0]?.count || 0);
-        if (sentInLastHour >= state.settings.hourlyLimit) {
-          throw new Error(`Limite de envios por hora atingido para a conexão (${state.settings.hourlyLimit} msgs/hora)`);
-        }
-      }
-      
-      if (state.settings.dailyLimit) {
-        const { rows } = await query(
-          `SELECT COUNT(*) FROM messages WHERE session_id = $1 AND from_me = TRUE AND created_at > NOW() - INTERVAL '24 hours'`,
-          [sessionId]
-        );
-        const sentInLastDay = Number(rows[0]?.count || 0);
-        if (sentInLastDay >= state.settings.dailyLimit) {
-          throw new Error(`Limite de envios diário atingido para a conexão (${state.settings.dailyLimit} msgs/dia)`);
-        }
-      }
-    }
+    const safety = require('./campaignSafety');
+    const sessionId = session.id || state.sessionId || 'main';
+    const maturation = await require('./campaignMaturationService').getChipMaturationStats(state.companyId, sessionId);
+    const caps = safety.resolveCampaignCaps(state.settings, maturation.stage);
 
     const resolvedDestination = await resolveContactDestination(contact, state);
     const jid = resolvedDestination || whatsappService.ensureWhatsAppJid(phone);
@@ -569,22 +566,25 @@ async function dispatchSingleMessage(state, contact, io) {
       return { allowed, reason: allowed ? undefined : 'session_disconnected' };
     };
     let sendResult;
-    if (isMediaCampaignMessage(campaignMessage)) {
-      const mediaType = normalizeCampaignMediaType(campaignMessage.type);
-      const mediaPath = campaignMessage.mediaPath || campaignMessage.content;
-      if (!mediaPath) {
-        throw new Error('Campaign media message is missing mediaPath/mediaUrl/content.');
+    const runCampaignSend = async () => {
+      if (isMediaCampaignMessage(campaignMessage)) {
+        const mediaType = normalizeCampaignMediaType(campaignMessage.type);
+        const mediaPath = campaignMessage.mediaPath || campaignMessage.content;
+        if (!mediaPath) {
+          throw new Error('Campaign media message is missing mediaPath/mediaUrl/content.');
+        }
+        sendResult = await whatsappService.sendMediaMessage(session.sock, jid, mediaType, mediaPath, {
+          caption: textToSend || campaignMessage.caption || campaignMessage.text || '',
+          fileName: campaignMessage.fileName || campaignMessage.filename,
+          mimetype: campaignMessage.mimetype,
+          ptt: campaignMessage.ptt === true,
+          beforeSend,
+        });
+      } else {
+        sendResult = await whatsappService.sendMessage(session.sock, jid, textToSend, { beforeSend });
       }
-      sendResult = await whatsappService.sendMediaMessage(session.sock, jid, mediaType, mediaPath, {
-        caption: textToSend || campaignMessage.caption || campaignMessage.text || '',
-        fileName: campaignMessage.fileName || campaignMessage.filename,
-        mimetype: campaignMessage.mimetype,
-        ptt: campaignMessage.ptt === true,
-        beforeSend,
-      });
-    } else {
-      sendResult = await whatsappService.sendMessage(session.sock, jid, textToSend, { beforeSend });
-    }
+    };
+    await safety.withCampaignSendSlot({ companyId: state.companyId, sessionId, caps, send: runCampaignSend });
 
     // Persist outgoing campaign message to database and update conversation
     try {
@@ -734,9 +734,27 @@ async function dispatchSingleMessage(state, contact, io) {
     state.metrics.sent += 1;
     state.metrics.totalDeliveryMs += deliveryMs;
     state.metrics.avgDeliveryMs = Math.round(state.metrics.totalDeliveryMs / state.metrics.sent);
+    state.consecutiveFailures = 0;
 
     return { success: true, deliveryMs };
   } catch (err) {
+    if (err?.code === 'CAMPAIGN_CAP_REACHED') {
+      state.pendingQueue.unshift(contact);
+      state.status = 'paused';
+      state.pauseReason = 'configured_send_cap_reached';
+      return { success: false, paused: true, error: err.message };
+    }
+    const connectionFailure = ['SESSION_UNAVAILABLE', 'CONNECTION_CLOSED', 'ECONNRESET'].includes(err?.code)
+      || /session.*(disconnect|unavailable)|connection closed|socket hang up/i.test(err?.message || '');
+    state.settings.throttled = true;
+    state.settings.intervalMs = Math.min(3600000, Math.round((state.settings.intervalMs || 115000) * state.settings.throttleMultiplier));
+    state.settings.randomDelayMin = Math.max(state.settings.randomDelayMin || 0, state.settings.intervalMs);
+    state.settings.randomDelayMax = Math.max(state.settings.randomDelayMax || 0, state.settings.randomDelayMin);
+    state.consecutiveFailures = Number(state.consecutiveFailures || 0) + 1;
+    if (connectionFailure || state.consecutiveFailures >= state.settings.consecutiveErrorLimit) {
+      state.status = 'paused';
+      state.pauseReason = connectionFailure ? 'session_connection_error' : 'repeated_delivery_errors';
+    }
     state.failedQueue.push({
       contact,
       phone,

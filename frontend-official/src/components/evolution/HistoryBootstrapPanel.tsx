@@ -45,6 +45,17 @@ type CommercialStore = {
   numbers?: { sessionId: string; sessionName?: string; phone?: string }[];
   [key: string]: unknown;
 };
+type DeliveryPricing = {
+  mode: 'fixed' | 'percentage' | 'hybrid';
+  fixedFee?: number;
+  baseFee?: number;
+  basePercent?: number;
+  regionalAddOns?: Partial<Record<'north' | 'northeast' | 'centerWest' | 'southeast' | 'south', number>>;
+};
+const freightRegions = [
+  ['north', 'Norte'], ['northeast', 'Nordeste'], ['centerWest', 'Centro-Oeste'],
+  ['southeast', 'Sudeste'], ['south', 'Sul'],
+] as const;
 type BootstrapProps = {
   compact?: boolean; guided?: boolean; onAgentCreated?: () => void;
   requestedMode?: 'manual' | 'prompt' | 'history' | 'store' | 'steps' | null;
@@ -75,6 +86,40 @@ function CommercialSessionEditor({ initialSessionId, lockSession, onCommercialSa
   const [reload, setReload] = useState(0);
   const operation = useRef(false);
   const currentSession = useRef(sessionId); currentSession.current = sessionId;
+  const deliveryPricing = form.settings?.deliveryPricing as DeliveryPricing | undefined;
+  const updateDeliveryPricing = (next: DeliveryPricing | undefined) => setForm(previous => {
+    const settings = { ...(previous.settings || {}) };
+    if (next) settings.deliveryPricing = next;
+    else delete settings.deliveryPricing;
+    return { ...previous, settings };
+  });
+  const changeFreightMode = (mode: string) => {
+    if (mode === 'unconfigured') return updateDeliveryPricing(undefined);
+    if (!['fixed', 'percentage', 'hybrid'].includes(mode)) return;
+    updateDeliveryPricing({
+      ...(deliveryPricing || {}),
+      mode: mode as DeliveryPricing['mode'],
+      regionalAddOns: { southeast: 0, ...(deliveryPricing?.regionalAddOns || {}) },
+    });
+  };
+  const updateFreightValue = (field: 'fixedFee' | 'baseFee' | 'basePercent', rawValue: string) => {
+    if (!deliveryPricing) return;
+    updateDeliveryPricing({
+      ...deliveryPricing,
+      [field]: rawValue === '' ? undefined : Number(rawValue),
+    });
+  };
+  const updateRegionalAddOn = (region: keyof NonNullable<DeliveryPricing['regionalAddOns']>, rawValue: string) => {
+    if (!deliveryPricing || region === 'southeast') return;
+    updateDeliveryPricing({
+      ...deliveryPricing,
+      regionalAddOns: {
+        southeast: 0,
+        ...(deliveryPricing.regionalAddOns || {}),
+        [region]: rawValue === '' ? undefined : Number(rawValue),
+      },
+    });
+  };
   useEffect(() => { if (initialSessionId) setSessionId(initialSessionId); }, [initialSessionId]);
   useEffect(() => {
     let alive = true; setLoading(true); setReady(false); setError(''); setNotice(''); setOwn(false); setPendingId('');
@@ -146,7 +191,20 @@ function CommercialSessionEditor({ initialSessionId, lockSession, onCommercialSa
     {loading ? <p role="status">Carregando dados comerciais…</p> : <fieldset disabled={busy || !sessionId || !ready} className="space-y-4 min-w-0">
       <div className="flex flex-wrap gap-2"><Button variant={!own ? 'default' : 'outline'} onClick={() => { setOwn(false); setForm(selected || emptyCommercial()); }} disabled={!!pendingId}>Usar loja compartilhada</Button><Button variant={own ? 'default' : 'outline'} disabled={!!pendingId} onClick={() => { setOwn(true); setForm(emptyCommercial()); }}>Dados próprios deste WhatsApp</Button></div>
       {!own ? <><label className="block text-sm">Loja vinculada<select aria-label="Loja vinculada" className="mt-1 w-full rounded-lg border bg-background p-2" value={storeId} onChange={event => { setStoreId(event.target.value); setForm(stores.find(store => store.id === event.target.value) || emptyCommercial()); }}><option value="">Sem loja vinculada</option>{stores.map(store => <option key={store.id} value={store.id}>{store.name}</option>)}</select></label><p className="text-sm text-muted-foreground">{selected?.numbers?.length ? `Este cadastro é usado por: ${selected.numbers.map(number => `${number.sessionName || number.sessionId}${number.phone ? ` (${number.phone})` : ''}`).join(', ')}. Alterações comerciais afetam esses números.` : 'Este cadastro ainda não possui outros números vinculados.'}</p></> : <div className="space-y-2"><p className="text-sm text-muted-foreground">Cadastro exclusivo, com memória e conversas deste WhatsApp preservadas.</p><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={!!pendingId} onClick={() => setForm(emptyCommercial())}>Começar vazio</Button><Button variant="outline" disabled={!selected || !!pendingId} onClick={() => setForm({ ...selected!, id: '', name: `${selected!.name} — ${sessions.find(session => session.session_id === sessionId)?.session_name || sessionId}`, numbers: [] })}>Copiar loja atual</Button></div></div>}
-      <div className="grid gap-3 sm:grid-cols-2">{commercialFields.map(([field, label, maxLength]) => <label key={field} className={`block text-sm ${['catalog_summary','policies','knowledge'].includes(field) ? 'sm:col-span-2' : ''}`}>{label}{['catalog_summary','policies','knowledge'].includes(field) ? <Textarea aria-label={label} maxLength={maxLength} disabled={!!pendingId || (!own && !storeId)} value={String(form[field] || '')} onChange={event => setForm(previous => ({ ...previous, [field]: event.target.value }))} className="mt-1 min-h-24" /> : <Input aria-label={label} maxLength={maxLength} disabled={!!pendingId || (!own && !storeId)} value={String(form[field] || '')} onChange={event => setForm(previous => ({ ...previous, [field]: event.target.value }))} className="mt-1" />}</label>)}</div>
+       <div className="grid gap-3 sm:grid-cols-2">{commercialFields.map(([field, label, maxLength]) => <label key={field} className={`block text-sm ${['catalog_summary','policies','knowledge'].includes(field) ? 'sm:col-span-2' : ''}`}>{label}{['catalog_summary','policies','knowledge'].includes(field) ? <Textarea aria-label={label} maxLength={maxLength} disabled={!!pendingId || (!own && !storeId)} value={String(form[field] || '')} onChange={event => setForm(previous => ({ ...previous, [field]: event.target.value }))} className="mt-1 min-h-24" /> : <Input aria-label={label} maxLength={maxLength} disabled={!!pendingId || (!own && !storeId)} value={String(form[field] || '')} onChange={event => setForm(previous => ({ ...previous, [field]: event.target.value }))} className="mt-1" />}</label>)}</div>
+       <section aria-label="Configuração do frete" className="space-y-3 rounded-xl border border-border/50 bg-background/40 p-3 sm:col-span-2">
+         <div><h4 className="text-sm font-semibold">Cálculo do frete</h4><p className="text-xs text-muted-foreground">O frete só é cotado depois de confirmar entrega e CEP. Valores fixos e adicionais percentuais ficam separados por loja.</p></div>
+         <label className="block text-sm">Modelo de cálculo<select aria-label="Modelo de cálculo do frete" value={deliveryPricing?.mode || 'unconfigured'} onChange={event => changeFreightMode(event.target.value)} className="mt-1 w-full rounded-lg border bg-background p-2">
+           <option value="unconfigured">Sem cálculo automático</option><option value="fixed">Valor fixo</option><option value="percentage">Percentual sobre os itens</option><option value="hybrid">Híbrido: valor fixo + percentual</option>
+         </select></label>
+         {deliveryPricing?.mode === 'fixed' && <label className="block text-sm">Frete fixo (R$)<Input aria-label="Frete fixo em reais" type="number" min="0" step="1" value={deliveryPricing.fixedFee ?? ''} onChange={event => updateFreightValue('fixedFee', event.target.value)} className="mt-1" /></label>}
+         {(deliveryPricing?.mode === 'percentage' || deliveryPricing?.mode === 'hybrid') && <div className="space-y-3">
+           {deliveryPricing.mode === 'hybrid' && <label className="block text-sm">Parcela fixa do frete (R$)<Input aria-label="Parcela fixa do frete" type="number" min="0" step="1" value={deliveryPricing.baseFee ?? ''} onChange={event => updateFreightValue('baseFee', event.target.value)} className="mt-1" /></label>}
+           <label className="block text-sm">Percentual-base sobre o subtotal dos itens<Input aria-label="Percentual-base do frete" type="number" min="0" max="100" step="0.1" value={deliveryPricing.basePercent ?? ''} onChange={event => updateFreightValue('basePercent', event.target.value)} className="mt-1" /></label>
+           <fieldset className="space-y-2"><legend className="text-sm font-medium">Adicional por região (pontos percentuais)</legend><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{freightRegions.map(([region, label]) => <label key={region} className="block text-sm">{label}<Input aria-label={`Adicional regional ${label}`} type="number" min="0" max="3" step="0.1" disabled={region === 'southeast'} value={region === 'southeast' ? 0 : deliveryPricing.regionalAddOns?.[region] ?? ''} onChange={event => updateRegionalAddOn(region, event.target.value)} className="mt-1" /></label>)}</div><p className="text-xs text-muted-foreground">No Sudeste o adicional é zero. Nas demais regiões, informe de 0 a 3 pontos percentuais. Campo vazio impede cotação para aquela região.</p></fieldset>
+         </div>}
+         {deliveryPricing?.mode === 'fixed' && <p className="text-xs text-muted-foreground">Este valor fixo vale para todas as regiões. Para variar por CEP, escolha percentual ou híbrido e configure os adicionais regionais.</p>}
+       </section>
       <label className="block text-sm">Tipo de atendimento<Input aria-label="Tipo de atendimento" value={profile.serviceType} onChange={event => setProfile(previous => ({ ...previous, serviceType: event.target.value }))} maxLength={200} className="mt-1" /></label>
       <div className="flex flex-wrap gap-2">{own ? <Button disabled={!form.name.trim()} onClick={() => void save('own')}>{pendingId ? 'Tentar vínculo novamente' : 'Criar e vincular dados próprios'}</Button> : <><Button disabled={!storeId || !form.name.trim()} onClick={() => void save('commercial')}>Salvar dados comerciais</Button><Button variant="outline" onClick={() => void save('link')}>Salvar vínculo e atendimento</Button></>}</div>
       {pendingId && <p className="text-sm text-amber-500">O cadastro foi criado. Tente vincular novamente; nenhum cadastro adicional será criado.</p>}

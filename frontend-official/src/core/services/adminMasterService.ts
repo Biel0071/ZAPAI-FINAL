@@ -99,7 +99,7 @@ function resolveEndpoint(endpoint: string): string {
   return path.startsWith("/api/") ? `${API_ORIGIN}${path}` : `${API_BASE_URL}${path}`;
 }
 
-async function requestJson(endpoint: string, method: "GET" | "POST", body?: JsonRecord): Promise<unknown> {
+async function requestJson(endpoint: string, method: "GET" | "POST" | "PUT" | "PATCH", body?: JsonRecord): Promise<unknown> {
   if (method === "GET") {
     const unavailableUntil = unavailableEndpoints.get(endpoint);
     if (unavailableUntil && unavailableUntil > Date.now()) {
@@ -119,7 +119,7 @@ async function requestJson(endpoint: string, method: "GET" | "POST", body?: Json
       method,
       signal: controller.signal,
       headers: apiHeaders,
-      body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+      body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
     });
 
     const raw = await response.text();
@@ -469,12 +469,45 @@ export type MasterBillingRow = {
 
 export type MasterAdminRow = {
   id: string;
+  tenantId: string;
   name: string;
   email: string | null;
   role: string | null;
   status: string | null;
   lastAccess: string | null;
+  permissions?: Record<string, boolean>;
 };
+
+export type AdminAIUsageRow = {
+  tenantId: string;
+  userId: string;
+  provider: string;
+  model: string;
+  functionName: string;
+  algorithmName: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  requestCount: number;
+  costUsd: number | null;
+};
+
+export async function createMasterManagedUser(payload: { username: string; email?: string; password: string; role: string; tenantId: string; permissions?: Record<string, boolean> }) {
+  return requestJson("/api/admin/users", "POST", payload);
+}
+
+export async function issueUserInvite(userId: string) {
+  return requestJson(`/api/admin/users/${encodeURIComponent(userId)}/invite`, "POST", {});
+}
+
+export async function loadAdminAIUsage(days = 30): Promise<AdminAIUsageRow[]> {
+  const payload = await requestJson(`/api/admin/usage/ai?days=${days}`, "GET");
+  return toList(payload) as unknown as AdminAIUsageRow[];
+}
+
+export async function saveAIModelPricing(payload: { provider: string; model: string; inputUsdPerMillion: number; outputUsdPerMillion: number }) {
+  return requestJson("/api/admin/usage/ai/pricing", "PUT", payload);
+}
 
 export async function loadMasterVersions(): Promise<MasterVersionRow[]> {
   const payload = await requestJson("/api/cluster/deployments", "GET");
@@ -529,11 +562,13 @@ export async function loadMasterAdmins(): Promise<MasterAdminRow[]> {
   const payload = await requestJson("/api/admin/users", "GET");
   return toList(payload).map((item, index) => ({
     id: String(item.id ?? `admin-${index}`),
+    tenantId: String(item.tenant_id ?? item.tenantId ?? ""),
     name: String(item.username ?? item.name ?? "Operador"),
     email: toText(item.email),
     role: toText(item.role) ?? "admin",
-    status: item.blocked ? "Bloqueado" : "Ativo",
+    status: item.blocked ? "Bloqueado" : item.is_active === false ? "Aguardando ativação" : "Ativo",
     lastAccess: toText(item.last_login_at ?? item.lastLoginAt ?? item.updated_at ?? item.updatedAt),
+    permissions: item.permissions && typeof item.permissions === "object" ? item.permissions as Record<string, boolean> : {},
   }));
 }
 

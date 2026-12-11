@@ -182,7 +182,7 @@ async function runAnalysisSweep({ companyId = 'default', io = null } = {}) {
         });
       } catch (_) {}
 
-      // Se já tem ficha gerada mas ainda não foi finalizada, checa se cliente já confirmou o pedido
+      // A confirmação só finaliza automaticamente um pedido com valores validados e pagamento PIX explícito.
       const hasGeneratedSheet = tags.includes('ficha_gerada') || evaluation.readyForOrderSheet;
       if (hasGeneratedSheet && !isFinalized) {
         const lastCustomerMsg = msgResult.rows.slice().reverse().find(m => !m.from_me);
@@ -197,16 +197,21 @@ async function runAnalysisSweep({ companyId = 'default', io = null } = {}) {
 
           if (isCustomerConfirmed) {
             try {
-              const activeIo = io || global.io;
-              await orderSheetService.finalizeAttendanceWithSheet({
-                conversationId: conv.id,
-                companyId: cleanCompany,
-                io: activeIo,
-              });
-              breakdown.finalizado += 1;
-              if (breakdown.rodando > 0) breakdown.rodando -= 1;
-              awaitingPix += 1;
-              console.log(`[ATTENDANT_QUALITY] Auto-finalized attendance for confirmed conversation ${conv.id} (${conv.phone})`);
+              const sheet = await orderSheetService.getLatestSheetForConversation(conv.id, cleanCompany);
+              const sheetData = typeof sheet?.sheet_data === 'string' ? JSON.parse(sheet.sheet_data) : sheet?.sheet_data;
+              if (sheet?.payment_method === 'pix' && Number(sheet.total_price) > 0 && sheetData?.orderTotalConfirmed === true) {
+                const activeIo = io || global.io;
+                await orderSheetService.finalizeAttendanceWithSheet({
+                  conversationId: conv.id,
+                  companyId: cleanCompany,
+                  sheetId: sheet.id,
+                  io: activeIo,
+                });
+                breakdown.finalizado += 1;
+                if (breakdown.rodando > 0) breakdown.rodando -= 1;
+                awaitingPix += 1;
+                console.log(`[ATTENDANT_QUALITY] Auto-finalized attendance for confirmed conversation ${conv.id} (${conv.phone})`);
+              }
             } catch (finErr) {
               console.warn('[ATTENDANT_QUALITY] Finalization error:', finErr.message);
             }

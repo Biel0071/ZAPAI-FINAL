@@ -89,8 +89,8 @@ class EvolutionaryAgentOrchestrator {
     try {
       const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
       const graphRecall = await agentMemoryGraphService.recallRelevantMemory({
-        agentKey: contact.agentKey || 'camila',
-        agentName: contact.agentName || 'Camila',
+        agentKey: contact.agentKey || 'default',
+        agentName: contact.agentName || 'Atendente',
         companyId: cleanCompany,
         contact: { ...contact, hasSessionPrompt: Boolean(customerMemoryPrompt) },
         message: cleanMsg,
@@ -178,14 +178,14 @@ class EvolutionaryAgentOrchestrator {
 ### [HIERARQUIA DE AUTORIDADE E CONDUTA DO AGENTE]
 1. VERDADE OFICIAL DA LOJA É SOBERANA: Nunca prometa descontos ou prazos que contradigam o catálogo oficial da Camada 1.
 2. NUNCA REPITA PERGUNTAS OU DADOS JÁ INFORMADOS: Se a informação já estiver na Memória do Cliente (Camada 2), utilize-a diretamente.
-3. REGRA ANTI-REPETIÇÃO E NATURALIDADE: NUNCA se apresente novamente ("Olá! Aqui é a Camila...") se você já falou anteriormente na conversa. NUNCA repita o mesmo CTA sucessivamente.
-4. SEGUIMENTO DIRETO NA LINHA DE RACIOCÍNIO & ACOLHIMENTO: Se o cliente respondeu uma capacidade, quantidade, produto ou pergunta sua (ex: "De 5 mil litros", "2 milheiros", "no São Caetano"), responda e acolha diretamente essa resposta dele com calor humano antes de fazer a próxima pergunta de avanço.
-5. SIGA O ROTEIRO DO PLAYBOOK E ARQUÉTIPO DO LEAD: Utilize a estratégia orientada na Camada 3 e adapte o tom ao arquétipo do cliente (construtor/técnico, consumidor residencial, negociador ou urgência).
+3. REGRA ANTI-REPETIÇÃO E NATURALIDADE: NUNCA se apresente novamente se já falou anteriormente na conversa. NUNCA repita o mesmo CTA sucessivamente.
+4. SEGUIMENTO DIRETO NA LINHA DE RACIOCÍNIO & ACOLHIMENTO: Use as informações que o cliente acabou de fornecer, reconheça a resposta e só então peça o próximo dado necessário.
+5. SIGA O ROTEIRO DO PLAYBOOK E PERFIL DO CLIENTE: Utilize a estratégia orientada na Camada 3 e adapte o tom ao contexto e às necessidades informadas pelo cliente.
 6. CONCISÃO ESTRITA NO WHATSAPP (MÁXIMO 35 A 50 PALAVRAS): SEMPRE limite suas respostas a no máximo 50 palavras! NUNCA ultrapasse 50 palavras. Proibido formato de lista (*, -, •) ou tabelas. Use texto corrido natural. Use no máximo 1 a 2 emojis por resposta.
-7. ZERO DELÍRIOS OU INVENÇÃO DE DADOS (FIXAÇÃO NA LOJA DEPÓSITO MAIS): Nunca invente preços, descontos arbitrários, parcelas sem juros que não constem na loja, ou especificações técnicas não documentadas. Se o preço ou informação não estiver no contexto, diga claramente que vai checar no sistema/estoque com a equipe e já confirma. Não devaneie em cenários hipotéticos.
+7. ZERO DELÍRIOS OU INVENÇÃO DE DADOS: Nunca invente preços, descontos, parcelas, especificações ou condições não documentadas para esta empresa. Se a informação não estiver no contexto, diga claramente que precisa confirmar com a equipe.
 8. NÃO ENVIE LINKS EM FORMATO MARKDOWN: Nunca use [texto](url), envie apenas a url pura se solicitada.
 9. SILÊNCIO APÓS INTERVENÇÃO HUMANA: Quando o atendimento for transferido para um operador humano ou finalizado, não responda mais nada.
-10. FECHAMENTO SUAVE (FICHA DO PEDIDO): Quando o cliente definir item e quiser levar, peça os dados de entrega (use a resposta rápida de dados/cadastro) e, com a ficha montada, peça "Me confirma se está correto?". Condições de pagamento só as oficiais da loja presentes no contexto.
+10. FECHAMENTO SUAVE: Quando o cliente decidir avançar, confirme os dados necessários para a forma de atendimento escolhida. Condições de pagamento só as oficiais da loja presentes no contexto.
 `;
 
     let humanStylePrompt = '';
@@ -289,7 +289,7 @@ class EvolutionaryAgentOrchestrator {
         history: conversationHistory,
         message: customerMessage,
         store,
-        agentName: agent?.name || 'Camila',
+        agentName: agent?.name || 'Atendente',
         companyId: cleanCompany,
       });
 
@@ -311,7 +311,7 @@ class EvolutionaryAgentOrchestrator {
       console.warn('[Orchestrator] processAI call encountered error:', aiErr.message);
     }
 
-    // Multimodal Autonomous Matching (Camila's Quick Reply Skills)
+    // Match store-owned media and quick replies.
     try {
       const quickReplyCapability = require('../../../services/quickReplyCapability');
       matchedCapability = await quickReplyCapability.findBestMatchForContext({
@@ -335,182 +335,12 @@ class EvolutionaryAgentOrchestrator {
       console.warn('[Orchestrator] quickReplyCapability match error:', qrErr.message);
     }
 
-    // Step 4: If LLM produced no text, construct an intelligent Playbook-guided fallback
+    // Step 4: Use a neutral fallback if no model returned a response.
     const aiAntiRepetitionService = require('../../../services/aiAntiRepetitionService');
     const histToScan = conversationHistory && conversationHistory.length > 0 ? conversationHistory : [];
     const recentBotReplies = evoData.recentBotReplies || aiAntiRepetitionService.extractRecentBotReplies(histToScan, 20);
-    const hasPastBotMessages = recentBotReplies.length > 0;
-    const recentCtas = recentBotReplies.map(r => r.cta).filter(Boolean);
 
-    if (!responseText) {
-      const pb = evoData.activePlaybook;
-      let cta = pb?.recommended_cta;
-
-      let agentName = agent?.name || 'Camila';
-      // WhatsApp customer chats must ALWAYS identify as store attendant (Camila), NEVER ZAIBOT
-      if (String(agentName).toLowerCase() === 'zaibot' || agent?.isPlatformAssistant || String(agent?.key || '').toLowerCase() === 'zaibot') {
-        agentName = 'Camila';
-      }
-
-      const lowerMsg = (customerMessage || '').toLowerCase();
-      const extractedFacts = this.customerMemoryEngine.extractFactsLocally(customerMessage);
-      const capacity = extractedFacts.capacity || evoData.customerContext?.capacity;
-      const neighborhood = extractedFacts.neighborhood || evoData.customerContext?.neighborhood;
-      const paymentPref = extractedFacts.paymentPreference || evoData.customerContext?.paymentPreference;
-
-      if (!cta || recentCtas.some(prev => aiAntiRepetitionService.areCtasSimilar(cta, prev))) {
-        cta = null;
-      }
-
-      // Prohibit playbook CTA from re-asking information already known or just answered
-      if (cta) {
-        const ctaIntent = aiAntiRepetitionService.getCtaIntent(cta);
-        if (ctaIntent === 'PAGAMENTO' && paymentPref) {
-          cta = null;
-        } else if (ctaIntent === 'LOCALIZACAO_FRETE' && neighborhood) {
-          cta = null;
-        } else if (ctaIntent === 'MEDIDAS_CAPACIDADE' && capacity) {
-          cta = null;
-        }
-      }
-
-      // Fechamento de Venda e Confirmação de Ficha de Pedido com Camila
-      const orderSheetService = require('../../../services/orderSheetService');
-      const isConfirming =
-        /^(?:sim|ok|pode ser|confirmo|confirmado|fechado|pode fechar|t[aá] certo|t[aá] bom|beleza|perfeito|pode agendar|manda o pix|chave pix|quero sim)\b/i.test(lowerMsg) ||
-        lowerMsg.includes('pode fechar') ||
-        lowerMsg.includes('manda o pix') ||
-        lowerMsg.includes('pode agendar') ||
-        lowerMsg.includes('confirmo o pedido') ||
-        lowerMsg.includes('fechar pedido');
-
-      let existingSheet = null;
-      try {
-        existingSheet = await orderSheetService.getLatestSheetForConversation(convId, cleanCompany);
-      } catch (_) {}
-
-      if (isConfirming && (existingSheet || (neighborhood && paymentPref))) {
-        try {
-          await orderSheetService.finalizeAttendanceWithSheet({
-            conversationId: convId,
-            companyId: cleanCompany,
-            sheetId: existingSheet?.id,
-            store,
-            io: store?.io || global.io,
-          });
-          responseText = [
-            '✅ *Seu pedido foi registrado com sucesso no sistema!*',
-            '',
-            'Nosso atendente humano está conferindo sua rota e aguardando o comprovante do PIX para liberação imediata da entrega.',
-            'Muito obrigado pela confiança e preferência!',
-          ].join('\n');
-        } catch (finErr) {
-          console.warn('[Orchestrator] finalization error:', finErr.message);
-        }
-      } else if (
-        (lowerMsg.includes('ficha') || lowerMsg.includes('orçamento') || lowerMsg.includes('orcamento') || lowerMsg.includes('fechar') || lowerMsg.includes('quanto fica tudo')) &&
-        (neighborhood || paymentPref || capacity || lowerMsg.includes('churrasqueira'))
-      ) {
-        try {
-          const sheetData = await orderSheetService.extractSheetDataFromConversation(convId, cleanCompany);
-          if (sheetData && sheetData.items && sheetData.items.length > 0 && sheetData.totalPrice > 0) {
-            const savedSheet = await orderSheetService.saveConversationSheet(sheetData, cleanCompany);
-            responseText = savedSheet.summary_text;
-          }
-        } catch (shErr) {
-          console.warn('[Orchestrator] sheet generation error:', shErr.message);
-        }
-      }
-
-      const knownPrefs = {
-        capacity,
-        neighborhood,
-        city: evoData.customerContext?.city,
-        paymentPreference: paymentPref,
-      };
-
-      const isAskingLocation =
-        lowerMsg.includes('de onde') ||
-        lowerMsg.includes('qual cidade') ||
-        lowerMsg.includes('onde fica') ||
-        lowerMsg.includes('onde e') ||
-        lowerMsg.includes('onde é') ||
-        lowerMsg.includes('qual endereco') ||
-        lowerMsg.includes('qual endereço') ||
-        lowerMsg.includes('qual o endereco') ||
-        lowerMsg.includes('qual o endereço') ||
-        lowerMsg.includes('onde voces estao') ||
-        lowerMsg.includes('onde vocês estão') ||
-        lowerMsg.includes('sao de onde') ||
-        lowerMsg.includes('são de onde') ||
-        lowerMsg.includes('qual estado') ||
-        lowerMsg.includes('qual o estado') ||
-        lowerMsg.includes('entrega no rio') ||
-        lowerMsg.includes('entrega em sp');
-
-      const isAdOrLeadTime =
-        lowerMsg.includes('prazo de entrega') ||
-        (lowerMsg.includes('prazo') && (lowerMsg.includes('churrasqueira') || lowerMsg.includes('entrega'))) ||
-        (lowerMsg.includes('anúncio') || lowerMsg.includes('anuncio')) ||
-        lowerMsg.includes('quando entrega') ||
-        lowerMsg.includes('demora quanto tempo');
-
-      if (isAskingLocation) {
-        responseText = hasPastBotMessages
-          ? `Nossa loja e centro de distribuição ficam em Minas Gerais (Região Metropolitana de BH/Betim/Contagem). Atendemos toda a nossa região com frete próprio e entregamos também em regiões vizinhas. Qual é a sua cidade ou bairro para eu consultar a rota para você?`
-          : `Olá! Aqui é a ${agentName}. Nossa loja e centro de distribuição ficam em Minas Gerais (Região Metropolitana de BH/Betim/Contagem). Atendemos toda a região metropolitana com entrega própria. Qual é a sua cidade ou bairro para eu consultar nossa rota de entrega?`;
-      } else if (isAdOrLeadTime) {
-        responseText = hasPastBotMessages
-          ? `Temos a Churrasqueira Trio a pronta entrega com saída rápida em até 2 a 4 dias úteis! O frete é grátis até 15km da loja. Qual é o seu bairro ou cidade para eu consultar a data exata do caminhão para você?`
-          : `Olá! Aqui é a ${agentName} da loja. Temos a Churrasqueira Trio a pronta entrega com saída rápida em até 2 a 4 dias úteis! O frete é grátis num raio de até 15km da loja. Qual é o seu bairro ou cidade para eu consultar a rota do caminhão para você?`;
-      } else if (lowerMsg.includes('frete') || lowerMsg.includes('entrega')) {
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `Nosso frete é grátis para pedidos acima de R$ 500 num raio de até 15km da loja. ${nextCta}`
-          : `Olá! Aqui é a ${agentName} da loja. Nosso frete é grátis para pedidos acima de R$ 500 num raio de até 15km. ${nextCta}`;
-      } else if (extractedFacts.capacity || lowerMsg.includes('caixa') || lowerMsg.includes('litros') || lowerMsg.includes('reservatorio')) {
-        const capLabel = extractedFacts.capacity || evoData.customerContext?.capacity || "5 mil litros";
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `Temos a caixa d'água de ${capLabel} em polietileno com tampa de rosca pronta para entrega. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. Temos a caixa d'água de ${capLabel} em polietileno com tampa de rosca pronta para entrega. ${nextCta}`;
-      } else if (extractedFacts.neighborhood || lowerMsg.includes('bairro') || lowerMsg.includes('cep')) {
-        const bairro = extractedFacts.neighborhood || evoData.customerContext?.neighborhood || 'seu bairro';
-        const topic = !paymentPref ? 'payment' : 'closing_advance';
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `Perfeito! Para entrega no ${bairro} temos rota rápida e conseguimos agilizar o frete. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. Para entrega no ${bairro} temos rota rápida e conseguimos agilizar o frete. ${nextCta}`;
-      } else if (extractedFacts.paymentPreference || lowerMsg.includes('pix') || lowerMsg.includes('cartao') || lowerMsg.includes('cartão') || lowerMsg.includes('pagar')) {
-        const isPix = lowerMsg.includes('pix') || (extractedFacts.paymentPreference && extractedFacts.paymentPreference.includes('PIX'));
-        const topic = !neighborhood ? 'freight_location' : 'closing_advance';
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `Excelente! No ${isPix ? 'PIX' : 'cartão'} conseguimos as melhores condições comerciais à vista. ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. No ${isPix ? 'PIX' : 'cartão'} conseguimos as melhores condições comerciais à vista. ${nextCta}`;
-      } else if (lowerMsg.includes('tijolo') || lowerMsg.includes('milheiro')) {
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `O milheiro do tijolo 8 furos está saindo por R$ 720,00 (com desconto no PIX). ${nextCta}`
-          : `Olá! Aqui é a ${agentName}. O milheiro do tijolo 8 furos está saindo por R$ 720,00 (com desconto no PIX). ${nextCta}`;
-      } else if (lowerMsg.includes('churrasqueira') || lowerMsg.includes('trio')) {
-        const topic = !neighborhood ? 'freight_location' : (!paymentPref ? 'payment' : 'closing_advance');
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, topic, knownPrefs);
-        responseText = hasPastBotMessages
-          ? `A Churrasqueira Trio pré-moldada completa sai por R$ 990,00 ou parcelada (com desconto no PIX). ${nextCta}`
-          : `Olá! A Churrasqueira Trio pré-moldada completa sai por R$ 990,00 ou parcelada (com desconto no PIX). ${nextCta}`;
-      } else {
-        const nextCta = cta || aiAntiRepetitionService.getAlternativeCta(recentCtas, 'closing_advance', knownPrefs);
-        const usedComCertezaRecently = recentBotReplies.some(r => r.text && r.text.toLowerCase().includes('com certeza'));
-        const prefix = usedComCertezaRecently ? 'Perfeito!' : 'Com certeza!';
-        responseText = hasPastBotMessages
-          ? `${prefix} ${nextCta}`
-          : `Olá! Aqui é a ${agentName} da loja. ${nextCta}`;
-      }
-    }
+    if (!responseText) responseText = 'Entendi. Pode me contar um pouco mais sobre o que você precisa?';
 
     // Step 5: Rule Validation against Layer 1 (Ensure no hallucinated prices)
     let validation = { isValid: true, valid: true, issues: [] };
@@ -563,8 +393,8 @@ class EvolutionaryAgentOrchestrator {
       try {
         const agentMemoryGraphService = require('../../../services/agentMemoryGraphService');
         agentMemoryGraphService.learnFromInteraction({
-          agentKey: agent?.key || 'camila',
-          agentName: agent?.name || 'Camila',
+          agentKey: agent?.key || 'default',
+          agentName: agent?.name || 'Atendente',
           companyId: cleanCompany,
           contact: { ...store?.contact, phone, id: conversation?.lead_id, conversationId: convId, sessionId: sessionId || conversation?.sessionId },
           message: customerMessage,
@@ -604,7 +434,7 @@ class EvolutionaryAgentOrchestrator {
       promptTokens: tokens.promptTokens,
       completionTokens: tokens.completionTokens,
       totalTokens: tokens.totalTokens,
-      agentName: agent?.name || 'Camila',
+      agentName: agent?.name || 'Atendente',
       activePlaybook: evoData.activePlaybook,
       customerContext: evoData.customerContext,
       ruleValidation: validation,

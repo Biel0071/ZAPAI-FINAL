@@ -16,31 +16,31 @@ const TOPIC_CLASSIFIERS = [
     topic: 'pagamento_e_desconto',
     label: 'Formas de Pagamento, PIX & Descontos',
     keywords: ['pagar', 'pagamento', 'entrega', 'pix', 'cartao', 'cartão', 'parcela', 'desconto', 'a vista', 'à vista', 'link', 'taxa', '10x'],
-    defaultCta: 'Prefere pagar no PIX com 5% de desconto ou parcelar em até 10x no cartão?',
+    defaultCta: 'Posso confirmar as formas de pagamento disponíveis para você. Qual prefere?',
   },
   {
     topic: 'frete_e_localizacao',
     label: 'Cotação de Frete & Região de Entrega',
     keywords: ['frete', 'entrega', 'onde fica', 'perto de', 'cidade', 'bairro', 'cep', 'distancia', 'distância', 'km', 'regiao', 'região', 'envia'],
-    defaultCta: 'Me manda o seu CEP ou bairro para eu confirmar a rota de entrega certinha?',
+    defaultCta: 'Qual é o CEP para verificar se a loja atende essa região?',
   },
   {
     topic: 'catalogo_e_dimensoes',
     label: 'Catálogo, Medidas & Dimensões Técnicas',
-    keywords: ['medida', 'medidas', 'tamanho', 'metro', 'altura', 'largura', 'dimensao', 'dimensão', 'trio', '4 em 1', '3 em 1', 'fogao', 'fogão', 'churrasqueira', 'forno', 'tijolo'],
-    defaultCta: 'Deseja que eu reserve esse modelo para a sua obra?',
+    keywords: ['medida', 'medidas', 'tamanho', 'modelo', 'altura', 'largura', 'dimensao', 'dimensão', 'composição', 'composicao', 'compatibilidade', 'característica', 'caracteristica'],
+    defaultCta: 'Qual produto ou serviço deseja consultar?',
   },
   {
     topic: 'rastreio_e_ativacao',
     label: 'Ativação de Pedido & Código de Rastreio',
     keywords: ['rastreio', 'rastreamento', 'jadlog', 'quando chega', 'prazo', 'comprovante', 'app', 'aplicativo', 'ativar', 'ativacao', 'ativação'],
-    defaultCta: 'Assim que confirmar o envio, o rastreio atualiza em até 12h!',
+    defaultCta: 'Vou verificar a situação atual do seu envio.',
   },
   {
     topic: 'saudacao_e_acolhimento',
     label: 'Acolhimento Natural & Sondagem de Demanda',
     keywords: ['bom dia', 'boa tarde', 'boa noite', 'ola', 'olá', 'opa', 'queria saber', 'valor', 'preco', 'preço', 'informacao', 'informações'],
-    defaultCta: 'Temos sim! Qual modelo você estava buscando para sua casa ou obra?',
+    defaultCta: 'O que você gostaria de saber?',
   }
 ];
 
@@ -83,9 +83,9 @@ const TIER_DEFINITIONS = [
     nextXp: 1500,
     badge: 'Logística & Pagamento',
     capabilities: [
-      'Apresentação proativa de 5% no PIX e até 10x sem juros',
-      'Esclarecimento de maquininha móvel na entrega na obra',
-      'Sondagem inteligente de entrega na obra vs retirada na loja',
+      'Consulta às formas de pagamento e políticas confirmadas da empresa',
+      'Explicação clara das opções de entrega, retirada ou atendimento disponíveis',
+      'Coleta do CEP quando necessário para verificar cobertura e frete',
     ],
   },
   {
@@ -95,9 +95,9 @@ const TIER_DEFINITIONS = [
     nextXp: 4000,
     badge: 'Aritmética & Descontos de Volume',
     capabilities: [
-      'Cálculo aritmético exato de milheiros e centenas sem alucinar',
-      'Desconto progressivo em lotes e compras em quantidade',
-      'Cross-selling consultivo (cimento, areia, brita para argamassa)',
+      'Cálculos conferidos com quantidades e preços confirmados',
+      'Aplicação apenas de descontos cadastrados e validados',
+      'Recomendação de itens ou serviços compatíveis com o pedido',
     ],
   },
   {
@@ -107,8 +107,8 @@ const TIER_DEFINITIONS = [
     nextXp: 10000,
     badge: 'Desambiguação Técnica & Objeções',
     capabilities: [
-      'Diferenciação técnica avançada (ex: modelo 8 furos vs 12 furos)',
-      'Nunca confunde modelo com multiplicador de quantidade',
+      'Comparação de versões com base em atributos documentados',
+      'Desambiguação de modelo, quantidade e necessidade do cliente',
       'Superação de insegurança de frete, prazos e pagamento',
     ],
   },
@@ -120,8 +120,8 @@ const TIER_DEFINITIONS = [
     badge: 'Fechamento Consultivo & Ficha Cadastral',
     capabilities: [
       'Iniciativa consultiva de fechamento de pedido',
-      'Coleta estruturada de Nome, Bairro/Endereço e Forma de Pagamento',
-      'Reserva de lote e encaminhamento para expedição',
+      'Coleta estruturada dos dados necessários para concluir o atendimento',
+      'Confirmação do pedido e encaminhamento conforme o processo da empresa',
     ],
   },
 ];

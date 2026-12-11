@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('contacts'));
 const contactsController = require('../controllers/contactsController');
 
 // GET /api/contacts — list all contacts
@@ -13,6 +15,10 @@ router.patch('/contacts/:id', contactsController.updateContact);
 
 // DELETE /api/contacts/:id — delete contact
 router.delete('/contacts/:id', contactsController.deleteContact);
+
+// POST /api/contacts/:phone/consent — record auditable opt-in/opt-out status
+router.post('/contacts/:phone/consent', contactsController.updateMessagingConsent);
+router.get('/contacts/:phone/consent', contactsController.getMessagingConsent);
 
 // POST /api/contacts/import — bulk import
 router.post('/contacts/import', contactsController.importContacts);

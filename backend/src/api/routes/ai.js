@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('ai'));
 const aiController = require('../controllers/aiController');
 
 router.post('/ai/enable', aiController.enable);
@@ -11,6 +13,11 @@ router.get('/ai/metrics', aiController.getAiMetrics);
 router.get('/ai/executive-insights', aiController.getExecutiveInsights);
 router.get('/ai/usage/zai', aiController.getZaiUsage);
 router.post('/ai/usage/zai/recharge', aiController.rechargeZaiUsage);
+router.get('/ai/providers/:providerId/models', aiController.getProviderModels);
+router.get('/ai/test-sessions', aiController.listAiTestSessions);
+router.post('/ai/test-sessions', aiController.createAiTestSession);
+router.get('/ai/test-sessions/:id', aiController.getAiTestSession);
+router.post('/ai/test-sessions/:id/messages', aiController.appendAiTestMessages);
 router.post('/ai/test', aiController.testReply);
 router.post('/ai/refine-prompt', aiController.refinePrompt);
 router.post('/ai/transcribe', aiController.transcribe);
@@ -65,6 +72,7 @@ router.get('/ai/agent-evolution/:key', aiController.getAgentEvolution);
 router.post('/ai/agent-detect-gaps/:key', aiController.detectAgentGaps);
 router.get('/ai/agent-learning/:key', aiController.getAgentLearning);
 router.post('/ai/agent-learning/:id/answer', aiController.answerLearningEvent);
+router.post('/ai/agent-learning/:id/preview', aiController.previewLearningAnswer);
 router.post('/ai/agent-learning/:id/apply', aiController.applyLearningAnswer);
 router.post('/ai/agent-learning/:id/ignore', aiController.ignoreLearningEvent);
 router.post('/ai/agent-evolve/sync-manual', async (req, res) => {

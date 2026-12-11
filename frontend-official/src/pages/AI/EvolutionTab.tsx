@@ -63,10 +63,13 @@ interface LearningEvent {
   id: number;
   agentKey?: string;
   customerQuestion: string;
+  aiResponse?: string;
   detectedGap?: string;
   context?: string;
   createdAt: string;
 }
+
+type LearningCategory = "faq" | "rules" | "products" | "memory";
 
 interface EvolutionLog {
   id: string | number;
@@ -127,7 +130,7 @@ const KNOWN_MEMORY_CATEGORIES = [
 export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, selectedAgent, isSessionConnected: propIsSessionConnected, initialSubTab = "hub" }: EvolutionTabProps = {}) {
   const storeSessions = useAppStore((state) => state.sessions);
   const hasLiveSession = storeSessions.length > 0
-    ? storeSessions.some((s) => s.connected || s.status === "connected")
+    ? storeSessions.some((s) => s.status === "connected")
     : true;
   const isSessionConnected = propIsSessionConnected !== undefined ? propIsSessionConnected : hasLiveSession;
   const { toast } = useToast();
@@ -246,6 +249,10 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
   const [learningEvents, setLearningEvents] = useState<LearningEvent[]>([]);
   const [teachingId, setTeachingId] = useState<number | null>(null);
   const [answeringAnswers, setAnsweringAnswers] = useState<Record<number, string>>({});
+  const [learningCategories, setLearningCategories] = useState<Record<number, LearningCategory>>({});
+  const [learningPreviews, setLearningPreviews] = useState<Record<number, string>>({});
+  const [previewLoading, setPreviewLoading] = useState<Record<number, boolean>>({});
+  const previewVersions = useRef<Record<number, number>>({});
 
   // History & Patterns
   const [historyLogs, setHistoryLogs] = useState<EvolutionLog[]>([]);
@@ -320,7 +327,13 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
       }
 
       if (learnRes?.pending && Array.isArray(learnRes.pending)) {
-        setLearningEvents(learnRes.pending);
+        setLearningEvents(learnRes.pending.map((event: any) => ({
+          ...event,
+          customerQuestion: event.customerQuestion || event.customer_question || "",
+          aiResponse: event.aiResponse || event.ai_response || "",
+          agentKey: event.agentKey || event.agent_key,
+          createdAt: event.createdAt || event.created_at,
+        })));
       } else {
         setLearningEvents([]);
       }
@@ -336,6 +349,44 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
       if (requestId === loadRequestId.current) setIsLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const timers: number[] = [];
+    for (const [rawId, draft] of Object.entries(answeringAnswers)) {
+      const id = Number(rawId);
+      const answer = draft.trim();
+      if (!answer || answer.length > 12000 || !selectedAgentKey) {
+        setLearningPreviews((current) => ({ ...current, [id]: "" }));
+        setPreviewLoading((current) => ({ ...current, [id]: false }));
+        continue;
+      }
+      const category = learningCategories[id] || "faq";
+      const version = (previewVersions.current[id] || 0) + 1;
+      previewVersions.current[id] = version;
+      setPreviewLoading((current) => ({ ...current, [id]: true }));
+      const timer = window.setTimeout(async () => {
+        try {
+          const result = await apiService.previewLearningAnswer(id, answer, category);
+          if (previewVersions.current[id] !== version) return;
+          if (result?.success && result.response) {
+            setLearningPreviews((current) => ({ ...current, [id]: result.response || "" }));
+          } else {
+            setLearningPreviews((current) => ({ ...current, [id]: "Não foi possível gerar a prévia agora." }));
+          }
+        } catch {
+          if (previewVersions.current[id] === version) {
+            setLearningPreviews((current) => ({ ...current, [id]: "Prévia temporariamente indisponível; tente novamente em instantes." }));
+          }
+        } finally {
+          if (previewVersions.current[id] === version) {
+            setPreviewLoading((current) => ({ ...current, [id]: false }));
+          }
+        }
+      }, 500);
+      timers.push(timer);
+    }
+    return () => timers.forEach(window.clearTimeout);
+  }, [answeringAnswers, learningCategories, selectedAgentKey]);
 
   // Load agent memories & knowledge base
   const loadAgentMemories = useCallback(async (agentKey: string) => {
@@ -609,8 +660,8 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
 
     setTeachingId(eventId);
     try {
-      await apiService.answerLearningEvent(eventId, answer);
-      await apiService.applyLearningAnswer(eventId, answer);
+      const result = await apiService.applyLearningAnswer(eventId, answer, learningCategories[eventId] || "faq");
+      if (!result?.success) throw new Error((result as any)?.error || "Falha ao gravar resposta de aprendizado.");
 
       toast({
         title: "Aprendizado consolidado!",
@@ -623,6 +674,8 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
         delete copy[eventId];
         return copy;
       });
+      setLearningPreviews((prev) => { const copy = { ...prev }; delete copy[eventId]; return copy; });
+      setLearningCategories((prev) => { const copy = { ...prev }; delete copy[eventId]; return copy; });
 
       await loadAgentData(selectedAgentKey);
     } catch (err: any) {
@@ -1997,6 +2050,20 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
                       placeholder="Como o agente deve responder de forma natural? Digite a resposta oficial..."
                       className="h-9 text-xs flex-1 bg-muted/20"
                     />
+                    <Select
+                      value={learningCategories[evt.id] || "faq"}
+                      onValueChange={(value: LearningCategory) => setLearningCategories((prev) => ({ ...prev, [evt.id]: value }))}
+                    >
+                      <SelectTrigger className="h-9 w-full sm:w-40 text-xs" aria-label="Categoria do conhecimento">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="faq">FAQ</SelectItem>
+                        <SelectItem value="rules">Regras</SelectItem>
+                        <SelectItem value="products">Produtos / Catálogo</SelectItem>
+                        <SelectItem value="memory">Memória da loja</SelectItem>
+                      </SelectContent>
+                    </Select>
                     <Button
                       type="button"
                       onClick={() => handleTeachAgent(evt.id)}
@@ -2011,6 +2078,15 @@ export function EvolutionTab({ agentKey, onSelectAgent, agents: initialAgents, s
                       )}
                       {teachingId === evt.id ? "Gravando..." : "Ensinar Agente"}
                     </Button>
+                  </div>
+                  <div className="rounded-lg border border-border/60 bg-muted/15 p-3 text-xs" aria-live="polite">
+                    <div className="mb-1 flex items-center gap-2 font-semibold text-muted-foreground">
+                      <Sparkles className="h-3.5 w-3.5 text-emerald-400" /> Prévia atual da IA
+                      {previewLoading[evt.id] && <RefreshCw className="h-3 w-3 animate-spin" />}
+                    </div>
+                    <p className="whitespace-pre-wrap text-foreground/90">
+                      {learningPreviews[evt.id] || evt.aiResponse || "Digite ou ajuste a resposta oficial para ver como a IA responderá ao cliente."}
+                    </p>
                   </div>
                 </div>
               ))}

@@ -1571,8 +1571,10 @@ async function legacyIncomingMessageFlow({ incomingMessage, sessionId, sock }) {
     };
   }
 
+  const activeSession = sessionManager.getSession(sessionId);
   const messagePayload = {
     ...payload,
+    companyId: activeSession?.companyId || payload.companyId || 'default',
     sessionId,
   };
 

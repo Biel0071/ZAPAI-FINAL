@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('inbox'));
 const conversationsController = require('../controllers/conversationsController');
 
 router.post('/conversations', conversationsController.createConversation);

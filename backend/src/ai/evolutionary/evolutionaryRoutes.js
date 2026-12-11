@@ -24,6 +24,28 @@ const playbookEngine = require('./playbookEngine');
 const experienceEngine = require('./experienceEngine');
 const learningEngine = require('./learningEngine');
 const humanAttendanceLearner = require('./humanAttendanceLearner');
+const auditLogRepository = require('../../data/repositories/auditLogRepository');
+
+function requireMasterAssistant(req, res) {
+  if (String(req.auth?.role || '').trim().toLowerCase() === 'master_admin') return true;
+  res.status(req.auth ? 403 : 401).json({ success: false, error: 'Acesso exclusivo ao administrador mestre.' });
+  return false;
+}
+
+async function auditMasterAssistantAction(req, action, metadata = {}) {
+  await auditLogRepository.createAuditLog({
+    tenantId: req.authTenantId || req.auth?.tenantId || 'default',
+    actorUsername: req.auth?.username || req.auth?.sub || 'unknown',
+    actorRole: req.auth?.role || 'master_admin',
+    actorTenantId: req.authTenantId || req.auth?.tenantId || null,
+    action,
+    targetType: 'system_assistant_config',
+    targetId: req.authTenantId || req.auth?.tenantId || null,
+    ipAddress: req.ip || null,
+    userAgent: req.headers?.['user-agent'] || null,
+    metadata,
+  });
+}
 
 function getCompanyId(req) {
   if (req.authTenantId) return req.authTenantId;
@@ -442,6 +464,7 @@ const DEFAULT_ZAI_ASSISTANT_CONFIG = {
   name: 'Assistente ZAI (ZAIBOT)',
   mascotModel: 'zaibot_avatar',
   mascotAvatarUrl: '/assets/mascot/zaibot_avatar.png',
+  autonomyLevel: 'suggest',
   personality: {
     tone: 'executivo_direto',
     objectivity: 85,
@@ -453,6 +476,7 @@ const DEFAULT_ZAI_ASSISTANT_CONFIG = {
 };
 
 router.get('/zai-assistant-config', async (req, res) => {
+  if (!requireMasterAssistant(req, res)) return;
   try {
     const companyId = getCompanyId(req);
     const key = `zai_system_assistant_config:${companyId}`;
@@ -476,6 +500,7 @@ router.get('/zai-assistant-config', async (req, res) => {
 });
 
 router.put('/zai-assistant-config', async (req, res) => {
+  if (!requireMasterAssistant(req, res)) return;
   try {
     const companyId = getCompanyId(req);
     const key = `zai_system_assistant_config:${companyId}`;
@@ -485,6 +510,9 @@ router.put('/zai-assistant-config', async (req, res) => {
       ...incoming,
       enabled: Boolean(incoming.enabled),
       role: 'system_assistant_only',
+      autonomyLevel: ['suggest', 'confirm', 'limited'].includes(incoming.autonomyLevel)
+        ? incoming.autonomyLevel
+        : DEFAULT_ZAI_ASSISTANT_CONFIG.autonomyLevel,
       personality: {
         ...DEFAULT_ZAI_ASSISTANT_CONFIG.personality,
         ...(incoming.personality || {}),
@@ -498,6 +526,12 @@ router.put('/zai-assistant-config', async (req, res) => {
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
       [key, JSON.stringify(merged)]
     );
+
+    await auditMasterAssistantAction(req, 'zai_assistant_config_updated', {
+      companyId,
+      enabled: merged.enabled,
+      autonomyLevel: merged.autonomyLevel,
+    });
 
     res.json({ success: true, data: merged });
   } catch (err) {

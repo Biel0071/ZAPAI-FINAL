@@ -26,7 +26,8 @@ vi.mock('@/components/ai/ZaiPlatformAssistantView', () => ({ ZaiPlatformAssistan
 vi.mock('@/pages/lovable/pages/ConnectionsPageView', () => ({ default: (props: Record<string, unknown>) => { state.props = props; return null; } }));
 vi.mock('@/state/stores/appStore', () => ({ useAppStore: Object.assign((select: (s: unknown) => unknown) => select({ sessions: state.sessions, lastQr: state.qr }), { getState: () => ({ setSessions: vi.fn() }) }) }));
 vi.mock('@/core/runtime/services/frontendHealthService', () => ({ reportFrontendIssue: vi.fn() }));
-vi.mock('@/state/hooks/useAdminAuth', () => ({ useAdminAuth: () => ({ username: 'operator' }) }));
+const adminRole = vi.hoisted(() => ({ originalRole: 'master_admin' }));
+vi.mock('@/state/hooks/useAdminAuth', () => ({ useAdminAuth: () => ({ username: 'operator', session: { originalRole: adminRole.originalRole } }) }));
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme: 'dark', setTheme: vi.fn() }) }));
 vi.mock('@/state/hooks/use-toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@/core/services/notifyService', () => ({ notify: { success: vi.fn(), error: vi.fn() } }));
@@ -105,6 +106,12 @@ describe('Páginas com dados de produção', () => {
     expect(document.body.textContent).not.toContain('Copiloto canônico');
     await act(async () => (document.querySelector('[aria-label="Abrir Assistente ZAI"]') as HTMLButtonElement).click());
     expect(document.body.textContent).toContain('Copiloto canônico');
+  });
+  it('não permite que forceEnabled exponha o assistente a um administrador de loja', async () => {
+    adminRole.originalRole = 'admin';
+    await render(<ZaibotFloatingAssistant forceEnabled />, '/dashboard');
+    expect(document.querySelector('[aria-label="Abrir Assistente ZAI"]')).toBeNull();
+    adminRole.originalRole = 'master_admin';
   });
   it('não inventa uma campanha nem persiste fluxo quando o provedor não retorna mensagens', async () => {
     state.contacts = [];

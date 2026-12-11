@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Loader2, Settings2 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
+import { useAdminAuth } from "@/state/hooks/useAdminAuth";
 import {
   fetchZaiAssistantConfigFromApi,
   getZaiAssistantConfig,
@@ -20,11 +21,13 @@ interface ZaibotFloatingAssistantProps {
 }
 
 export function ZaibotFloatingAssistant({ forceEnabled = false }: ZaibotFloatingAssistantProps = {}) {
+  const { session } = useAdminAuth();
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState<ZaiAssistantConfig>(() => getZaiAssistantConfig());
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (session?.originalRole !== "master_admin") return;
     let mounted = true;
     void fetchZaiAssistantConfigFromApi().then((loaded) => {
       if (mounted) setConfig(loaded);
@@ -44,9 +47,10 @@ export function ZaibotFloatingAssistant({ forceEnabled = false }: ZaibotFloating
       mounted = false;
       window.removeEventListener(ZAI_CONFIG_EVENT, handleConfigUpdate);
     };
-  }, []);
+  }, [session?.originalRole]);
 
-  const isEnabled = forceEnabled || Boolean(config.enabled);
+  const isMasterAdmin = session?.originalRole === "master_admin";
+  const isEnabled = isMasterAdmin && (forceEnabled || Boolean(config.enabled));
 
   if (!isEnabled) {
     return null;

@@ -3,19 +3,20 @@ const { query } = require('../../infrastructure/config/database');
 async function listUsers(options = {}) {
   const { tenantId = 'default', includeDeleted = false } = options;
   const deletedFilter = includeDeleted ? '' : 'AND deleted_at IS NULL';
+  const tenantFilter = tenantId ? 'tenant_id = $1' : 'TRUE';
   const result = await query(
-    `SELECT id, tenant_id, username, email, role, blocked, plan, whatsapp_limit, created_at, updated_at, last_login_at, deleted_at
+    `SELECT id, tenant_id, username, email, role, permissions, blocked, is_active, plan, whatsapp_limit, created_at, updated_at, last_login_at, deleted_at
      FROM users
-     WHERE tenant_id = $1 ${deletedFilter}
+     WHERE ${tenantFilter} ${deletedFilter}
      ORDER BY created_at DESC`,
-    [tenantId]
+    tenantId ? [tenantId] : []
   );
   return result.rows;
 }
 
 async function getUserById(id) {
   const result = await query(
-    `SELECT id, tenant_id, username, email, role, blocked, plan, whatsapp_limit, created_at, updated_at, last_login_at, deleted_at
+    `SELECT id, tenant_id, username, email, role, permissions, blocked, is_active, plan, whatsapp_limit, created_at, updated_at, last_login_at, deleted_at
      FROM users
      WHERE id = $1 AND deleted_at IS NULL`,
     [id]
@@ -36,10 +37,10 @@ async function getUserByUsername(username) {
 async function createUser(user) {
   const { tenantId = 'default', username, email, passwordHash, role = 'admin', plan = 'free', whatsappLimit = 1 } = user;
   const result = await query(
-    `INSERT INTO users (tenant_id, username, email, password_hash, role, plan, whatsapp_limit)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
-     RETURNING id, tenant_id, username, email, role, blocked, plan, whatsapp_limit, created_at, updated_at`,
-    [tenantId, username, email, passwordHash, role, plan, whatsappLimit]
+    `INSERT INTO users (tenant_id, username, email, password_hash, role, plan, whatsapp_limit, permissions, is_active)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, FALSE)
+     RETURNING id, tenant_id, username, email, role, permissions, blocked, is_active, plan, whatsapp_limit, created_at, updated_at`,
+    [tenantId, username, email, passwordHash, role, plan, whatsappLimit, JSON.stringify(user.permissions || {})]
   );
   return result.rows[0];
 }
@@ -73,6 +74,10 @@ async function updateUser(id, updates) {
     fields.push(`whatsapp_limit = $${paramIndex++}`);
     values.push(updates.whatsappLimit);
   }
+  if (updates.permissions !== undefined) {
+    fields.push(`permissions = $${paramIndex++}::jsonb`);
+    values.push(JSON.stringify(updates.permissions));
+  }
 
   fields.push(`updated_at = NOW()`);
   values.push(id);
@@ -83,7 +88,7 @@ async function updateUser(id, updates) {
 
   const result = await query(
     `UPDATE users SET ${fields.join(', ')} WHERE id = $${paramIndex} AND deleted_at IS NULL
-     RETURNING id, tenant_id, username, email, role, blocked, plan, whatsapp_limit, created_at, updated_at, last_login_at`,
+     RETURNING id, tenant_id, username, email, role, permissions, blocked, is_active, plan, whatsapp_limit, created_at, updated_at, last_login_at`,
     values
   );
   return result.rows[0] || null;

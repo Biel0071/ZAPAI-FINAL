@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZaiPlatformAssistantView } from "@/components/ai/ZaiPlatformAssistantView";
 import { apiService } from "@/core/services/apiService";
 
+const authState = vi.hoisted(() => ({ originalRole: "master_admin" }));
+vi.mock("@/state/hooks/useAdminAuth", () => ({ useAdminAuth: () => ({ session: { originalRole: authState.originalRole } }) }));
+
 vi.mock("@/core/services/apiService", () => ({ apiService: {
   getAIAgents: vi.fn().mockResolvedValue({ success: true, agents: [{ key: "lia", name: "Lia", active: true }, { key: "ana", name: "Ana", active: true }] }),
   getStores: vi.fn().mockResolvedValue({ success: true, stores: [] }),
@@ -92,6 +95,14 @@ describe("Assistente com dados reais", () => {
     expect(link).not.toBeNull();
     await act(async () => link.click());
     expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the system assistant unavailable to tenant admins", async () => {
+    authState.originalRole = "admin";
+    await render();
+    expect(document.body.textContent).toContain("somente para o administrador mestre");
+    expect(document.querySelector("input")).toBeNull();
+    authState.originalRole = "master_admin";
   });
 });
 

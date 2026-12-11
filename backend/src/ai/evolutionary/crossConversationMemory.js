@@ -29,7 +29,7 @@ class CrossConversationMemory {
       if (cleanMsg.includes('pagar') || cleanMsg.includes('pix') || cleanMsg.includes('cartao') || cleanMsg.includes('cartão') || cleanMsg.includes('desconto') || cleanMsg.includes('parcela') || cleanMsg.includes('link')) {
         keywords.push('pagamento_e_desconto');
       }
-      if (cleanMsg.includes('medida') || cleanMsg.includes('tamanho') || cleanMsg.includes('trio') || cleanMsg.includes('fogao') || cleanMsg.includes('fogão') || cleanMsg.includes('churrasqueira') || cleanMsg.includes('dimens')) {
+      if (cleanMsg.includes('medida') || cleanMsg.includes('tamanho') || cleanMsg.includes('modelo') || cleanMsg.includes('dimens') || cleanMsg.includes('compatibilidade')) {
         keywords.push('catalogo_e_dimensoes');
       }
       if (cleanMsg.includes('rastreio') || cleanMsg.includes('quando chega') || cleanMsg.includes('prazo') || cleanMsg.includes('jadlog') || cleanMsg.includes('app') || cleanMsg.includes('comprovante')) {
@@ -74,7 +74,7 @@ class CrossConversationMemory {
    */
   compileCrossConversationPrompt(examples = []) {
     let prompt = `### [APRENDIZADO EVOLUTIVO CRUZADO DE OUTRAS CONVERSAS & DIRETRIZ ANTI-ROBÔ]\n`;
-    prompt += `Você possui a experiência acumulada de milhares de atendimentos reais dos melhores vendedores humanos da loja.\n`;
+    prompt += `Use exemplos reais desta empresa somente como referência de tom e condução. Dados comerciais dependem das fontes oficiais da loja.\n`;
     prompt += `Toda resposta sua deve ser ágil, natural, empática e evolutiva (sempre superior às anteriores).\n\n`;
 
     if (examples && examples.length > 0) {
@@ -92,7 +92,7 @@ class CrossConversationMemory {
     prompt += `2. TOM DE CONVERSA REAL: Fale como uma pessoa real no balcão da loja conversando no WhatsApp (amigável, simpática, prática, segura e acolhedora).\n`;
     prompt += `3. MENSAGENS CURTAS E DINÂMICAS: Limite sua resposta a 1 até 3 frases claras no máximo. Ninguém gosta de ler textões no WhatsApp!\n`;
     prompt += `4. NÃO REPITA SAUDAÇÕES: Se você ou o cliente já falaram "oi/bom dia" anteriormente na conversa, vá DIRETO ao ponto da resposta sem saudações repetidas.\n`;
-    prompt += `5. CONDUÇÃO COMERCIAL (CTA): Termine sempre com uma pergunta curta e natural que avance a venda (ex: "Qual seu bairro para calcularmos a rota?", "Prefere pagamento à vista com 5% de desconto no PIX ou no cartão?", "Quer que eu separe esse modelo pra você?").\n`;
+    prompt += `5. PRÓXIMO PASSO: Faça uma pergunta curta somente quando faltar um dado necessário ou isso ajudar o cliente. Não sugira condições comerciais sem confirmação oficial.\n`;
 
     return prompt;
   }

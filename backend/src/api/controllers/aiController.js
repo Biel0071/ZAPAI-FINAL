@@ -36,9 +36,20 @@ const {
 } = require('../../ai/core/saasArchitectEngine');
 const { generateAutoReply } = require('../../infrastructure/config/ai');
 const aiIntelligenceService = require('../../../services/aiIntelligenceService');
-const { processAI, testAIConnection, testProviderConnection } = require('../../../services/ai.service');
+const { processAI, testAIConnection, testProviderConnection, listProviderModels } = require('../../../services/ai.service');
 const aiLogService = require('../../../services/aiLogService');
 const { getCompanyId } = require('../../../services/tenantContext');
+const auditLogRepository = require('../../data/repositories/auditLogRepository');
+
+function isMasterAdmin(req) {
+  return String(req.auth?.role || '').trim().toLowerCase() === 'master_admin';
+}
+
+function requireMasterAssistant(req, res) {
+  if (isMasterAdmin(req)) return true;
+  res.status(req.auth ? 403 : 401).json({ error: 'Acesso exclusivo ao administrador mestre.' });
+  return false;
+}
 
 // DB query helper — used by getAgentEvolution and similar direct-query functions
 async function dbQuery(sql, params) {
@@ -225,6 +236,31 @@ async function rechargeZaiUsage(req, res) {
   }
 }
 
+async function getProviderModels(req, res) {
+  const companyId = req.authTenantId;
+  if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+
+  const zaiUsageService = require('../../../services/zaiUsageService');
+  if (!zaiUsageService.isAdminRole(req.auth?.role || 'user')) {
+    return res.status(403).json({ success: false, error: 'Apenas administradores podem sincronizar modelos.' });
+  }
+
+  try {
+    const result = await listProviderModels({
+      store: getStore(req),
+      companyId,
+      providerId: req.params.providerId,
+    });
+    if (!result.ok) {
+      return res.status(result.status || 502).json({ success: false, error: result.error });
+    }
+    return res.status(200).json({ success: true, provider: result.provider, models: result.models });
+  } catch (error) {
+    console.error('[AI] Provider model synchronization failed:', error?.message || error);
+    return res.status(500).json({ success: false, error: 'Não foi possível sincronizar os modelos do provedor.' });
+  }
+}
+
 async function testReply(req, res) {
   if (!req.authTenantId) return res.status(401).json({ success: false, error: "Autenticação obrigatória." });
   try {
@@ -276,6 +312,21 @@ async function testReply(req, res) {
       timeoutMs: Number(req.body?.timeoutMs) || 90000,
     });
 
+    await aiLogService.saveLogEntry({
+      companyId: req.authTenantId,
+      userId: String(req.auth?.sub || req.auth?.username || 'unknown'),
+      functionName: 'attendant_simulation',
+      algorithmName: String(req.body?.agentKey || 'sandbox'),
+      messageSent: String(req.body?.message || ''),
+      messageReceived: String(result.response || ''),
+      provider: String(result.provider || req.body?.providerId || 'unknown'),
+      model: String(result.model || req.body?.model || 'unknown'),
+      promptTokens: result.promptTokens,
+      completionTokens: result.completionTokens,
+      totalTokens: result.totalTokens,
+      sessionId: req.body?.sessionId || null,
+    }, store).catch(() => {});
+
     const quotaInfo = isZai ? await zaiUsageService.getUsage({ companyId: req.authTenantId, userId, role }) : null;
 
     return res.status(200).json({
@@ -288,6 +339,77 @@ async function testReply(req, res) {
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message || 'AI test failed.' });
+  }
+}
+
+function getAiTestSessionService() {
+  const { createAiTestSessionService } = require('../../../services/aiTestSessionService');
+  const { query } = require('../../infrastructure/config/database');
+  return createAiTestSessionService(query);
+}
+
+function isUuid(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ''));
+}
+
+async function listAiTestSessions(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  if (typeof req.query.agentKey !== 'string' || !req.query.agentKey.trim()) {
+    return res.status(400).json({ success: false, error: 'Informe o atendente dos testes.' });
+  }
+  try {
+    const sessions = await getAiTestSessionService().listSessions({
+      companyId: req.authTenantId,
+      agentKey: req.query.agentKey,
+      sessionId: req.query.sessionId || null,
+    });
+    return res.json({ success: true, sessions });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, error: error.message || 'Não foi possível carregar os testes.' });
+  }
+}
+
+async function createAiTestSession(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  try {
+    const session = await getAiTestSessionService().createSession({
+      companyId: req.authTenantId,
+      agentKey: req.body?.agentKey,
+      sessionId: req.body?.sessionId || null,
+      title: req.body?.title,
+      createdBy: req.auth?.sub || req.auth?.username || req.auth?.email || '',
+    });
+    return res.status(201).json({ success: true, session });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, error: error.message || 'Não foi possível criar o teste.' });
+  }
+}
+
+async function getAiTestSession(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  if (!isUuid(req.params.id)) return res.status(400).json({ success: false, error: 'ID da conversa de teste inválido.' });
+  try {
+    const session = await getAiTestSessionService().loadSession({ companyId: req.authTenantId, sessionId: req.params.id });
+    if (!session) return res.status(404).json({ success: false, error: 'Conversa de teste não encontrada.' });
+    return res.json({ success: true, session });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: 'Não foi possível abrir a conversa de teste.' });
+  }
+}
+
+async function appendAiTestMessages(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  if (!isUuid(req.params.id)) return res.status(400).json({ success: false, error: 'ID da conversa de teste inválido.' });
+  try {
+    const result = await getAiTestSessionService().appendMessages({
+      companyId: req.authTenantId,
+      sessionId: req.params.id,
+      messages: req.body?.messages,
+    });
+    if (!result) return res.status(404).json({ success: false, error: 'Conversa de teste não encontrada.' });
+    return res.status(201).json({ success: true, ...result });
+  } catch (error) {
+    return res.status(error.status || 400).json({ success: false, error: error.message || 'Não foi possível salvar as mensagens do teste.' });
   }
 }
 
@@ -755,6 +877,7 @@ async function analyzeProjectDoc(req, res) {
 }
 
 async function assistantChat(req, res) {
+  if (!requireMasterAssistant(req, res)) return;
   try {
     const { question } = req.body || {};
     if (!question || typeof question !== 'string') {
@@ -896,15 +1019,53 @@ async function fixSystemIssues(req, res) {
 }
 
 async function assistantCommand(req, res) {
+  if (!requireMasterAssistant(req, res)) return;
   try {
     const command = String(req.body?.command || '').trim();
     if (!command) {
       return res.status(400).json({ error: 'command is required.' });
     }
 
+    const readOnly = /^(?:please\s+)?(?:show|list|read|query|inspect|analy[sz]e|report|status|what|which|how many|como|qual|quais|quantos|quantas|mostre|liste|consulte|analise|relate|status)\b/i.test(command);
+    const mutation = !readOnly;
+    const sensitive = /\b(delete|remove|publish|send|access|grant|revoke|deploy|excluir|remover|publicar|enviar|acessar|conceder|revogar|implantar)\b/i.test(command);
+    const targetCompanyId = String(req.body?.targetCompanyId || '').trim();
+    let autonomyLevel = 'suggest';
+    if (mutation) {
+      const { query } = require('../../infrastructure/config/database');
+      const companyId = req.authTenantId || req.auth?.tenantId || 'default';
+      const configRow = await query('SELECT value FROM system_settings WHERE key = $1 LIMIT 1', [`zai_system_assistant_config:${companyId}`]);
+      const saved = configRow.rows?.[0]?.value;
+      autonomyLevel = (typeof saved === 'string' ? JSON.parse(saved) : saved)?.autonomyLevel || 'suggest';
+    }
+    const confirmationRequired = mutation && (autonomyLevel === 'confirm' || (autonomyLevel === 'limited' && sensitive));
+    if (mutation && autonomyLevel === 'suggest') {
+      return res.status(409).json({ error: 'A autonomia está em modo de sugestões. Altere o nível para autorizar execuções.', suggestionsOnly: true });
+    }
+    if (confirmationRequired && req.body?.confirmed !== true) {
+      return res.status(409).json({ error: 'Confirmação explícita necessária para esta ação.', confirmationRequired: true });
+    }
+    if (mutation && !targetCompanyId) {
+      return res.status(400).json({ error: 'Selecione a empresa alvo antes de executar uma alteração.', targetCompanyRequired: true });
+    }
+
+    await auditLogRepository.createAuditLog({
+      tenantId: targetCompanyId || req.authTenantId || req.auth?.tenantId || 'default',
+      actorUsername: req.auth?.username || req.auth?.sub || 'unknown',
+      actorRole: req.auth?.role || 'master_admin',
+      actorTenantId: req.authTenantId || req.auth?.tenantId || null,
+      action: mutation ? 'zai_assistant_command_mutation' : 'zai_assistant_command',
+      targetType: targetCompanyId ? 'company' : 'system',
+      targetId: targetCompanyId || null,
+      ipAddress: req.ip || null,
+      userAgent: req.headers?.['user-agent'] || null,
+      metadata: { command, confirmed: confirmationRequired ? true : req.body?.confirmed === true, autonomyLevel },
+    });
     const result = await runAssistantCommand(command, {
       source: 'api',
-      userId: req.body?.userId,
+      userId: req.auth?.sub || req.auth?.username,
+      targetCompanyId: targetCompanyId || null,
+      confirmed: req.body?.confirmed === true,
     });
     return res.status(200).json(result);
   } catch (error) {
@@ -966,17 +1127,62 @@ async function testVoice(req, res) {
 
 async function transcribe(req, res) {
   try {
-    const { mediaUrl } = req.body;
-    if (!mediaUrl) {
-      return res.status(400).json({ error: 'URL do áudio não informada.' });
+    const companyId = String(req.authTenantId || '').trim();
+    if (!companyId) return res.status(401).json({ error: 'Autenticação obrigatória.' });
+
+    const messageId = String(req.body?.messageId || '').trim();
+    let mediaReference = String(req.body?.mediaUrl || '').trim();
+    let cachedTranscript = null;
+    if (messageId) {
+      if (!/^\d{1,18}$/.test(messageId)) return res.status(400).json({ error: 'ID de mensagem inválido.' });
+      const { query } = require('../../infrastructure/config/database');
+      const result = await query(
+        `SELECT id, media_type, type, media_path, media_url, transcription
+           FROM messages WHERE id::text=$1 AND company_id=$2 LIMIT 1`,
+        [messageId, companyId],
+      );
+      const message = result.rows[0];
+      if (!message) return res.status(404).json({ error: 'Mensagem não encontrada.' });
+      if (!String(message.media_type || message.type || '').toLowerCase().includes('audio')) {
+        return res.status(415).json({ error: 'A mensagem selecionada não contém áudio.' });
+      }
+      if (message.transcription) return res.json({ text: message.transcription, cached: true });
+      mediaReference = message.media_path || message.media_url || '';
     }
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.body.companyId || 'default';
+    if (!mediaReference || mediaReference.length > 4096) return res.status(400).json({ error: 'Referência do áudio inválida.' });
+
+    const mediaService = require('../../../services/enterprise/media-service');
+    let authorizedReference;
+    try { authorizedReference = mediaService.normalizeMediaReference(mediaReference); }
+    catch { return res.status(404).json({ error: 'Áudio não encontrado.' }); }
+    if (!await mediaService.canAccessMedia(authorizedReference, companyId)) return res.status(404).json({ error: 'Áudio não encontrado.' });
+    const mediaPath = await mediaService.findMediaFile(authorizedReference);
+    if (!mediaPath) return res.status(404).json({ error: 'Arquivo de áudio indisponível.' });
+    const fs = require('fs/promises');
+    const stat = await fs.stat(mediaPath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > 25 * 1024 * 1024) {
+      return res.status(413).json({ error: 'O áudio excede o limite de 25 MB ou está vazio.' });
+    }
     const { transcribeAudio } = require('../../../services/ai.service');
-    const text = await transcribeAudio({ mediaUrl, companyId });
-    return res.json({ text });
+    const text = String(await transcribeAudio({ mediaUrl: mediaPath, companyId }) || '').trim();
+    if (!text) return res.status(502).json({ error: 'O provedor não retornou uma transcrição.' });
+    if (messageId) {
+      const { query } = require('../../infrastructure/config/database');
+      const saved = await query(
+        `UPDATE messages SET transcription=$3 WHERE id::text=$1 AND company_id=$2
+           AND transcription IS NULL RETURNING transcription`,
+        [messageId, companyId, text.slice(0, 12000)],
+      );
+      cachedTranscript = saved.rows[0]?.transcription || null;
+      if (!cachedTranscript) {
+        const current = await query('SELECT transcription FROM messages WHERE id::text=$1 AND company_id=$2 LIMIT 1', [messageId, companyId]);
+        cachedTranscript = current.rows[0]?.transcription || text.slice(0, 12000);
+      }
+    }
+    return res.json({ text: cachedTranscript || text.slice(0, 12000), cached: false });
   } catch (error) {
-    console.error('[Transcription Controller] Error:', error.message);
-    return res.status(500).json({ error: error.message || 'Erro durante a transcrição do áudio.' });
+    console.error('[Transcription Controller] Error:', String(error?.message || error).slice(0, 300));
+    return res.status(error.status || 500).json({ error: error.status ? error.message : 'Erro durante a transcrição do áudio.' });
   }
 }
 
@@ -1020,7 +1226,8 @@ async function evolveAgent(req, res) {
 async function getAgentLearning(req, res) {
   try {
     const { key } = req.params;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
     
     const pending = await agentLearningRepo.getPendingEvents(key, companyId, 50);
@@ -1034,13 +1241,16 @@ async function getAgentLearning(req, res) {
 
 async function answerLearningEvent(req, res) {
   try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
     const { id } = req.params;
-    const { answer } = req.body;
-    if (!answer) {
+    const answer = String(req.body?.answer || '').trim();
+    if (!answer || answer.length > 12000) {
       return res.status(400).json({ error: 'A resposta é obrigatória.' });
     }
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.answerEvent(id, answer);
+    const updated = await agentLearningRepo.answerEvent(id, answer, companyId);
+    if (!updated) return res.status(404).json({ success: false, error: 'Evento de aprendizado não encontrado.' });
     res.json({ success: true, event: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1049,25 +1259,46 @@ async function answerLearningEvent(req, res) {
 
 async function applyLearningAnswer(req, res) {
   try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
     const { id } = req.params;
     const store = req.app.locals.store;
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || 'default';
-    
     const agentEvolutionService = require('../../../services/agentEvolutionService');
-    const result = await agentEvolutionService.learnFromAnswer(id, req.body.answer || '', store, companyId);
-    
+    const result = await agentEvolutionService.learnFromAnswer(id, req.body?.answer || '', store, companyId, req.body?.category || 'faq');
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('[applyLearningAnswer_error]', err);
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  }
+}
+
+async function previewLearningAnswer(req, res) {
+  try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+    const agentEvolutionService = require('../../../services/agentEvolutionService');
+    const preview = await agentEvolutionService.previewLearningAnswer(
+      req.params.id,
+      req.body?.answer,
+      req.body?.category,
+      companyId,
+      req.app.locals.store,
+      req.auth?.sub || req.auth?.username || 'unknown',
+    );
+    return res.json({ success: true, ...preview });
+  } catch (err) {
+    return res.status(err.status || 500).json({ success: false, error: err.message || 'Não foi possível gerar a prévia.' });
   }
 }
 
 async function ignoreLearningEvent(req, res) {
   try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
     const { id } = req.params;
     const agentLearningRepo = require('../../data/repositories/agentLearningRepository');
-    const updated = await agentLearningRepo.ignoreEvent(id);
+    const updated = await agentLearningRepo.ignoreEvent(id, companyId);
+    if (!updated) return res.status(404).json({ success: false, error: 'Evento de aprendizado não encontrado.' });
     res.json({ success: true, event: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1338,10 +1569,13 @@ async function getExecutiveInsights(req, res) {
 }
 
 module.exports = {
+  isMasterAdmin,
+  requireMasterAssistant,
   evolveAgent,
   getAgentLearning,
   answerLearningEvent,
   applyLearningAnswer,
+  previewLearningAnswer,
   ignoreLearningEvent,
   getAgentEvolution,
   detectAgentGaps,
@@ -1357,6 +1591,11 @@ module.exports = {
   systemStatus,
   uiAnalyze,
   getExecutiveInsights,
+  getProviderModels,
+  listAiTestSessions,
+  createAiTestSession,
+  getAiTestSession,
+  appendAiTestMessages,
   featureRoadmap,
   analyzeProjectDoc,
   codeCuration,

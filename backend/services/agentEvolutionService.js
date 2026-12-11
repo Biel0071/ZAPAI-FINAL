@@ -361,16 +361,29 @@ async function applyAgentChanges(agentKey, changes, sourceDescription, changeTyp
   });
   return updatedPayload;
 }
-async function learnFromAnswer(eventId, humanAnswer, store, companyId = 'default') {
+async function learnFromAnswer(eventId, humanAnswer, store, companyId = 'default', category = 'faq') {
+  const cleanCompany = String(companyId || '').trim();
+  const answer = String(humanAnswer || '').trim();
+  category = String(category || 'faq').trim().toLowerCase();
+  const allowedCategories = new Set(['faq', 'rules', 'products', 'memory']);
+  if (!cleanCompany) throw Object.assign(new Error('Empresa não identificada.'), { status: 401 });
+  if (!answer || answer.length > 12000) throw Object.assign(new Error('A resposta está vazia ou excede o limite.'), { status: 400 });
+  if (!allowedCategories.has(category)) throw Object.assign(new Error('Categoria de conhecimento inválida.'), { status: 400 });
+
   const result = await query(
-    `SELECT * FROM agent_learning_events WHERE id = $1 LIMIT 1`,
-    [eventId]
+    `SELECT e.*, p.store_id
+       FROM agent_learning_events e
+       LEFT JOIN conversations c ON c.company_id=e.company_id AND c.id::text=e.conversation_id
+       LEFT JOIN session_ai_profiles p ON p.company_id=c.company_id AND p.session_id=c.session_id
+      WHERE e.id = $1 AND e.company_id = $2 LIMIT 1`,
+    [eventId, cleanCompany]
   );
   if (result.rows.length === 0) {
-    throw new Error('Evento de aprendizado não encontrado.');
+      throw Object.assign(new Error('Evento de aprendizado não encontrado.'), { status: 404 });
   }
   
   const event = result.rows[0];
+  if (event.status === 'applied') throw Object.assign(new Error('Este aprendizado já foi aplicado.'), { status: 409 });
   const agentKey = event.agent_key;
   
   await aiAgentService.listAgents(companyId);
@@ -379,91 +392,77 @@ async function learnFromAnswer(eventId, humanAnswer, store, companyId = 'default
     throw new Error('Atendente associado não encontrado.');
   }
   
-  const provider = await resolveProvider(store, companyId);
-  if (!provider) {
-    throw new Error('Provedor de IA ativo não configurado.');
-  }
-  
-  const formatPrompt = `Você é um analista de dados especialista. Um cliente fez uma pergunta e o dono da empresa ensinou a resposta correta.
-Sua tarefa é formatar essa resposta de forma limpa para ser adicionada à base de conhecimento do atendente virtual.
+  const storeId = event.store_id || agent.storeId || null;
+  if (!storeId) throw Object.assign(new Error('Vincule a conversa a uma loja antes de salvar conhecimento comercial.'), { status: 409 });
+  const formattedContent = category === 'faq'
+    ? `Pergunta: ${String(event.customer_question || '').trim()}\nResposta: ${answer}`
+    : answer;
+  const marker = `[Aprendizado ${category.toUpperCase()} #${eventId}]`;
+  const block = `${marker}\n${formattedContent}`;
+  const saved = await query(
+    `WITH eligible AS (
+       SELECT id FROM agent_learning_events
+        WHERE id=$1 AND company_id=$2 AND status IN ('pending','answered') FOR UPDATE
+     ), updated_store AS (
+       UPDATE ai_stores s
+          SET knowledge = CASE WHEN POSITION($4 IN COALESCE(s.knowledge,'')) > 0 THEN s.knowledge
+                               ELSE CONCAT_WS(E'\\n\\n', NULLIF(s.knowledge,''), $5) END
+         FROM eligible e WHERE s.company_id=$2 AND s.id=$3
+       RETURNING s.id
+     )
+     UPDATE agent_learning_events e
+        SET human_answer=$6, status='applied', applied_to_field=$7, resolved_at=NOW()
+      WHERE e.id=$1 AND e.company_id=$2 AND EXISTS (SELECT 1 FROM updated_store)
+      RETURNING e.id`,
+    [eventId, cleanCompany, String(storeId), marker, block, answer, category]
+  );
+  if (!saved.rows?.length) throw Object.assign(new Error('Não foi possível salvar o aprendizado. Atualize a fila e tente novamente.'), { status: 409 });
+  return { targetField: category, formattedContent, storeId: String(storeId) };
+}
 
-DADOS DA INTERAÇÃO:
-Pergunta do Cliente: "${event.customer_question}"
-Resposta do Dono: "${humanAnswer}"
-
-Determine qual o melhor campo do atendente para armazenar essa informação ("faq" ou "rules" ou "products" ou "memory"). 
-Geralmente:
-- Dúvida/resposta frequente vai para "faq"
-- Regra de conduta/restrição vai para "rules"
-- Catálogo, preço, frete vai para "products"
-- Fatos/contexto corporativo vai para "memory"
-
-Retorne APENAS um bloco de código JSON válido contendo:
-{
-  "targetField": "faq" | "rules" | "products" | "memory",
-  "formattedContent": "conteúdo formatado de forma limpa. Se for FAQ, inclua em formato de Pergunta e Resposta clara. Ex: 'P: [Pergunta]\\nR: [Resposta]'"
-}`;
-
-  const formatResult = await testProviderConnection(provider, {
-    model: provider.model,
-    message: 'Formate a informação de treinamento.',
-    prompt: formatPrompt,
-    maxTokens: 1000,
-    temperature: 0.1,
-    timeoutMs: 30000,
+async function previewLearningAnswer(eventId, humanAnswer, category, companyId, store, userId = 'unknown') {
+  const cleanCompany = String(companyId || '').trim();
+  const answer = String(humanAnswer || '').trim();
+  const allowedCategories = new Set(['faq', 'rules', 'products', 'memory']);
+  if (!cleanCompany) throw Object.assign(new Error('Empresa não identificada.'), { status: 401 });
+  if (!answer || answer.length > 12000) throw Object.assign(new Error('Digite uma resposta válida para gerar a prévia.'), { status: 400 });
+  if (!allowedCategories.has(String(category || '').toLowerCase())) throw Object.assign(new Error('Categoria de conhecimento inválida.'), { status: 400 });
+  const result = await query(
+    `SELECT id, company_id, agent_key, customer_question FROM agent_learning_events WHERE id=$1 AND company_id=$2 LIMIT 1`,
+    [eventId, cleanCompany]
+  );
+  const event = result.rows[0];
+  if (!event) throw Object.assign(new Error('Evento de aprendizado não encontrado.'), { status: 404 });
+  await aiAgentService.listAgents(cleanCompany);
+  const agent = aiAgentService.getAgentsSync(cleanCompany).find(item => item.key === event.agent_key);
+  if (!agent) throw Object.assign(new Error('Atendente associado não encontrado.'), { status: 404 });
+  const { testAIConnection } = require('./ai.service');
+  const guidance = `\n\nInstrução em revisão do responsável da loja (${String(category).toUpperCase()}): ${answer}\nUse esta instrução para responder ao cliente com naturalidade. Esta é apenas uma prévia; não grave nem envie mensagens.`;
+  const previewAgent = { ...agent, rules: [agent.rules, guidance].filter(Boolean).join('\n') };
+  const response = await testAIConnection({
+    store,
+    companyId: cleanCompany,
+    agentKey: agent.key,
+    agent: previewAgent,
+    message: event.customer_question,
+    history: [],
+    timeoutMs: 45000,
   });
-  
-  if (!formatResult.ok) {
-    throw new Error('Falha ao conectar com o provedor de IA para formatar a resposta.');
-  }
-  
-  let responseText = formatResult.response.trim();
-  if (responseText.startsWith('```json')) {
-    responseText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-  } else if (responseText.startsWith('```')) {
-    responseText = responseText.replace(/```/g, '').trim();
-  }
-  
-  let targetField = 'faq';
-  let formattedContent = '';
-  
-  try {
-    const parsed = JSON.parse(responseText);
-    targetField = parsed.targetField || 'faq';
-    formattedContent = parsed.formattedContent || '';
-  } catch (err) {
-    targetField = 'faq';
-    formattedContent = `P: ${event.customer_question}\nR: ${humanAnswer}`;
-  }
-  
-  const changes = {
-    [targetField]: {
-      action: 'append',
-      value: formattedContent
-    }
-  };
-  
-  await applyAgentChanges(
-    agentKey,
-    changes,
-    `Pergunta respondida: "${event.customer_question}"`,
-    'question_learned',
-    companyId
-  );
-  
-  await query(
-    `
-      UPDATE agent_learning_events
-      SET human_answer = $2,
-          status = 'applied',
-          applied_to_field = $3,
-          resolved_at = NOW()
-      WHERE id = $1
-    `,
-    [eventId, humanAnswer, targetField]
-  );
-  
-  return { targetField, formattedContent };
+  if (!response.ok) throw Object.assign(new Error(response.error || 'Não foi possível gerar a prévia.'), { status: 502 });
+  await require('./aiLogService').saveLogEntry({
+    companyId: cleanCompany,
+    userId,
+    functionName: 'learning_preview',
+    algorithmName: agent.key,
+    messageSent: event.customer_question,
+    messageReceived: response.response,
+    provider: response.provider,
+    model: response.model,
+    promptTokens: response.promptTokens,
+    completionTokens: response.completionTokens,
+    totalTokens: response.totalTokens,
+  }, store).catch(() => {});
+  return { response: response.response, provider: response.provider, model: response.model };
 }
 
 const conversationEvolutionService = require('./conversationEvolutionService');
@@ -473,6 +472,7 @@ module.exports = {
   refineWholeAgent,
   applyAgentChanges,
   learnFromAnswer,
+  previewLearningAnswer,
   conversationEvolutionService,
   evaluateConversationMilestones: conversationEvolutionService.evaluateConversationMilestones,
   scoreConversationAndPersist: conversationEvolutionService.scoreConversationAndPersist,

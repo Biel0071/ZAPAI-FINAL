@@ -59,6 +59,17 @@ async function registerIncomingMessage(store, payload) {
       status: 'received',
     });
 
+    try {
+      await require('../../../../../services/messagingConsentService').recordInboundMessage({
+        companyId: payload.companyId,
+        phone: payload.phone,
+        text: exactText,
+        messageId: result?.message?.id || externalMessageId || null,
+      });
+    } catch (consentError) {
+      console.warn('[CONSENT] Could not persist inbound consent keyword:', consentError?.message || 'unknown error');
+    }
+
     if (result?.message) {
       // eslint-disable-next-line no-console
       console.log('MESSAGE SAVED');

@@ -37,6 +37,9 @@ async function runAssistantCommand(rawCommand, options = {}) {
 
   const generated = await runCommand(command, {
     projectRoot: path.resolve(__dirname, '..'),
+    targetCompanyId: options.targetCompanyId || null,
+    actorId: options.userId || null,
+    confirmed: options.confirmed === true,
   });
 
   if (generated?.success) {

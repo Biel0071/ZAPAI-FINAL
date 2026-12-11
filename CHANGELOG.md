@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased — sincronização de modelos locais do provedor ZAI
+
+- Atendentes sincronizam os modelos disponíveis do gateway VPS/Ollama em vez de depender somente da lista fixa da interface.
+- O backend lista modelos por empresa autenticada, restringe a descoberta a administradores e mantém a chave no ambiente do servidor.
+- Respostas do atendente usam `VPS_AI_BASE_URL`, `VPS_AI_API_KEY` e `VPS_AI_MODEL`; chaves embutidas no código foram removidas. Revogue chaves anteriormente versionadas antes de usar em produção.
+
+## Unreleased — atendimento por loja, frete e histórico
+
+- Respostas padrão e de contingência não presumem segmento, preços, descontos, prazo ou forma de pagamento de uma loja específica.
+- A cotação de frete respeita a escolha de entrega, pede CEP antes do cálculo, usa as regras configuradas por loja e arredonda o valor para reais inteiros.
+- Fichas de pedido não completam valores ou condições ausentes e a finalização automática exige total confirmado e pagamento PIX explícito.
+- Conversas de teste do atendente podem ser salvas e reabertas por empresa, atendente e sessão WhatsApp; não entram no aprendizado de conversas reais.
+- A busca de mensagens antigas do WhatsApp mantém o escopo por empresa e libera a próxima página após a sincronização anterior.
+
+## Unreleased — evolução do atendimento e controles administrativos
+
+- Fila de aprendizado permite editar uma orientação, pré-visualizar a resposta da IA e aprovar uma única gravação categorizada no conhecimento da loja ligada à conversa.
+- ZAI e comandos do copiloto ficam restritos ao papel exato `master_admin`; alterações administrativas com impacto exigem empresa-alvo explícita, confirmação e trilha de auditoria.
+- Administração master pode criar usuários, emitir convites de uso único com validade, atribuir permissões de módulo aplicadas no backend, consultar consumo por empresa/usuário/modelo/função e cadastrar preços para apurar custos configurados.
+- Conversas de teste e prévias registram consumo de IA sem misturar esses eventos com histórico de clientes.
+- Memória apresenta contatos em páginas visuais progressivas e limpa inspeções obsoletas quando filtros do grafo mudam.
+- Campanhas usam aquecimento gradual e tetos por conexão; falhas reduzem cadência ou pausam a execução e respostas humanas interrompem a sequência automatizada.
+- Campanhas exigem consentimento registrado por empresa e contato, registram palavras-chave explícitas de remoção/reativação e revalidam autorização antes do transporte.
+- Migrações aditivas `052_create_ai_test_sessions` e `053_admin_access_and_ai_usage` persistem testes, convites, permissões e atribuição de consumo.
+- Áudios do Inbox são transcritos ao entrarem na área visível, com no máximo duas transcrições simultâneas por navegador; a transcrição fica gravada na mensagem da empresa e é reutilizada ao reabrir a conversa.
+- Migração `054_message_audio_transcription` persiste o texto transcrito; o endpoint exige autenticação, confirma a empresa da mensagem e só lê mídia autorizada pelo serviço de arquivos.
+- Migração `055_contact_messaging_consents` armazena autorização de campanhas isolada por empresa e contato; campanhas exigem consentimento explícito e cancelam o envio se o cliente pedir remoção.
+- Migração `055_contact_messaging_consents` persiste autorização e remoção de campanhas isoladas por empresa e telefone.
+
 ## Unreleased — pausa segura das automações por conexão
 
 - Ao desconectar um número, a pausa das automações, tarefas outbound pendentes e campanhas em execução fica persistida por sessão. A reconexão não retoma disparos nem respostas da IA automaticamente.

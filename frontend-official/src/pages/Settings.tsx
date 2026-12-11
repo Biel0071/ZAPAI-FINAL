@@ -129,7 +129,8 @@ export default function Settings() {
   const [isProfileSaving, setIsProfileSaving] = useState(false);
   const [isProfileLoading, setIsProfileLoading] = useState(true);
 
-  const { username } = useAdminAuth();
+  const { username, session } = useAdminAuth();
+  const isMasterAdmin = session?.originalRole === "master_admin";
 
   // Only backend-supported account fields can be saved.
   useEffect(() => {
@@ -197,6 +198,7 @@ export default function Settings() {
   const [isSavingZaiConfig, setIsSavingZaiConfig] = useState(false);
 
   useEffect(() => {
+    if (!isMasterAdmin) return;
     let mounted = true;
     void fetchZaiAssistantConfigFromApi().then((cfg) => {
       if (mounted) setZaiConfig(cfg);
@@ -204,7 +206,7 @@ export default function Settings() {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [isMasterAdmin]);
 
   const handleToggleZaiAssistant = async (checked: boolean) => {
     const updated = await saveZaiAssistantConfigToApi({ ...zaiConfig, enabled: checked });
@@ -240,6 +242,7 @@ export default function Settings() {
   };
 
   const renderZaiSystemAssistantCard = () => (
+    isMasterAdmin ? (
     <Card className="glass-card border-emerald-500/25" data-testid="zai-system-assistant-settings-card">
       <CardHeader className="pb-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -294,6 +297,14 @@ export default function Settings() {
       </CardHeader>
 
       <CardContent className="space-y-5 pt-2">
+        <div className="space-y-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
+          <Label htmlFor="zai-autonomy-level">Autonomia do assistente</Label>
+          <select id="zai-autonomy-level" aria-label="Autonomia do assistente" className="w-full rounded-lg border border-border bg-background p-2 text-sm" value={zaiConfig.autonomyLevel || "suggest"} onChange={(event) => setZaiConfig((prev) => ({ ...prev, autonomyLevel: event.target.value as ZaiAssistantConfig["autonomyLevel"] }))}>
+            <option value="suggest">Somente sugerir ações</option>
+            <option value="confirm">Executar somente após confirmação</option>
+            <option value="limited">Autonomia limitada, com confirmação para ações sensíveis</option>
+          </select>
+        </div>
         {/* 1. Modelo de Mascote */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
@@ -485,6 +496,7 @@ export default function Settings() {
         </div>
       </CardContent>
     </Card>
+    ) : null
   );
 
   const handleSaveProfile = async () => {

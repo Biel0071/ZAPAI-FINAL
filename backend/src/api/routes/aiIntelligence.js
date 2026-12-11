@@ -3,6 +3,8 @@ const express = require('express');
 const controller = require('../controllers/aiIntelligenceController');
 
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('memory'));
 
 router.get('/ai/intelligence/panel', controller.getPanel);
 router.post('/ai/intelligence/analyze', controller.analyze);

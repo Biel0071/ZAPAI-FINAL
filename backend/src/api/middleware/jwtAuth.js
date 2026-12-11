@@ -20,6 +20,20 @@ function getTenantFromClaims(claims = {}) {
   ).trim();
 }
 
+function requireFeaturePermission(feature) {
+  const permissionKey = String(feature || '').trim();
+  return function featurePermissionMiddleware(req, res, next) {
+    const role = String(req.auth?.role || '').trim().toLowerCase();
+    const permissions = req.auth?.permissions;
+    if (role === 'master_admin' || !permissions || typeof permissions !== 'object') return next();
+    const allowed = permissions[permissionKey];
+    if (allowed === false || (permissions.restricted === true && allowed !== true)) {
+      return res.status(403).json({ error: 'Seu usuário não tem permissão para este módulo.' });
+    }
+    return next();
+  };
+}
+
 function verifyHs256Jwt(token, secret) {
   const parts = String(token || '').split('.');
 
@@ -189,5 +203,6 @@ function createJwtAuthMiddleware(options = {}) {
 module.exports = {
   createJwtAuthMiddleware,
   getTenantFromClaims,
+  requireFeaturePermission,
   verifyHs256Jwt,
 };

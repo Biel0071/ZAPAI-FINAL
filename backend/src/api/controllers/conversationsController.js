@@ -450,7 +450,7 @@ async function syncConversationHistory(req, res) {
   if (!companyId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
 
   try {
-    const conversation = await conversationRepository.getConversationById(conversationId);
+    const conversation = await conversationRepository.getConversationById(conversationId, companyId);
     if (!conversation) {
       return res.status(404).json({ error: 'Conversa não encontrada.' });
     }
@@ -464,7 +464,7 @@ async function syncConversationHistory(req, res) {
     }
 
     const result = await historySync.requestOlderForChat(companyId, sessionId, chatJid);
-    return res.status(result.success ? 200 : 400).json(result);
+    return res.status(result.success ? 200 : result.status || 400).json(result);
   } catch (error) {
     return res.status(500).json({ error: error?.message || 'Falha ao sincronizar histórico.' });
   }

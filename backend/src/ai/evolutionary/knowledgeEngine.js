@@ -160,12 +160,11 @@ class KnowledgeEngine {
     const knowledgeItems = await this.searchOfficialKnowledge(companyId, queryText, null, 4);
 
     if (!knowledgeItems || knowledgeItems.length === 0) {
-      // Return baseline knowledge
+      // Missing official records must never imply store-specific policies.
       return `### [CAMADA 1: VERDADE OFICIAL DA LOJA - AUTORIDADE MÁXIMA]
-- Política Geral: Atendimento profissional de materiais de construção.
-- Pagamento: 5% de desconto no PIX ou até 10x sem juros no cartão de crédito.
-- Frete: Grátis acima de R$ 500,00 até 15km; demais regiões calculadas por bairro e quantidade.
-- REGRA DE OURO: NUNCA invente preços nem altere regras fiscais ou de entrega.\n`;
+- Nenhuma política, condição comercial ou regra de entrega foi confirmada para esta empresa.
+- Não prometa preços, descontos, formas de pagamento ou prazos ausentes do catálogo e das políticas oficiais.
+- Peça somente os dados necessários e confirme informações indisponíveis com a equipe.\n`;
     }
 
     let prompt = `### [CAMADA 1: VERDADE OFICIAL DA LOJA - AUTORIDADE MÁXIMA]

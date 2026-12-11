@@ -7,6 +7,7 @@ import { type ContactGridItem } from "@/components/contacts/ContactGrid";
 import { type ContactSegment } from "@/components/contacts/ContactSidebar";
 import { LeadDrawer } from "@/components/contacts/LeadDrawer";
 import { apiService } from "@/core/services/apiService";
+import { useAdminAuth } from "@/state/hooks/useAdminAuth";
 import { useAppStore } from "@/state/stores/appStore";
 import { useToast } from "@/state/hooks/use-toast";
 import {
@@ -143,6 +144,8 @@ export default function Contacts() {
 
   const sessions = useAppStore((state) => state.sessions);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
+  const { role: authRole } = useAdminAuth();
+  const canManageConsent = authRole === "admin" || authRole === "master";
 
   const targetSessionId = activeSessionId && activeSessionId !== "all" ? String(activeSessionId).trim().toLowerCase() : "";
 
@@ -176,6 +179,20 @@ export default function Contacts() {
   const [editTags, setEditTags] = useState<string[]>([]);
   const [newTag, setNewTag] = useState("");
   const [editSaving, setEditSaving] = useState(false);
+  const [consentSaving, setConsentSaving] = useState(false);
+  const [consentStatus, setConsentStatus] = useState("unknown");
+  const [consentEvidence, setConsentEvidence] = useState("");
+
+  useEffect(() => {
+    const phone = editContact?.phone;
+    if (!phone) return;
+    setConsentStatus("unknown");
+    setConsentEvidence("");
+    void apiService.getContactMessagingConsent(phone).then((payload: any) => {
+      const data = payload?.data ?? payload;
+      setConsentStatus(["opted_in", "opted_out"].includes(String(data?.status)) ? String(data.status) : "unknown");
+    }).catch(() => setConsentStatus("unknown"));
+  }, [editContact?.phone]);
 
   // New multi-select and view layout states
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -514,6 +531,25 @@ export default function Contacts() {
     }
   };
 
+  const handleSaveConsent = async () => {
+    if (!editContact?.phone || !canManageConsent || !["opted_in", "opted_out"].includes(consentStatus)) return;
+    if (consentStatus === "opted_in" && consentEvidence.trim().length < 10) {
+      toast({ title: "Informe a evidência da autorização (mínimo de 10 caracteres).", variant: "destructive" });
+      return;
+    }
+    setConsentSaving(true);
+    try {
+      const result: any = await apiService.setContactMessagingConsent(editContact.phone, consentStatus as "opted_in" | "opted_out", consentEvidence.trim(), consentStatus === "opted_in");
+      if (result?.ok === false) throw new Error(result?.error?.message || "Não foi possível registrar a autorização.");
+      toast({ title: consentStatus === "opted_in" ? "Autorização para campanhas registrada." : "Contato removido das campanhas." });
+      setConsentEvidence("");
+    } catch (cause) {
+      toast({ title: cause instanceof Error ? cause.message : "Não foi possível registrar consentimento.", variant: "destructive" });
+    } finally {
+      setConsentSaving(false);
+    }
+  };
+
   // Selected Lead Drawer State
   const [selectedLead, setSelectedLead] = useState<ContactRow | null>(null);
 
@@ -619,6 +655,21 @@ export default function Contacts() {
                 <Button variant="outline" size="sm" className="rounded-xl" onClick={handleAddTag} disabled={!newTag.trim()}>Adicionar</Button>
               </div>
             </div>
+            {canManageConsent ? (
+              <section className="space-y-2 rounded-xl border border-border/70 p-3" aria-label="Consentimento para campanhas">
+                <Label htmlFor="campaign-consent">Consentimento para campanhas</Label>
+                <select id="campaign-consent" className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm" value={consentStatus} onChange={(event) => setConsentStatus(event.target.value)}>
+                  <option value="unknown">Sem autorização registrada (bloqueado)</option>
+                  <option value="opted_in">Autorizou receber campanhas</option>
+                  <option value="opted_out">Não autoriza receber campanhas</option>
+                </select>
+                {consentStatus === "opted_in" ? <Input aria-label="Evidência da autorização" placeholder="Evidência da autorização (ex.: formulário/data)" value={consentEvidence} onChange={(event) => setConsentEvidence(event.target.value)} /> : null}
+                <Button type="button" variant="outline" className="w-full" onClick={() => void handleSaveConsent()} disabled={consentSaving || consentStatus === "unknown"}>
+                  {consentSaving ? "Salvando autorização..." : "Salvar consentimento"}
+                </Button>
+                <p className="text-xs text-muted-foreground">Novos contatos e contatos sem autorização explícita não recebem campanhas. Pedidos de “PARAR” são registrados automaticamente.</p>
+              </section>
+            ) : null}
             <Button className="w-full rounded-xl shadow-glow" onClick={() => void handleSaveEdit()} disabled={editSaving}>
               {editSaving ? "Salvando..." : "Salvar alterações"}
             </Button>

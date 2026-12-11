@@ -5,6 +5,7 @@ export type AdminAuthSession = {
   refreshToken?: string;
   username: string;
   role: AdminSessionRole;
+  originalRole?: string;
   tenantId?: string;
   companyId?: string;
   issuedAt: number;
@@ -60,6 +61,7 @@ function readStorage(storage: Storage | undefined): AdminAuthSession | null {
         token: fallbackToken,
         username,
         role: role === "master" || role === "admin" ? role : "user",
+        originalRole: String(claims?.role || "").trim().toLowerCase(),
         tenantId,
         companyId: tenantId,
         issuedAt,
@@ -74,6 +76,7 @@ function readStorage(storage: Storage | undefined): AdminAuthSession | null {
     const refreshToken = String(parsed.refreshToken ?? "").trim();
     const username = String(parsed.username ?? "").trim();
     const role = String(parsed.role ?? "user").trim().toLowerCase() as AdminSessionRole;
+    const originalRole = String(parsed.originalRole ?? parseJwtPayload(token)?.role ?? "").trim().toLowerCase();
     const tenantId = String(parsed.tenantId ?? "").trim();
     const companyId = String(parsed.companyId ?? "").trim();
     const issuedAt = Number(parsed.issuedAt ?? 0);
@@ -86,6 +89,7 @@ function readStorage(storage: Storage | undefined): AdminAuthSession | null {
       ...(refreshToken ? { refreshToken } : {}),
       username,
       role: role === "master" || role === "admin" ? role : "user",
+      ...(originalRole ? { originalRole } : {}),
       ...(tenantId ? { tenantId } : {}),
       ...(companyId ? { companyId } : {}),
       issuedAt,

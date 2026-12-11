@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import { Header } from "@/components/layout/Header";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -71,6 +71,8 @@ const SENTIMENT_COLORS = {
   negative: "#f43f5e"  // Rose 500
 };
 
+const MEMORY_PAGE_SIZE = 24;
+
 export default function Memory() {
   const [sessions, setSessions] = useState<{ session_id: string; session_name: string }[]>([]);
   const [sessionId, setSessionId] = useState('');
@@ -138,6 +140,8 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearching, setIsSearching] = useState(false);
+  const [visibleMemoryCount, setVisibleMemoryCount] = useState(MEMORY_PAGE_SIZE);
+  const lastLoadedMemoryQueryRef = useRef<string | null>(null);
   const [flushing, setFlushing] = useState(false);
   const [selectedMemory, setSelectedMemory] = useState<MemoryEntry | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
@@ -167,7 +171,9 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
       // 3. Search memories (initial query "")
       const searchRes = await apiService.searchMemory("", sessionId || undefined);
       if (searchRes && searchRes.success) {
-        setMemories(searchRes.data);
+        setMemories(searchRes.data || []);
+        setVisibleMemoryCount(MEMORY_PAGE_SIZE);
+        lastLoadedMemoryQueryRef.current = "";
       }
 
       // 4. Load Active Memory Graph & Evolution
@@ -225,28 +231,42 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
     });
   }, [graphData.edges, filteredGraphNodes]);
 
+  const visibleMemories = useMemo(
+    () => memories.slice(0, visibleMemoryCount),
+    [memories, visibleMemoryCount],
+  );
+  const hasMoreMemoryResults = visibleMemoryCount < memories.length;
+
   useEffect(() => {
     void loadData();
   }, [loadData, retryCount]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || lastLoadedMemoryQueryRef.current === searchQuery) return;
+    let isCurrentSearch = true;
     const delayDebounce = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const res = await apiService.searchMemory(searchQuery,sessionId);
+        const res = await apiService.searchMemory(searchQuery, sessionId || undefined);
         if (res && res.success) {
-          setMemories(res.data);
+          if (isCurrentSearch) {
+            setMemories(res.data || []);
+            setVisibleMemoryCount(MEMORY_PAGE_SIZE);
+            lastLoadedMemoryQueryRef.current = searchQuery;
+          }
         }
       } catch (err) {
-        console.error("[Memory] search error:", err);
+        if (isCurrentSearch) console.error("[Memory] search error:", err);
       } finally {
-        setIsSearching(false);
+        if (isCurrentSearch) setIsSearching(false);
       }
     }, 400);
 
-    return () => clearTimeout(delayDebounce);
-  }, [searchQuery, sessionId]);
+    return () => {
+      isCurrentSearch = false;
+      clearTimeout(delayDebounce);
+    };
+  }, [loading, searchQuery, sessionId]);
 
   const handleSaveSettings = async () => {
     setSaving(true);
@@ -422,17 +442,17 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
             {/* Navigation Tabs Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/40 pb-3">
               <Tabs value={activeTab} onValueChange={(val) => setActiveTab(val as any)}>
-                <TabsList className="bg-muted/40 p-1 rounded-xl">
-                  <TabsTrigger value="overview" className="text-xs font-semibold flex items-center gap-1.5">
+                <TabsList className="bg-muted/40 p-1 rounded-xl flex h-auto w-full flex-wrap sm:w-auto">
+                  <TabsTrigger value="overview" className="flex-1 text-xs font-semibold items-center justify-center gap-1.5 whitespace-nowrap sm:flex-initial">
                     <ChartPieSlice size={16} /> Visão Geral & Métricas
                   </TabsTrigger>
-                  <TabsTrigger value="graph" className="text-xs font-semibold flex items-center gap-1.5">
+                  <TabsTrigger value="graph" className="flex-1 text-xs font-semibold items-center justify-center gap-1.5 whitespace-nowrap sm:flex-initial">
                     <TreeStructure size={16} className="text-emerald-400" /> Grafo Ativo de Memória (Graphify)
                   </TabsTrigger>
-                  <TabsTrigger value="evolution" className="text-xs font-semibold flex items-center gap-1.5">
+                  <TabsTrigger value="evolution" className="flex-1 text-xs font-semibold items-center justify-center gap-1.5 whitespace-nowrap sm:flex-initial">
                     <TrendUp size={16} className="text-indigo-400" /> Evolução do Atendente
                   </TabsTrigger>
-                  <TabsTrigger value="contacts" className="text-xs font-semibold flex items-center gap-1.5">
+                  <TabsTrigger value="contacts" className="flex-1 text-xs font-semibold items-center justify-center gap-1.5 whitespace-nowrap sm:flex-initial">
                     <User size={16} /> Registros de Contatos ({memories.length})
                   </TabsTrigger>
                 </TabsList>
@@ -661,7 +681,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
             {activeTab === "graph" && (
               <div className="space-y-6">
                 {/* Node Type Filter Pills */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-thin">
+                <div className="flex flex-wrap items-center gap-2 pb-2" role="group" aria-label="Filtrar nós do grafo">
                   <span className="text-xs text-muted-foreground font-semibold flex items-center gap-1 mr-1">
                     <Target size={14} /> Filtrar Nós:
                   </span>
@@ -678,7 +698,11 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                   ].map((filter) => (
                     <button
                       key={filter.key}
-                      onClick={() => setNodeTypeFilter(filter.key)}
+                      onClick={() => {
+                        setNodeTypeFilter(filter.key);
+                        setSelectedNode(null);
+                      }}
+                      aria-pressed={nodeTypeFilter === filter.key}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 whitespace-nowrap ${
                         nodeTypeFilter === filter.key
                           ? `${filter.color} shadow-sm ring-1 ring-white/20`
@@ -693,11 +717,11 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                   ))}
                 </div>
 
-                <div className="grid gap-6 md:grid-cols-3">
+                <div className="grid gap-6 xl:grid-cols-3">
                   {/* Graph Canvas Visualizer */}
-                  <Card className="glass-card rounded-2xl border-border/70 overflow-hidden md:col-span-2 shadow-sm flex flex-col">
-                    <CardHeader className="pb-2 border-b border-border/40 bg-muted/10 flex flex-row items-center justify-between">
-                      <div>
+                  <Card className="glass-card rounded-2xl border-border/70 overflow-hidden xl:col-span-2 shadow-sm flex flex-col">
+                    <CardHeader className="pb-2 border-b border-border/40 bg-muted/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0">
                         <CardTitle className="text-base font-display flex items-center gap-2">
                           <TreeStructure size={18} className="text-emerald-400" />
                           Topologia Cognitiva em Grafo (Graphify)
@@ -710,7 +734,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                         {filteredGraphNodes.length} nós ativos
                       </Badge>
                     </CardHeader>
-                    <CardContent className="p-0 flex-1 min-h-[550px] relative bg-background/50">
+                    <CardContent className="p-0 flex-1 h-[70vh] max-h-[550px] min-h-[420px] relative bg-background/50">
                       {filteredGraphNodes.length === 0 ? (
                         <div className="flex flex-col items-center justify-center h-[550px] text-center p-8">
                           <TreeStructure size={48} className="text-muted-foreground/30 mb-3" />
@@ -722,7 +746,6 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                       ) : (
                         <MemoryGraphViewer
                           graphData={{ nodes: filteredGraphNodes, edges: filteredGraphEdges }}
-                          height={550}
                           onNodeClick={(node) => setSelectedNode(node)}
                         />
                       )}
@@ -730,7 +753,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                   </Card>
 
                   {/* Node Details / Inspector Sidebar */}
-                  <div className="space-y-6 md:col-span-1">
+                  <div className="space-y-6 xl:col-span-1">
                     <Card className="glass-card rounded-2xl border-border/70 shadow-sm">
                       <CardHeader className="pb-3 border-b border-border/40">
                         <div className="flex items-center justify-between">
@@ -959,9 +982,9 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                     {evolutionData?.history && evolutionData.history.length > 0 ? (
                       <div className="space-y-3 max-h-96 overflow-y-auto pr-1 scrollbar-thin">
                         {evolutionData.history.map((log: any, i: number) => (
-                          <div key={log.id || i} className="p-3.5 rounded-xl border border-border/50 bg-card/60 flex items-start justify-between gap-4 text-xs">
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2">
+                          <div key={log.id || i} className="p-3.5 rounded-xl border border-border/50 bg-card/60 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 text-xs">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <Badge variant="outline" className="text-[10px] uppercase font-bold text-indigo-400 border-indigo-500/30">
                                   {log.change_type || 'Adaptação'}
                                 </Badge>
@@ -969,7 +992,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                                   {new Date(log.created_at).toLocaleString('pt-BR')}
                                 </span>
                               </div>
-                              <p className="font-semibold text-foreground">{log.source_description || 'Ajuste cognitivo aplicado'}</p>
+                              <p className="font-semibold text-foreground break-words">{log.source_description || 'Ajuste cognitivo aplicado'}</p>
                             </div>
                             <CheckCircle size={18} className="text-emerald-400 shrink-0 mt-1" />
                           </div>
@@ -1009,8 +1032,12 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                         <MagnifyingGlass className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                         <Input
                           placeholder="Buscar por nome, fone, tag..."
+                          aria-label="Buscar memórias de contatos"
                           value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onChange={(e) => {
+                            setSearchQuery(e.target.value);
+                            setVisibleMemoryCount(MEMORY_PAGE_SIZE);
+                          }}
                           className="h-9 text-xs pl-9 pr-8 rounded-xl bg-background/50 border-border/80 focus-visible:ring-primary"
                         />
                         {isSearching && (
@@ -1036,7 +1063,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                             </p>
                           </motion.div>
                         ) : (
-                          memories.map((entry, index) => {
+                          visibleMemories.map((entry, index) => {
                             const sentimentInfo = 
                               entry.sentiment === "positive" 
                                 ? { bg: "bg-emerald-500/10 text-emerald-400", label: "Positivo" }
@@ -1057,16 +1084,16 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                                 }}
                                 className="group p-4 rounded-xl border border-border/60 bg-card/40 hover:bg-card/90 hover:border-primary/40 transition-all cursor-pointer flex flex-col gap-2 relative shadow-sm"
                               >
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-2.5">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2.5">
                                     <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-xs font-display">
                                       {entry.name ? entry.name.charAt(0).toUpperCase() : "U"}
                                     </div>
-                                    <div>
-                                      <p className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors flex items-center gap-1.5">
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-semibold text-foreground group-hover:text-primary transition-colors flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                                         {entry.name || "Contato sem nome"}
                                         {entry.phone && (
-                                          <span className="text-[10px] text-muted-foreground font-mono font-normal">
+                                          <span className="text-[10px] text-muted-foreground font-mono font-normal break-all">
                                             ({entry.phone})
                                           </span>
                                         )}
@@ -1074,7 +1101,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                                     </div>
                                   </div>
 
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <Badge variant="secondary" className={`text-[9px] px-2 py-0.5 border-none ${sentimentInfo.bg}`}>
                                       {sentimentInfo.label}
                                     </Badge>
@@ -1090,8 +1117,8 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                                 </p>
 
                                 {/* Tags and Meta info */}
-                                <div className="flex items-center justify-between pt-1 border-t border-border/30 text-[10px] text-muted-foreground">
-                                  <div className="flex flex-wrap gap-1 items-center max-w-[80%]">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 border-t border-border/30 text-[10px] text-muted-foreground">
+                                  <div className="flex flex-wrap gap-1 items-center">
                                     {entry.tags && entry.tags.length > 0 ? (
                                       entry.tags.slice(0, 3).map((tag, tIndex) => (
                                         <span key={tIndex} className="px-1.5 py-0.2 rounded bg-muted/60 text-muted-foreground font-medium">
@@ -1108,7 +1135,7 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                                     )}
                                   </div>
 
-                                  <div className="flex items-center gap-1">
+                                  <div className="flex items-center gap-1 shrink-0">
                                     <Clock className="h-3 w-3" />
                                     <span>
                                       {entry.last_updated ? new Date(entry.last_updated).toLocaleDateString("pt-BR") : "Recente"}
@@ -1121,6 +1148,25 @@ function ScopedMemory({ sessionId }: { sessionId: string }) {
                         )}
                       </AnimatePresence>
                     </div>
+
+                    {memories.length > 0 && (
+                      <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
+                          Mostrando {Math.min(visibleMemories.length, memories.length)} de {memories.length} contatos encontrados.
+                        </p>
+                        {hasMoreMemoryResults && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-9 w-full sm:w-auto rounded-xl text-xs"
+                            onClick={() => setVisibleMemoryCount((count) => Math.min(count + MEMORY_PAGE_SIZE, memories.length))}
+                          >
+                            Exibir mais {Math.min(MEMORY_PAGE_SIZE, memories.length - visibleMemoryCount)}
+                          </Button>
+                        )}
+                      </div>
+                    )}
 
                   </CardContent>
                 </Card>

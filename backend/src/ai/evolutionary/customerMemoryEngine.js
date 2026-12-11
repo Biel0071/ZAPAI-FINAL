@@ -157,23 +157,15 @@ class CustomerMemoryEngine {
       }
     }
 
-    // Detect product interest
-    if (text.includes('churrasqueira') || text.includes('trio')) {
-      facts.product = 'Churrasqueira Trio';
-    } else if (text.includes('tijolo') || text.includes('milheiro')) {
-      facts.product = 'Tijolo 8 Furos (Milheiro)';
-    } else if (text.includes('cimento')) {
-      facts.product = 'Cimento CP II 50kg';
-    } else if (text.includes('caixa d') || text.includes('caixa dagua') || text.includes('litros') || text.includes('reservatorio')) {
-      facts.product = "Caixa d'água";
-    }
+    // Store-specific product names come from the official catalog, not a global keyword map.
+    const namedProductMatch = messageText.match(/(?:produto|item|modelo|servi[cç]o)\s*[:\-]?\s*([^,.!?\n]{2,80})/i);
+    if (namedProductMatch?.[1]) facts.product = namedProductMatch[1].trim();
 
     // Normalized capacity (10.000L, 5.000L, 3.000L, 1.000L, 500L, etc.)
     const convMemEngine = require('../../../services/conversationMemoryEngine');
     const cap = convMemEngine.normalizeCapacity(text);
     if (cap) {
       facts.capacity = cap;
-      if (!facts.product) facts.product = "Caixa d'água";
     }
 
     // Detect customer declared name (e.g. "me chamo Marcos", "sou o Roberto", "aqui é a Claudia")
@@ -202,7 +194,7 @@ class CustomerMemoryEngine {
     }
 
     // Detect urgency
-    if (/(urgente|pra hoje|para hoje|amanh[ãa]|obra parada|concretagem|hoje cedo|preciso rapido)/i.test(text)) {
+    if (/(urgente|pra hoje|para hoje|amanh[ãa]|prazo curto|hoje cedo|preciso r[aá]pido)/i.test(text)) {
       facts.urgency = 'Alta Urgência (Hoje/Amanhã)';
     }
 

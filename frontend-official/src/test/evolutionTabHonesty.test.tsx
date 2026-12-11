@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   getLearnedPatterns: vi.fn(),
   requestApiEndpoint: vi.fn(),
   toast: vi.fn(),
+  previewLearningAnswer: vi.fn(),
+  applyLearningAnswer: vi.fn(),
+  answerLearningEvent: vi.fn(),
 }));
 
 vi.mock("@/core/services/apiService", () => ({
@@ -25,8 +28,9 @@ vi.mock("@/core/services/apiService", () => ({
     getLearnedPatterns: mocks.getLearnedPatterns,
     syncManualAttendance: vi.fn(),
     detectAgentGaps: vi.fn(),
-    answerLearningEvent: vi.fn(),
-    applyLearningAnswer: vi.fn(),
+    answerLearningEvent: mocks.answerLearningEvent,
+    previewLearningAnswer: mocks.previewLearningAnswer,
+    applyLearningAnswer: mocks.applyLearningAnswer,
     ignoreLearningEvent: vi.fn(),
   },
   requestApiEndpoint: mocks.requestApiEndpoint,
@@ -45,6 +49,8 @@ beforeEach(() => {
   mocks.getAgentEvolution.mockResolvedValue({ success: true });
   mocks.getAgentLearning.mockResolvedValue({ success: true, pending: [] });
   mocks.getLearnedPatterns.mockResolvedValue({ data: [] });
+  mocks.previewLearningAnswer.mockResolvedValue({ success: true, response: "Prévia atualizada: peça o CEP antes do frete." });
+  mocks.applyLearningAnswer.mockResolvedValue({ success: true, targetField: "faq", formattedContent: "Pergunta e resposta" });
   mocks.requestApiEndpoint.mockImplementation((url: string) => {
     if (url.includes("/api/ai/memory/graph")) {
       return Promise.resolve({ data: { nodes: [], edges: [] } });
@@ -105,6 +111,31 @@ describe("EvolutionTab uses only returned memory and evolution data", () => {
     expect(document.body.textContent).not.toContain("PIX com 5% de Desconto");
     expect(document.body.textContent).toContain("Todos os Nós0");
     expect(document.body.textContent).not.toContain("Pagamentos & PIX");
+  });
+
+  it("previews edited learning guidance and saves it once with the selected category", async () => {
+    mocks.getAgentLearning.mockResolvedValue({
+      success: true,
+      pending: [{ id: 321, agent_key: "agent-maria", customer_question: "Como funciona a entrega?", ai_response: "Vou confirmar com a equipe." }],
+    });
+    await renderEvolution({ agentKey: "agent-maria", agents: [{ key: "agent-maria", name: "Maria" }] });
+    const timelineTab = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Linha do Tempo"));
+    await act(async () => timelineTab?.click());
+    const answer = [...document.querySelectorAll("input")].find((input) => input.placeholder.includes("resposta oficial"));
+    expect(answer).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(answer, "Peça o CEP e calculamos a entrega.");
+      answer?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 550)));
+    expect(mocks.previewLearningAnswer).toHaveBeenCalledWith(321, "Peça o CEP e calculamos a entrega.", "faq");
+    expect(document.body.textContent).toContain("Prévia atualizada: peça o CEP antes do frete.");
+
+    const teach = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Ensinar Agente"));
+    await act(async () => teach?.click());
+    expect(mocks.applyLearningAnswer).toHaveBeenCalledWith(321, "Peça o CEP e calculamos a entrega.", "faq");
+    expect(mocks.answerLearningEvent).not.toHaveBeenCalled();
   });
 
   it("shows graph request errors without substituting example memories", async () => {

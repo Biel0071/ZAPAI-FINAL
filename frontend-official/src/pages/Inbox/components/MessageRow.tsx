@@ -60,6 +60,23 @@ interface ParsedCatalogItem {
   image?: string;
 }
 
+const autoTranscriptionQueue: Array<() => Promise<void>> = [];
+let activeAutoTranscriptions = 0;
+function queueAutoTranscription(task: () => Promise<void>) {
+  autoTranscriptionQueue.push(task);
+  const pump = () => {
+    while (activeAutoTranscriptions < 2 && autoTranscriptionQueue.length) {
+      const next = autoTranscriptionQueue.shift()!;
+      activeAutoTranscriptions++;
+      void next().finally(() => {
+        activeAutoTranscriptions--;
+        pump();
+      });
+    }
+  };
+  pump();
+}
+
 function parseCatalogCard(text: string): ParsedCatalogItem | null {
   if (!text || (!text.includes("[CATÁLOGO WHATSAPP]") && !text.includes("[CATÁLOGO DE PRODUTOS]"))) {
     return null;
@@ -275,35 +292,50 @@ export const MessageRow = memo(function MessageRow({
   const [mediaError, setMediaError] = useState(false);
 
   const { toast } = useToast();
-  const cacheKey = `transcription_${message.id}`;
-  const [transcription, setTranscription] = useState<string | null>(() => {
-    return localStorage.getItem(cacheKey) || null;
-  });
+  const transcriptionVisibilityRef = useRef<HTMLDivElement>(null);
+  const autoTranscriptionQueuedRef = useRef(false);
+  const transcribingRef = useRef(false);
+  const [transcription, setTranscription] = useState<string | null>(message.transcription || null);
   const [isTranscribing, setIsTranscribing] = useState(false);
 
-  const handleTranscribe = async () => {
-    if (!mediaUrl || isTranscribing) return;
+  useEffect(() => {
+    setTranscription(message.transcription || null);
+    autoTranscriptionQueuedRef.current = false;
+  }, [message.id, message.transcription]);
+
+  const handleTranscribe = async (notify = true) => {
+    if (!message.id || transcribingRef.current) return;
+    transcribingRef.current = true;
     setIsTranscribing(true);
     try {
-      const res = await apiService.transcribeAudio(mediaUrl);
+      const res = await apiService.transcribeAudio(message.id);
       if (res && res.text) {
         setTranscription(res.text);
-        localStorage.setItem(cacheKey, res.text);
-        toast({ title: "Áudio transcrito com sucesso!" });
+        if (notify) toast({ title: "Áudio transcrito com sucesso!" });
       } else {
-        toast({ title: "Falha na transcrição.", description: "Nenhum texto retornado.", variant: "destructive" });
+        if (notify) toast({ title: "Falha na transcrição.", description: "Nenhum texto retornado.", variant: "destructive" });
       }
     } catch (err: any) {
       console.error("Erro ao transcrever áudio:", err);
-      toast({
-        title: "Erro na transcrição",
-        description: err.message || "Tente novamente mais tarde.",
-        variant: "destructive"
-      });
+      if (notify) toast({ title: "Erro na transcrição", description: err.message || "Tente novamente mais tarde.", variant: "destructive" });
     } finally {
+      transcribingRef.current = false;
       setIsTranscribing(false);
     }
   };
+
+  useEffect(() => {
+    if (resolvedMediaType !== "audio" || !mediaUrl || !backendOnline || transcription || autoTranscriptionQueuedRef.current) return;
+    if (typeof IntersectionObserver === "undefined" || !transcriptionVisibilityRef.current) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      autoTranscriptionQueuedRef.current = true;
+      observer.disconnect();
+      queueAutoTranscription(() => handleTranscribe(false));
+    }, { rootMargin: "240px 0px" });
+    observer.observe(transcriptionVisibilityRef.current);
+    return () => observer.disconnect();
+  }, [resolvedMediaType, mediaUrl, backendOnline, transcription, message.id]);
 
   const handleCopyTranscription = () => {
     if (transcription) {
@@ -560,7 +592,7 @@ export const MessageRow = memo(function MessageRow({
               )}
 
               {resolvedMediaType === "audio" && (
-                <div className={cn("w-64 rounded-lg border border-border bg-card/90 dark:bg-[#202c33] p-3 flex flex-col gap-2", mediaLoading && "hidden")}>
+                <div ref={transcriptionVisibilityRef} className={cn("w-64 rounded-lg border border-border bg-card/90 dark:bg-[#202c33] p-3 flex flex-col gap-2", mediaLoading && "hidden")}>
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-semibold text-foreground">{getMediaFileName(message)}</p>

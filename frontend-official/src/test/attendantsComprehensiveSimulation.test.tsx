@@ -207,7 +207,12 @@ vi.mock("@/core/services/apiService", () => ({
     getConnections: vi.fn(),
     getAIStatus: vi.fn().mockResolvedValue({ enabled: true }),
     getAIMetrics: vi.fn().mockResolvedValue({ messagesToday: 149, tokensToday: 4200 }),
+    getAIProviderModels: vi.fn().mockResolvedValue({ success: true, provider: "vps_engine", models: ["qwen2.5:3b"] }),
     testAIMessage: vi.fn().mockResolvedValue({ success: true, result: { ok: true, response: "Resposta de teste" } }),
+    getAITestSessions: vi.fn().mockResolvedValue({ success: true, sessions: [] }),
+    createAITestSession: vi.fn().mockResolvedValue({ success: true, session: { id: "test-session-1", title: "Teste" } }),
+    getAITestSession: vi.fn().mockResolvedValue({ success: true, session: { id: "test-session-1", agent_key: "joao", messages: [] } }),
+    appendAITestSessionMessages: vi.fn().mockResolvedValue({ success: true, savedCount: 2 }),
     getSystemHealth: vi.fn().mockResolvedValue({ status: "ok" }),
     toggleAIAgent: vi.fn().mockResolvedValue({ success: true }),
     updateAgentAvatar: vi.fn().mockResolvedValue({ success: true }),
@@ -428,6 +433,44 @@ describe("Comprehensive Attendants Frontend Simulation & Render Validation", () 
     });
 
     expect(onSelectAgent).toHaveBeenCalledWith("ana");
+  });
+
+  it("persists sandbox test turns without using them as customer learning data", async () => {
+    await act(async () => {
+      root?.render(
+        <TooltipProvider>
+          <MemoryRouter>
+            <AgentTab agents={ALL_ARCHETYPE_AGENTS as any} selectedAgentKey="joao" />
+          </MemoryRouter>
+        </TooltipProvider>
+      );
+    });
+
+    const input = container?.querySelector('input[placeholder="Digite como se fosse um cliente..."]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "Quero 20 cimentos");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const form = input.closest("form");
+    expect(form).toBeTruthy();
+    await act(async () => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(apiService.createAITestSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKey: "joao",
+      sessionId: "session-support",
+      title: "Quero 20 cimentos",
+    }));
+    expect(apiService.appendAITestSessionMessages).toHaveBeenCalledWith("test-session-1", [
+      expect.objectContaining({ role: "user", text: "Quero 20 cimentos" }),
+      expect.objectContaining({ role: "assistant", text: "Resposta de teste" }),
+    ]);
+    expect(container?.textContent).toContain("não são usadas automaticamente no aprendizado");
   });
 
   it("switches attendant in Inbox SidebarPanel across different attendants for an active conversation", async () => {

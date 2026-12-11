@@ -20,6 +20,12 @@ async function render() {
   await act(async () => root.render(<HistoryBootstrapPanel requestedMode="store" initialSessionId="zap" />));
 }
 const click = async (text: string) => act(async () => { [...document.querySelectorAll('button')].find(b => b.textContent === text)!.click(); });
+const change = async (control: HTMLInputElement | HTMLSelectElement, value: string) => act(async () => {
+  const prototype = control instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLSelectElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(control, value);
+  control.dispatchEvent(new Event('input', { bubbles: true }));
+  control.dispatchEvent(new Event('change', { bubbles: true }));
+});
 it('loads full commercial fields and identifies every shared number without polling history', async () => {
   await render();
   expect(document.body.textContent).toContain('Suporte');
@@ -27,6 +33,23 @@ it('loads full commercial fields and identifies every shared number without poll
   expect(request.mock.calls.some(([url]) => String(url).endsWith('/status'))).toBe(false);
   await click('Salvar dados comerciais');
   expect(request).toHaveBeenCalledWith('/api/ai/history/stores/shared', 'PUT', expect.objectContaining({ settings: { untouched: true }, attendant_config: { dna: 'preservar' }, address: 'Rua real' }));
+});
+it('saves per-store freight mode, subtotal rate and regional percentage points without replacing other settings', async () => {
+  await render();
+  await change(document.querySelector<HTMLSelectElement>('[aria-label="Modelo de cálculo do frete"]')!, 'percentage');
+  await change(document.querySelector<HTMLInputElement>('[aria-label="Percentual-base do frete"]')!, '7');
+  await change(document.querySelector<HTMLInputElement>('[aria-label="Adicional regional Norte"]')!, '3');
+  await click('Salvar dados comerciais');
+  expect(request).toHaveBeenCalledWith('/api/ai/history/stores/shared', 'PUT', expect.objectContaining({
+    settings: expect.objectContaining({
+      untouched: true,
+      deliveryPricing: expect.objectContaining({
+        mode: 'percentage',
+        basePercent: 7,
+        regionalAddOns: expect.objectContaining({ north: 3, southeast: 0 }),
+      }),
+    }),
+  }));
 });
 it('copies an exclusive store and retries the same created id when linking fails', async () => {
   await render(); await click('Dados próprios deste WhatsApp'); await click('Copiar loja atual');

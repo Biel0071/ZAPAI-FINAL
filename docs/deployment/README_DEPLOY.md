@@ -19,6 +19,8 @@ o próprio deploy. As conexões SSH usam verificação estrita.
 O deploy interrompe se a árvore Git remota estiver suja ou se qualquer verificação
 de snapshot, migração, API, Socket.IO ou frontend falhar.
 
+As migrações `052_create_ai_test_sessions`, `053_admin_access_and_ai_usage`, `054_message_audio_transcription` e `055_contact_messaging_consents` criam armazenamento de conversas de teste, convites de ativação de usuário, permissões, atribuição de consumo, texto de transcrição nas mensagens e consentimento de campanhas por empresa/contato. Revise e aplique pelo runner padrão após snapshot; a migração 053 não semeia preços de modelos, então custos permanecem indisponíveis até que valores reais sejam cadastrados pelo master admin.
+
 O script exige árvore Git limpa, preserva os quatro arquivos de ambiente, sessões WhatsApp, uploads e mídias; cria snapshot do PostgreSQL e do frontend antes de trocar a versão. O banco do snapshot segue a mesma precedência de ambiente do `server.js`. **As migrações pendentes (`backend/scripts/run-migrations.js`) rodam logo após o snapshot e ANTES do `pm2 reload`**, para que o processo novo nunca suba contra o schema antigo (evita a indisponibilidade de ~2 min na inicialização do banco); falha na migração aciona o rollback de código. Use `--skip-migrate` para publicar sem migrar. Não executa seeds. Recarrega somente o processo da aplicação e verifica banco, API, Socket.IO e o HTML servido. A autorização de publicação continua obrigatória.
 
 ```bash
@@ -170,6 +172,14 @@ docker compose -f docker-compose.production.yml ps
 | `AUTH_DEFAULT_USERNAME` | Admin padrão | `zapadmin` |
 | `AUTH_DEFAULT_PASSWORD` | Senha admin padrão | **Altere obrigatoriamente!** |
 | `POSTGRES_PASSWORD` | Senha do banco | **Altere obrigatoriamente!** |
+| `VPS_AI_BASE_URL` | Base da API OpenAI-compatible do gateway VPS | `http://127.0.0.1:8081/v1` se backend e gateway estiverem na mesma VPS |
+| `VPS_AI_API_KEY` | Chave de API emitida no painel do gateway | Secret do ambiente da VPS; nunca no Git |
+| `VPS_AI_MODEL` | Modelo local padrão quando nenhum estiver salvo | ID de modelo disponível no gateway |
+| `OLLAMA_BASE_URL` | Base OpenAI-compatible do Ollama direto (opcional) | `http://127.0.0.1:11434/v1` |
+
+O backend usa `VPS_AI_BASE_URL` e `VPS_AI_API_KEY` para testar o provedor e gerar respostas dos atendentes. A tela de atendentes sincroniza os IDs disponíveis por `GET /api/ai/providers/{providerId}/models` (`providerId`: `vps_engine` ou `ollama`); essa rota exige sessão autenticada e perfil administrador. A chave permanece no backend e não é retornada à interface. Prefira loopback/rede privada; a URL pública informada usa HTTP sem TLS, então não envie por ela a chave nem conversas de clientes. Se o gateway estiver em outro host, configure HTTPS ou um caminho privado com TLS antes de ativar respostas.
+
+Como a chave do gateway apareceu anteriormente em código versionado, revogue-a no painel do provedor e configure uma nova chave em `VPS_AI_API_KEY` na VPS antes de usar este fluxo. O deploy não injeta esse secret automaticamente.
 
 ---
 

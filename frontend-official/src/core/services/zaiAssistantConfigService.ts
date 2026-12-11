@@ -15,6 +15,7 @@ export interface ZaiAssistantConfig {
   name: string;
   mascotModel: string;
   mascotAvatarUrl: string;
+  autonomyLevel: "suggest" | "confirm" | "limited";
   personality: ZaiAssistantPersonality;
   updatedAt?: string;
 }
@@ -103,6 +104,7 @@ export const DEFAULT_ZAI_ASSISTANT_CONFIG: ZaiAssistantConfig = {
   name: "Assistente ZAI (ZAIBOT)",
   mascotModel: "zaibot_avatar",
   mascotAvatarUrl: "/assets/mascot/zaibot_avatar.png",
+  autonomyLevel: "suggest",
   personality: {
     tone: "executivo_direto",
     objectivity: 85,
@@ -185,9 +187,8 @@ export async function fetchZaiAssistantConfigFromApi(): Promise<ZaiAssistantConf
 export async function saveZaiAssistantConfigToApi(
   next: Partial<ZaiAssistantConfig>
 ): Promise<ZaiAssistantConfig> {
-  const merged = setLocalZaiAssistantConfig(next);
-  try {
-    await fetch(`${API_BASE_URL}/ai/evolution/zai-assistant-config`, {
+  const merged = { ...getZaiAssistantConfig(), ...next };
+  const response = await fetch(`${API_BASE_URL}/ai/evolution/zai-assistant-config`, {
       method: "PUT",
       headers: {
         ...buildApiHeaders(),
@@ -195,8 +196,7 @@ export async function saveZaiAssistantConfigToApi(
       },
       body: JSON.stringify(merged),
     });
-  } catch {
-    // persisted locally even if offline
-  }
-  return merged;
+  if (!response.ok) throw new Error("Não autorizado ou falha ao salvar a configuração do ZAI.");
+  const json = (await response.json()) as { data?: Partial<ZaiAssistantConfig> };
+  return setLocalZaiAssistantConfig(json.data || merged);
 }

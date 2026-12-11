@@ -63,6 +63,9 @@ async function saveLogEntry(entry, store) {
     completionTokens: Number(entry.completionTokens) || 0,
     totalTokens: Number(entry.totalTokens) || 0,
     sessionId: entry.sessionId || null,
+    userId: String(entry.userId || 'automation').slice(0, 100),
+    functionName: String(entry.functionName || 'customer_reply').slice(0, 100),
+    algorithmName: String(entry.algorithmName || '').slice(0, 100) || null,
   };
 
   // 1. Save to in-memory store
@@ -96,15 +99,18 @@ async function saveLogEntry(entry, store) {
     console.error('[aiLogService] Failed to save to JSON file:', err.message);
   }
 
-  // 3. Save to database if enabled
-  // Schema has no company column: only canonical conversation ids are persisted
-  // to SQL. Unowned historical phone-only records are excluded by the read JOIN.
-  if (canonicalConversation) {
+  // Verified-tenant, conversation-free calls (tests and system assistant) are
+  // metered without joining customer conversations.
+  if (store?.databaseEnabled !== false) {
     try {
       await query(
-        `INSERT INTO ai_logs (conversation_id, contact_name, message_sent, message_received, provider, model, prompt_tokens, completion_tokens, total_tokens, timestamp, session_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        `INSERT INTO ai_logs (company_id, user_id, function_name, algorithm_name, conversation_id, contact_name, message_sent, message_received, provider, model, prompt_tokens, completion_tokens, total_tokens, timestamp, session_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
         [
+          companyId,
+          logEntry.userId,
+          logEntry.functionName,
+          logEntry.algorithmName,
           logEntry.conversationId,
           logEntry.contactName,
           logEntry.messageSent,

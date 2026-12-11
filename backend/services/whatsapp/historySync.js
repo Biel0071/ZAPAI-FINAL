@@ -341,6 +341,9 @@ class HistorySync {
     if (session?.status !== 'connected' || !session.sock?.fetchMessageHistory) {
       return { success: false, reason: 'Sessão WhatsApp desconectada ou indisponível.' };
     }
+    if (String(session.companyId || session.company_id || '').trim() !== String(companyId || '').trim()) {
+      return { success: false, status: 403, reason: 'A sessão WhatsApp não pertence à empresa autenticada.' };
+    }
     const client = this.repository.pool;
 
     let row = (await client.query(`

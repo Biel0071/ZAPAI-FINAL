@@ -11,6 +11,8 @@
 
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('campaigns'));
 const multer = require('multer');
 const upload = multer({ dest: 'uploads/' });
 const campaignDispatchEngine = require('../../../services/campaignDispatchEngine');

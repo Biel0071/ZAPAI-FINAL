@@ -350,6 +350,36 @@ async function executeOutbound(item) {
   const approvedSessionPause = item.sessionResumeApproved === true || isExemptFromAutomationPause(item);
   const { session, sock } = await getSessionSocket(item.sessionId, item.companyId, approvedSessionPause);
 
+  if (item.metadata?.source === 'campaign_flow' || item.metadata?.campaignId) {
+    const campaign = require('./campaignSafety');
+    const conversationRepository = require('../src/data/repositories/conversationRepository');
+    let conversation = item.metadata?.conversationId
+      ? await conversationRepository.getConversationById(item.metadata.conversationId, item.companyId).catch(() => null)
+      : null;
+    if (!conversation) conversation = await conversationRepository.getConversationByPhone(item.phone, item.companyId, item.sessionId).catch(() => null);
+    const startedAt = item.metadata?.sequenceStartedAt;
+    let inboundSinceStart = false;
+    if (startedAt) {
+      const inbound = await dbQuery(
+        `SELECT 1 FROM messages WHERE company_id = $1 AND session_id = $2 AND from_me = FALSE AND created_at >= $3 AND (conversation_id = $4 OR phone = $5) LIMIT 1`,
+        [item.companyId, item.sessionId, startedAt, conversation?.id || item.metadata?.conversationId || null, item.phone],
+      ).catch(() => ({ rows: [] }));
+      inboundSinceStart = Boolean(inbound.rows?.length);
+    }
+    const runtimeService = require('../src/messaging/inbox/inbox/services/ConversationRuntimeService');
+    const runtime = conversation?.id ? runtimeService.getConversationRuntime(storeRef, conversation.id) : null;
+    const humanTakeover = ['human_active', 'paused_ai'].includes(runtime?.controlMode)
+      || (Number(runtime?.aiPausedUntil || 0) > Date.now());
+    if (inboundSinceStart || humanTakeover) {
+      if (item.metadata?.flowRunId) await cancelCampaignFlowRun(item.companyId, item.metadata.flowRunId, 'inbound_or_human_takeover');
+      return { cancelled: true, reason: inboundSinceStart ? 'customer_replied' : 'human_takeover' };
+    }
+    if (item.metadata?.campaignCaps) {
+      const caps = campaign.resolveCampaignCaps(item.metadata.campaignCaps, item.metadata?.warmupStage || 1);
+      item.metadata._campaignCapsResolved = caps;
+    }
+  }
+
   // Handle delay/typing simulator for any item in outbound queue (AI, flows, quick replies, campaigns)
   const isFlow = Boolean(item.metadata?.isFlowStep);
   const responseDelayMs = isFlow ? 0 : Math.max(0, Number(item.metadata?.responseDelayMs ?? item.metadata?.delayMs ?? 0));
@@ -464,11 +494,22 @@ async function executeOutbound(item) {
       }
       const permission = item.cancelRequested ? { allowed: false, reason: 'user_cancelled' } : await getAutomatedReplyPermission(item);
       if (!permission.allowed) publishProgress('cancelled', { message: 'Resposta cancelada pelo controle da automação antes do transporte.' });
+      if (!permission.allowed) return permission;
+      const isCampaign = item.metadata?.source === 'campaign_flow' || Boolean(item.metadata?.campaignId);
+      if (isCampaign) {
+        const consent = await require('./messagingConsentService').checkCampaignConsent(item.companyId, item.phone);
+        if (!consent.allowed) {
+          publishProgress('cancelled', { message: consent.reason === 'opted_out'
+            ? 'Envio cancelado: este contato pediu para não receber mensagens.'
+            : 'Envio cancelado: não há consentimento registrado para este contato.' });
+          return { allowed: false, reason: consent.reason };
+        }
+      }
       return permission;
     };
     if (item.mediaType && item.mediaPath) {
       console.log(`[OUTBOUND_QUEUE] transport_send correlationId=${item.correlationId || 'n/a'} queueId=${item.id} kind=media phone=${item.phone}`);
-      sendResult = await whatsappService.sendMediaMessage(sock, item.phone, item.mediaType, item.mediaPath, {
+      const sendMedia = () => whatsappService.sendMediaMessage(sock, item.phone, item.mediaType, item.mediaPath, {
         caption: item.text,
         fileName: item.fileName,
         mimetype: item.metadata?.mimetype,
@@ -479,9 +520,15 @@ async function executeOutbound(item) {
         productId: item.metadata?.productId,
         description: item.metadata?.description,
       });
+      sendResult = item.metadata?._campaignCapsResolved
+        ? await require('./campaignSafety').withCampaignSendSlot({ companyId: item.companyId, sessionId: item.sessionId, caps: item.metadata._campaignCapsResolved, send: sendMedia })
+        : await sendMedia();
     } else {
       console.log(`[OUTBOUND_QUEUE] transport_send correlationId=${item.correlationId || 'n/a'} queueId=${item.id} kind=text phone=${item.phone}`);
-      sendResult = await whatsappService.sendMessage(sock, item.phone, item.text, { beforeSend });
+      const sendText = () => whatsappService.sendMessage(sock, item.phone, item.text, { beforeSend });
+      sendResult = item.metadata?._campaignCapsResolved
+        ? await require('./campaignSafety').withCampaignSendSlot({ companyId: item.companyId, sessionId: item.sessionId, caps: item.metadata._campaignCapsResolved, send: sendText })
+        : await sendText();
     }
 
     if (!sendResult?.key?.id) {
@@ -552,6 +599,22 @@ async function executeOutbound(item) {
   });
 
   return res;
+}
+
+async function cancelCampaignFlowRun(companyId, flowRunId, reason) {
+  let cancelled = 0;
+  for (const queued of queueState.items) {
+    if (String(queued.companyId) !== String(companyId) || queued.metadata?.flowRunId !== flowRunId
+      || !queued.metadata?.campaignId || ![STATES.QUEUED, STATES.FAILED, STATES.PROCESSING].includes(queued.state)) continue;
+    queued.cancelRequested = true;
+    if (queued.state !== STATES.PROCESSING) queued.state = STATES.CANCELLED;
+    queued.cancelReason = reason;
+    queued.cancelledAt = nowIso();
+    queued.updatedAt = nowIso();
+    cancelled++;
+  }
+  if (cancelled) await saveQueueState();
+  return cancelled;
 }
 
 function pickNextProcessableItem() {
@@ -1073,6 +1136,16 @@ async function processOneItem() {
 
       await saveQueueState();
     } catch (error) {
+      if (error?.code === 'CAMPAIGN_CAP_REACHED') {
+        item.state = STATES.CANCELLED;
+        item.cancelRequested = true;
+        item.cancelReason = 'configured_send_cap_reached';
+        item.cancelledAt = nowIso();
+        item.updatedAt = nowIso();
+        if (item.metadata?.flowRunId) await cancelCampaignFlowRun(item.companyId, item.metadata.flowRunId, 'configured_send_cap_reached');
+        await saveQueueState();
+        return;
+      }
       if (error?.code === 'AUTOMATED_REPLY_CANCELLED') {
         item.state = STATES.CANCELLED;
         item.cancelledAt = nowIso();

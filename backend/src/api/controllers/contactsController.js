@@ -567,6 +567,44 @@ async function listBlocked(req, res) {
   }
 }
 
+async function updateMessagingConsent(req, res) {
+  const role = String(req.auth?.role || '').toLowerCase();
+  if (!['admin', 'master_admin'].includes(role)) {
+    return res.status(403).json({ ok: false, error: { code: 'FORBIDDEN', message: 'Somente administradores podem registrar consentimento.' } });
+  }
+  const { status, evidence, confirmed } = req.body || {};
+  if (status !== 'opted_in' && status !== 'opted_out') {
+    return res.status(400).json({ ok: false, error: { code: 'INVALID_STATUS', message: 'Informe opted_in ou opted_out.' } });
+  }
+  if (status === 'opted_in' && (confirmed !== true || String(evidence || '').trim().length < 10)) {
+    return res.status(400).json({ ok: false, error: { code: 'EVIDENCE_REQUIRED', message: 'Confirme o consentimento e informe a evidência da autorização.' } });
+  }
+  try {
+    const saved = await require('../../../services/messagingConsentService').saveConsent({
+      companyId: req.authTenantId,
+      phone: req.params.phone,
+      status,
+      source: 'admin_verified',
+      evidence: String(evidence || '').trim() || null,
+      updatedBy: String(req.auth?.userId || req.auth?.username || '').slice(0, 120),
+    });
+    return res.status(200).json({ ok: true, data: saved });
+  } catch (error) {
+    errorLog(error, { scope: 'contacts', action: 'update_messaging_consent' });
+    return res.status(500).json({ ok: false, error: { code: 'CONSENT_SAVE_FAILED', message: 'Não foi possível salvar o consentimento.' } });
+  }
+}
+
+async function getMessagingConsent(req, res) {
+  try {
+    const consent = await require('../../../services/messagingConsentService').getConsent(req.authTenantId, req.params.phone);
+    return res.status(200).json({ ok: true, data: consent });
+  } catch (error) {
+    errorLog(error, { scope: 'contacts', action: 'get_messaging_consent' });
+    return res.status(500).json({ ok: false, error: { code: 'CONSENT_READ_FAILED', message: 'Não foi possível consultar o consentimento.' } });
+  }
+}
+
 module.exports = {
   listContacts,
   createContact,
@@ -577,4 +615,6 @@ module.exports = {
   blockContact,
   unblockContact,
   listBlocked,
+  updateMessagingConsent,
+  getMessagingConsent,
 };

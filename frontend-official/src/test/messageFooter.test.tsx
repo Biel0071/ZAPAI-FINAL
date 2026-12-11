@@ -3,8 +3,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageRow } from '@/pages/Inbox/components/MessageRow';
 import { formatTime } from '@/pages/Inbox/utils';
+import { apiService } from '@/core/services/apiService';
 
-vi.mock('@/core/runtime/hooks/useProtectedMediaUrl', () => ({ useProtectedMedia: () => ({ url: null, loading: false }) }));
+vi.mock('@/core/runtime/hooks/useProtectedMediaUrl', () => ({ useProtectedMedia: (url?: string) => ({ url: url || null, loading: false }) }));
 vi.mock('@/components/inbox/AIMessageFeedback', () => ({ AIMessageFeedback: () => <button type="button">Avaliar resposta</button> }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -55,5 +56,36 @@ describe('Rodapé de mensagem', () => {
     await act(async () => root!.render(<MessageRow {...refreshed} />));
     expect(document.body.textContent).toContain('Conteúdo sincronizado');
     expect(document.querySelector('time')?.getAttribute('datetime')).toBe(refreshed.message.timestamp);
+  });
+  it('transcreve automaticamente o áudio visível e exibe o texto retornado', async () => {
+    const originalObserver = globalThis.IntersectionObserver;
+    class VisibleObserver {
+      callback: IntersectionObserverCallback;
+      constructor(callback: IntersectionObserverCallback) { this.callback = callback; }
+      observe(target: Element) { this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return []; }
+      root = null;
+      rootMargin = '';
+      thresholds = [];
+    }
+    Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: VisibleObserver });
+    const transcribe = vi.spyOn(apiService, 'transcribeAudio').mockResolvedValue({ text: 'Cliente pergunta sobre a entrega.' });
+    try {
+      const input = props();
+      input.message = { ...input.message, id: 'audio-message-7', mediaType: 'audio', mediaUrl: '/media/tenant-a/audios/voice.ogg', fromMe: false };
+      const container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
+      await act(async () => {
+        root!.render(<MessageRow {...input} />);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(transcribe).toHaveBeenCalledExactlyOnceWith('audio-message-7');
+      expect(document.body.textContent).toContain('Cliente pergunta sobre a entrega.');
+    } finally {
+      transcribe.mockRestore();
+      if (originalObserver) Object.defineProperty(globalThis, 'IntersectionObserver', { configurable: true, value: originalObserver });
+      else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+    }
   });
 });

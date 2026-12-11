@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/select";
 import { ProviderLogo } from "@/components/ai/ProviderLogo";
 import { useUserRole } from "@/state/hooks/useUserRole";
+import { useSyncedProviderModels } from "@/state/hooks/useSyncedProviderModels";
 import {
   Sparkles,
   Bot,
@@ -26,7 +27,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Volume2,
-  Trash2,
   Clock,
   Layers,
   Wand2,
@@ -162,6 +162,13 @@ interface ChatMessage {
     ruleApplied?: string;
     confidenceScore?: number;
   };
+}
+
+interface SavedTestSession {
+  id: string;
+  title: string;
+  message_count: number;
+  updated_at?: string;
 }
 
 interface AgentTabProps {
@@ -356,22 +363,107 @@ export function AgentTab({
     }
   };
 
+  const startNewTestConversation = () => {
+    testVersion.current += 1;
+    setActiveTestSessionId(null);
+    setChatMessages([]);
+    setInputMessage("");
+    setIsSending(false);
+    setRuntimeState(aiEnabled ? "online" : "offline");
+  };
+
+  const openTestConversation = async (id: string) => {
+    if (!id || isSending || typeof apiService.getAITestSession !== "function") return;
+    const version = ++testVersion.current;
+    setIsOpeningTestSession(true);
+    try {
+      const response: any = await apiService.getAITestSession(id);
+      if (version !== testVersion.current || selectedKeyRef.current !== selectedAgentKey) return;
+      const session = response?.session || response?.data?.session;
+      if (!session || session.agent_key !== selectedAgentKey) throw new Error("O teste não pertence a este atendente.");
+      const messages = Array.isArray(session.messages) ? session.messages : [];
+      setActiveTestSessionId(session.id);
+      setChatMessages(messages.map((message: any) => ({
+        role: message.role === "user" ? "user" : "assistant",
+        text: String(message.text || ""),
+        timestamp: String(message.timestamp || ""),
+        metadata: message.metadata || undefined,
+      })));
+      setRuntimeState(aiEnabled ? "online" : "offline");
+    } catch (error) {
+      toast({ title: "Falha ao abrir o teste", description: error instanceof Error ? error.message : "Tente novamente.", variant: "destructive" });
+    } finally {
+      if (version === testVersion.current) setIsOpeningTestSession(false);
+    }
+  };
+
+  const persistTestMessages = async (sessionId: string, messages: ChatMessage[]) => {
+    if (typeof apiService.appendAITestSessionMessages !== "function") return;
+    try {
+      await apiService.appendAITestSessionMessages(sessionId, messages.map((message) => ({
+        role: message.role,
+        text: message.text,
+        timestamp: message.timestamp,
+        metadata: message.metadata,
+      })));
+      setTestSessions((current) => current.map((session) => session.id === sessionId
+        ? { ...session, message_count: session.message_count + messages.length, updated_at: new Date().toISOString() }
+        : session));
+    } catch {
+      toast({ title: "Histórico do teste não foi salvo", description: "A conversa continua disponível nesta tela, mas não aparecerá ao reabrir o simulador.", variant: "destructive" });
+    }
+  };
+
   // Sandbox / Chat state
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [inputMessage, setInputMessage] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [testSessions, setTestSessions] = useState<SavedTestSession[]>([]);
+  const [activeTestSessionId, setActiveTestSessionId] = useState<string | null>(null);
+  const [isLoadingTestSessions, setIsLoadingTestSessions] = useState(false);
+  const [isOpeningTestSession, setIsOpeningTestSession] = useState(false);
+  const [testHistoryAvailable, setTestHistoryAvailable] = useState(true);
   const [connectionTestResult, setConnectionTestResult] = useState<AIConnectionTestResult | null>(null);
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const testVersion = useRef(0);
   const selectedKeyRef = useRef(selectedAgentKey);
   selectedKeyRef.current = selectedAgentKey;
+  const selectedWhatsAppSessionId = agentsList.find((agent) => (agent.key || agent.id) === selectedAgentKey)?.sessionIds?.[0] || undefined;
   useEffect(() => {
     testVersion.current += 1;
     setChatMessages([]);
+    setActiveTestSessionId(null);
     setInputMessage("");
     setIsSending(false);
     setRuntimeState(aiEnabled ? "online" : "offline");
   }, [selectedAgentKey, aiEnabled]);
+
+  useEffect(() => {
+    let mounted = true;
+    setTestSessions([]);
+    setActiveTestSessionId(null);
+    if (!selectedAgentKey || typeof apiService.getAITestSessions !== "function") {
+      setTestHistoryAvailable(false);
+      return () => { mounted = false; };
+    }
+
+    setIsLoadingTestSessions(true);
+    apiService.getAITestSessions(selectedAgentKey, selectedWhatsAppSessionId)
+      .then((response: any) => {
+        if (!mounted) return;
+        const sessions = response?.sessions || response?.data?.sessions || [];
+        setTestSessions(Array.isArray(sessions) ? sessions : []);
+        setTestHistoryAvailable(response?.success !== false);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setTestHistoryAvailable(false);
+        setTestSessions([]);
+      })
+      .finally(() => { if (mounted) setIsLoadingTestSessions(false); });
+
+    return () => { mounted = false; };
+  }, [selectedAgentKey, selectedWhatsAppSessionId]);
 
   // Sync state when agent changes
   useEffect(() => {
@@ -446,15 +538,24 @@ export function AgentTab({
   const { role } = useUserRole();
   const isAdmin = role === "admin" || role === "master";
 
-  // Update model choices when provider changes
   const currentProviderDef = getProviderDef(selectedProvider);
+  const usesLocalProvider = currentProviderDef.id === "vps_engine" || currentProviderDef.id === "ollama";
+  const { models: syncedProviderModels, isSyncing: providerModelsSyncing, error: providerModelsSyncError } =
+    useSyncedProviderModels(currentProviderDef.id, isAdmin && usesLocalProvider);
+
+  useEffect(() => {
+    if (usesLocalProvider && syncedProviderModels.length) {
+      setSelectedModel((current) => current === "auto" || syncedProviderModels.includes(current) ? current : syncedProviderModels[0]);
+    }
+  }, [syncedProviderModels, usesLocalProvider]);
 
   const availableModels = useMemo(() => {
     if (!isAdmin) {
       return ["auto"];
     }
+    if (usesLocalProvider && syncedProviderModels.length) return ["auto", ...syncedProviderModels.filter((model) => model !== "auto")];
     return currentProviderDef.models;
-  }, [isAdmin, currentProviderDef]);
+  }, [isAdmin, currentProviderDef, syncedProviderModels, usesLocalProvider]);
 
   const handleProviderChange = (newProviderId: string) => {
     setSelectedProvider(newProviderId);
@@ -524,7 +625,32 @@ export function AgentTab({
     const startTime = Date.now();
     const version = ++testVersion.current;
     const agentKey = selectedAgentKey;
+    let testSessionId = activeTestSessionId || undefined;
     try {
+      if (!testSessionId && testHistoryAvailable && typeof apiService.createAITestSession === "function") {
+        try {
+          const createdResponse: any = await apiService.createAITestSession({
+            agentKey,
+            sessionId: selectedWhatsAppSessionId,
+            title: text.slice(0, 120),
+          });
+          const created = createdResponse?.session || createdResponse?.data?.session;
+          if (created?.id) {
+            testSessionId = created.id;
+            setActiveTestSessionId(created.id);
+            setTestSessions((current) => [
+              { id: created.id, title: created.title || text.slice(0, 120), message_count: 0, updated_at: new Date().toISOString() },
+              ...current.filter((session) => session.id !== created.id),
+            ].slice(0, 50));
+          } else {
+            setTestHistoryAvailable(false);
+          }
+        } catch {
+          setTestHistoryAvailable(false);
+          toast({ title: "Histórico de testes indisponível", description: "A resposta ainda será gerada, mas esta conversa não será salva." });
+        }
+      }
+
       const activeObjDef = OBJECTIVES.find((o) => o.id === selectedObjective);
       const enhancedPrompt = `${prompt}
 \n[DIRETRIZES DE PERSONALIDADE]
@@ -543,7 +669,7 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
         model: selectedModel,
         providerId: selectedProvider,
         agentKey: selectedAgentKey,
-        sessionId: agentsList.find(agent => (agent.key || agent.id) === selectedAgentKey)?.sessionIds?.[0],
+        sessionId: selectedWhatsAppSessionId || agentsList.find(agent => (agent.key || agent.id) === selectedAgentKey)?.sessionIds?.[0],
         temperature,
         responseStyle,
         history: historyPayload,
@@ -569,17 +695,17 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
       };
 
       setChatMessages((prev) => [...prev, assistantMsg]);
+      if (testSessionId) await persistTestMessages(testSessionId, [userMsg, assistantMsg]);
       setRuntimeState(aiEnabled ? "online" : "offline");
     } catch (err: any) {
       if (version !== testVersion.current || agentKey !== selectedKeyRef.current) return;
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          text: `Erro ao testar agente: ${err?.message || "Falha na comunicação com o provedor."}`,
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        },
-      ]);
+      const errorMsg: ChatMessage = {
+        role: "assistant",
+        text: `Erro ao testar agente: ${err?.message || "Falha na comunicação com o provedor."}`,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      setChatMessages((prev) => [...prev, errorMsg]);
+      if (testSessionId) await persistTestMessages(testSessionId, [userMsg, errorMsg]);
       setRuntimeState("error");
     } finally {
       if (version === testVersion.current) setIsSending(false);
@@ -757,7 +883,7 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
               <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider block">Estado Operacional</span>
               <span className="font-mono font-bold text-emerald-400 flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                {runtimeState === "WORKING" ? "Operando no PC" : runtimeState === "TALKING" ? "Em conversa" : "Pronta para atendimento"}
+                {runtimeState === "working" || runtimeState === "thinking" ? "Operando no PC" : runtimeState === "responding" ? "Em conversa" : "Pronta para atendimento"}
               </span>
             </div>
           </div>
@@ -1142,6 +1268,14 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
                   ))}
                 </SelectContent>
               </Select>
+              {isAdmin && usesLocalProvider && providerModelsSyncing && (
+                <p className="text-[10px] text-muted-foreground" aria-live="polite">Sincronizando modelos disponíveis na VPS...</p>
+              )}
+              {isAdmin && usesLocalProvider && providerModelsSyncError && (
+                <p className="text-[10px] text-destructive" role="alert">
+                  Falha ao sincronizar modelos locais: {providerModelsSyncError}. Mantendo a lista padrão.
+                </p>
+              )}
               {!isAdmin && (
                 <p className="text-[10px] text-muted-foreground leading-tight">
                   Usuários operacionais utilizam roteamento automático. Troca manual reservada a administradores.
@@ -1272,16 +1406,34 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
 
           <div className="flex items-center gap-1 shrink-0">
             {sandboxTab === "chat" && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setChatMessages([])}
-                title="Limpar conversa"
-                className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              <>
+                <Select value={activeTestSessionId || ""} onValueChange={(id) => void openTestConversation(id)} disabled={isSending || isOpeningTestSession}>
+                  <SelectTrigger aria-label="Histórico de testes" className="h-7 w-[145px] text-[10px]">
+                    <SelectValue placeholder={isLoadingTestSessions ? "Carregando testes…" : "Histórico de testes"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {testSessions.length ? testSessions.map((session) => (
+                      <SelectItem key={session.id} value={session.id}>
+                        {session.title} ({session.message_count})
+                      </SelectItem>
+                    )) : (
+                      <SelectItem value="__empty" disabled>Nenhum teste salvo</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={startNewTestConversation}
+                  disabled={isSending}
+                  title="Nova conversa de teste"
+                  className="h-7 px-2 text-[10px] text-muted-foreground hover:text-foreground"
+                >
+                  <MessageSquare className="mr-1 h-3.5 w-3.5" />
+                  Nova conversa
+                </Button>
+              </>
             )}
             {viewMode === "complete" && (
               <Button
@@ -1353,6 +1505,10 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
         <>
           {sandboxTab === "chat" && (
             <div className="flex-1 flex flex-col min-h-0">
+              <p className="px-3 pt-2 text-[10px] text-muted-foreground">
+                Simulações salvas para consulta; não são usadas automaticamente no aprendizado do atendente.
+                {!testHistoryAvailable ? " Histórico indisponível nesta sessão." : ""}
+              </p>
               {/* Quick Test Chips */}
               <div className="p-2 border-b border-border/30 bg-muted/5 flex flex-wrap items-center gap-1.5 shrink-0 min-w-0 w-full max-w-full">
                 <span className="text-[10px] text-muted-foreground shrink-0 font-medium pl-1">Exemplos:</span>

@@ -61,46 +61,46 @@ async function getEventsByStatus(agentKey, status, companyId = 'default') {
   return result.rows;
 }
 
-async function answerEvent(id, humanAnswer) {
+async function answerEvent(id, humanAnswer, companyId) {
   const result = await query(
     `
       UPDATE agent_learning_events
       SET human_answer = $2,
           status = 'answered',
           resolved_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND company_id = $3
       RETURNING *
     `,
-    [id, humanAnswer]
+    [id, humanAnswer, companyId]
   );
   return result.rows[0] || null;
 }
 
-async function markApplied(id, appliedToField) {
+async function markApplied(id, appliedToField, companyId) {
   const result = await query(
     `
       UPDATE agent_learning_events
       SET status = 'applied',
           applied_to_field = $2,
           resolved_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND company_id = $3
       RETURNING *
     `,
-    [id, appliedToField]
+    [id, appliedToField, companyId]
   );
   return result.rows[0] || null;
 }
 
-async function ignoreEvent(id) {
+async function ignoreEvent(id, companyId) {
   const result = await query(
     `
       UPDATE agent_learning_events
       SET status = 'ignored',
           resolved_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND company_id = $2
       RETURNING *
     `,
-    [id]
+    [id, companyId]
   );
   return result.rows[0] || null;
 }

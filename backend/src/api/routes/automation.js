@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('campaigns'));
 const automationController = require('../controllers/automationController');
 
 router.get('/api/campaigns', automationController.getCampaigns);

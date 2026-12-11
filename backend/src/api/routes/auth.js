@@ -184,7 +184,7 @@ router.post('/auth/login', async (req, res) => {
   // Try database authentication first (production path)
   try {
     const result = await query(
-      'SELECT username, password_hash, tenant_id, role, is_active, blocked FROM users WHERE username = $1 OR email = $1 LIMIT 1',
+      'SELECT id, username, password_hash, tenant_id, role, permissions, is_active, blocked FROM users WHERE username = $1 OR email = $1 LIMIT 1',
       [username]
     );
 
@@ -206,10 +206,12 @@ router.post('/auth/login', async (req, res) => {
         const expiresAt = issuedAt + (Number.isFinite(ttlSeconds) && ttlSeconds > 0 ? ttlSeconds : 8 * 60 * 60);
         const payload = {
           sub: user.username,
+          userId: user.id,
           username: user.username,
           tenantId: user.tenant_id || tenantId,
           companyId: user.tenant_id || tenantId,
           role: user.role || getDefaultRole(),
+          permissions: user.permissions || {},
           iat: issuedAt,
           exp: expiresAt,
         };
@@ -318,6 +320,40 @@ router.get('/auth/me', (req, res) => {
 });
 
 const { sendEmail, isEmailConfigured } = require('../../../services/emailService');
+
+router.post('/auth/accept-invite', async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const password = String(req.body?.password || '');
+  if (token.length < 32 || token.length > 256 || password.length < 12 || password.length > 256) {
+    return res.status(400).json({ success: false, error: 'Convite ou senha inválidos.' });
+  }
+  try {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const passwordHash = await bcrypt.hash(password, 12);
+    const result = await query(
+      `WITH invite AS (
+         UPDATE admin_user_invites i
+            SET used_at=NOW()
+           FROM users target
+          WHERE i.token_hash=$1 AND i.user_id=target.id AND i.tenant_id=target.tenant_id
+            AND target.deleted_at IS NULL
+            AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > NOW()
+          RETURNING i.user_id, i.tenant_id
+       )
+       UPDATE users u
+          SET password_hash=$2, blocked=FALSE, is_active=TRUE, updated_at=NOW()
+         FROM invite i
+        WHERE u.id=i.user_id AND u.tenant_id=i.tenant_id AND u.deleted_at IS NULL
+       RETURNING u.id, u.tenant_id`,
+      [tokenHash, passwordHash],
+    );
+    if (!result.rows[0]) return res.status(400).json({ success: false, error: 'Convite inválido, expirado ou já utilizado.' });
+    return res.json({ success: true, message: 'Acesso ativado. Faça login com sua nova senha.' });
+  } catch (error) {
+    console.error('[AUTH] Invite redemption failed:', error.message);
+    return res.status(500).json({ success: false, error: 'Não foi possível ativar este acesso.' });
+  }
+});
 
 // POST /api/auth/forgot-password — password recovery
 router.post('/auth/forgot-password', async (req, res) => {

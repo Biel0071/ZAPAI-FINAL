@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { requireFeaturePermission } = require('../middleware/jwtAuth');
+router.use(requireFeaturePermission('reports'));
 const analyticsController = require('../controllers/analyticsController');
 
 router.get('/api/dashboard', analyticsController.getDashboard);

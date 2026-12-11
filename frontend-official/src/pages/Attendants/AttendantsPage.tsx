@@ -97,6 +97,7 @@ import {
   QUICK_TEST_PROMPTS,
   getProviderDef,
 } from "@/pages/AI/AgentTab";
+import { useSyncedProviderModels } from "@/state/hooks/useSyncedProviderModels";
 import { ProviderLogo } from "@/components/ai/ProviderLogo";
 import { useUserRole } from "@/state/hooks/useUserRole";
 import { createAgentAvatar, buildStoreVisualDNA, resolveSpriteForAvatar, applyStylePreset } from "@/components/avatar-engine/CharacterFactory";
@@ -837,7 +838,7 @@ export default function AttendantsPage() {
     const foundModular = AVATAR_HAIRS.find((h) => h.id === hair);
     if (foundModular) return resolveItemDisplayForGender(foundModular, gender);
     const foundLegacy = [...HAIRSTYLES_FEMALE, ...HAIRSTYLES_MALE].find((h) => h.id === hair);
-    if (foundLegacy) return { title: foundLegacy.label };
+    if (foundLegacy) return { title: foundLegacy.name };
     return { title: gender === "male" ? "Executivo Clássico" : "Rabo de Cavalo Executivo" };
   }, [previewAgent?.avatarConfig?.hair, previewAgent?.avatarConfig?.body]);
 
@@ -851,7 +852,7 @@ export default function AttendantsPage() {
     const foundModular = AVATAR_OUTFITS.find((o) => o.id === outfit);
     if (foundModular) return foundModular;
     const foundLegacy = CLOTHING_STYLES.find((c) => c.id === outfit);
-    if (foundLegacy) return { title: foundLegacy.label };
+    if (foundLegacy) return { title: foundLegacy.name };
     return { title: "Polo ZAI" };
   }, [previewAgent?.avatarConfig?.outfit, previewAgent?.avatarConfig?.clothing]);
 
@@ -1103,13 +1104,23 @@ export default function AttendantsPage() {
   const currentObjectiveDef = OBJECTIVES.find((o) => o.id === selectedObjective) || OBJECTIVES[0];
   const currentToneDef = TONE_OPTIONS.find((t) => t.id === selectedTone) || TONE_OPTIONS[0];
   const currentProviderDef = getProviderDef(selectedProvider);
+  const usesLocalProvider = currentProviderDef.id === "vps_engine" || currentProviderDef.id === "ollama";
+  const { models: syncedProviderModels, isSyncing: providerModelsSyncing, error: providerModelsSyncError } =
+    useSyncedProviderModels(currentProviderDef.id, isAdmin && usesLocalProvider);
+
+  useEffect(() => {
+    if (usesLocalProvider && syncedProviderModels.length) {
+      setSelectedModel((current) => current === "auto" || syncedProviderModels.includes(current) ? current : syncedProviderModels[0]);
+    }
+  }, [syncedProviderModels, usesLocalProvider]);
 
   const availableModels = useMemo(() => {
     if (!isAdmin) {
       return ["auto"];
     }
+    if (usesLocalProvider && syncedProviderModels.length) return ["auto", ...syncedProviderModels.filter((model) => model !== "auto")];
     return currentProviderDef.models;
-  }, [isAdmin, currentProviderDef]);
+  }, [isAdmin, currentProviderDef, syncedProviderModels, usesLocalProvider]);
 
   const handleSaveAll = async () => {
     await handleSaveAgentConfig();
@@ -2440,6 +2451,14 @@ export default function AttendantsPage() {
                 ))}
               </SelectContent>
             </Select>
+            {isAdmin && usesLocalProvider && providerModelsSyncing && (
+              <p className="text-[10px] text-muted-foreground" aria-live="polite">Sincronizando modelos disponíveis na VPS...</p>
+            )}
+            {isAdmin && usesLocalProvider && providerModelsSyncError && (
+              <p className="text-[10px] text-destructive" role="alert">
+                Falha ao sincronizar modelos locais: {providerModelsSyncError}. Mantendo a lista padrão.
+              </p>
+            )}
             {!isAdmin && (
               <p className="text-[10px] text-muted-foreground leading-tight">
                 Usuários operacionais utilizam roteamento automático. Troca manual reservada a administradores.
@@ -3467,7 +3486,7 @@ export default function AttendantsPage() {
               {(() => {
                 const previewSession =
                   sessions.find((s) => s.id === previewAgent?.sessionId || s.sessionId === previewAgent?.sessionId || s.id === selectedWhatsApp) ||
-                  liveSessions.find((s) => s.id === previewAgent?.sessionId || s.sessionId === previewAgent?.sessionId || s.id === selectedWhatsApp);
+                  liveSessions.find((s) => s.id === previewAgent?.sessionId || s.raw?.sessionId === previewAgent?.sessionId || s.id === selectedWhatsApp);
                 const isSessionOnline = Boolean(previewSession && (previewSession.connected || previewSession.status === "connected"));
                 return (
                   <EvolutionTab

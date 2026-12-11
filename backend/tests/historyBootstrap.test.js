@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { classifyAuthor, redact, isHeldOut, normalizeAnalysis, buildCandidate, analysisWindow } = require('../src/ai/evolutionary/historyLearning');
 const { createHistoryRouter } = require('../src/ai/evolutionary/historyRoutes');
 const { HistorySync } = require('../services/whatsapp/historySync');
+const { activeSessions } = require('../services/whatsapp/state/registry');
 const express = require('express');
 
 test('enabling history learning immediately processes already imported history', async () => {
@@ -86,6 +87,27 @@ test('requested history processing skips when the worker already holds the advis
   assert.equal(await processor.requestProcess('tenant-a', 'main'), false);
   assert.equal(statements.length, 2);
   assert.deepEqual(statements[1], ['release']);
+});
+
+test('older-history request refuses a WhatsApp socket owned by another tenant', async () => {
+  const queries = [];
+  let fetchCalls = 0;
+  activeSessions.shared = {
+    companyId: 'tenant-b',
+    status: 'connected',
+    sock: { fetchMessageHistory: async () => { fetchCalls += 1; } },
+  };
+  const processor = new HistorySync({ repository: { pool: { query: async (...args) => { queries.push(args); return { rows: [] }; } } } });
+
+  try {
+    const result = await processor.requestOlderForChat('tenant-a', 'shared', '5511999999999@s.whatsapp.net');
+    assert.equal(result.success, false);
+    assert.equal(result.status, 403);
+    assert.equal(queries.length, 0);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    delete activeSessions.shared;
+  }
 });
 
 test.after(async () => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
 import { Eye, EyeOff, Loader2, Lock } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,17 +9,23 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useAdminAuth } from "@/state/hooks/useAdminAuth";
 import { BrandLogo } from "@/components/brand/BrandLogo";
+import { apiService } from "@/core/services/apiService";
 
 export default function Login() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const inviteToken = searchParams.get("invite") || "";
+  const inviteMode = inviteToken.length >= 32;
   const { login } = useAdminAuth();
 
   const [username, setUsername] = useState("zapadmin");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [inviteSuccess, setInviteSuccess] = useState(false);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -28,6 +34,15 @@ export default function Login() {
     setAuthError(null);
 
     try {
+      if (inviteMode) {
+        if (password.length < 12 || password.length > 256) throw new Error("A senha deve ter pelo menos 12 caracteres.");
+        if (password !== confirmPassword) throw new Error("As senhas não conferem.");
+        const result = await apiService.acceptUserInvite(inviteToken, password);
+        if (!result?.success) throw new Error(result?.error || "Não foi possível ativar este convite.");
+        setInviteSuccess(true);
+        window.setTimeout(() => navigate("/login", { replace: true }), 1800);
+        return;
+      }
       await login({ username, password, remember });
       navigate("/dashboard", { replace: true });
     } catch (error) {
@@ -67,8 +82,10 @@ export default function Login() {
               </span>
             </div>
           </div>
-          <p className="text-sm text-muted-foreground">Plataforma inteligente de atendimento e automação.</p>
+          <p className="text-sm text-muted-foreground">{inviteMode ? "Ative seu acesso com a senha que você vai usar no sistema." : "Plataforma inteligente de atendimento e automação."}</p>
         </header>
+
+        {inviteSuccess ? <Alert className="mb-4 border-emerald-500/40 bg-emerald-500/10 text-emerald-300"><AlertTitle>Acesso ativado</AlertTitle><AlertDescription>Agora você pode entrar com sua nova senha.</AlertDescription></Alert> : null}
 
         {authError && (
           <Alert variant="destructive" className="mb-4 border-destructive/40 bg-destructive/10 text-destructive">
@@ -78,7 +95,7 @@ export default function Login() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-2">
+          {!inviteMode ? <div className="space-y-2">
             <Label htmlFor="login-username">Usuário</Label>
             <Input
               id="login-username"
@@ -89,7 +106,7 @@ export default function Login() {
               disabled={loading}
               required
             />
-          </div>
+          </div> : null}
 
           <div className="space-y-2">
             <Label htmlFor="login-password">Senha</Label>
@@ -99,8 +116,9 @@ export default function Login() {
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                autoComplete="current-password"
-                placeholder="Digite a senha"
+                autoComplete={inviteMode ? "new-password" : "current-password"}
+                placeholder={inviteMode ? "Crie uma senha (mínimo 12 caracteres)" : "Digite a senha"}
+                minLength={inviteMode ? 12 : undefined}
                 className="pr-10"
                 disabled={loading}
                 required
@@ -117,7 +135,9 @@ export default function Login() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
+          {inviteMode ? <div className="space-y-2"><Label htmlFor="invite-password-confirm">Confirme a senha</Label><Input id="invite-password-confirm" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={12} disabled={loading} required /></div> : null}
+
+          {!inviteMode ? <div className="flex items-center justify-between gap-3">
             <label htmlFor="remember-session" className="inline-flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
               <Checkbox
                 id="remember-session"
@@ -127,18 +147,18 @@ export default function Login() {
               />
               Permanecer conectado
             </label>
-          </div>
+          </div> : null}
 
-          <Button type="submit" className="w-full" disabled={loading || !username.trim() || !password.trim()}>
+          <Button type="submit" className="w-full" disabled={loading || inviteSuccess || (!inviteMode && !username.trim()) || !password.trim() || (inviteMode && !confirmPassword.trim())}>
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                Entrando...
+                {inviteMode ? "Ativando acesso..." : "Entrando..."}
               </>
             ) : (
               <>
                 <Lock className="h-4 w-4" />
-                Entrar no Dashboard
+                {inviteMode ? "Ativar acesso" : "Entrar no Dashboard"}
               </>
             )}
           </Button>

@@ -149,6 +149,7 @@ export interface ChatMessage {
   mimetype?: string | null;
   emoji?: string;
   whatsappMessageId?: string | null;
+  transcription?: string | null;
 }
 
 export interface Contact {
@@ -1017,7 +1018,7 @@ export function normalizeConversation(item: RawConversation, index: number = 0):
     is_pinned: Boolean(item.is_pinned ?? item.pinned),
     pinned: Boolean(item.is_pinned ?? item.pinned),
     pinned_at: item.pinned_at ? String(item.pinned_at) : null,
-    archived: Boolean(item.archived || item.status === "archived"),
+    archived: Boolean(item.archived),
     archived_at: item.archived_at ? String(item.archived_at) : null,
   };
 }
@@ -1142,6 +1143,7 @@ function normalizeCampaignMessage(item: unknown, index: number): CampaignMessage
     type: type === "image" || type === "audio" || type === "video" || type === "file" || type === "document" || type === "sticker" ? type : "text",
     content: String(raw.content ?? raw.text ?? raw.caption ?? "").trim(),
     mediaUrl: typeof raw.mediaUrl === "string" ? raw.mediaUrl : typeof raw.media_url === "string" ? raw.media_url : typeof raw.mediaPath === "string" ? raw.mediaPath : null,
+    transcription: typeof raw.transcription === "string" ? raw.transcription : null,
     mediaPath: typeof raw.mediaPath === "string" ? raw.mediaPath : typeof raw.mediaUrl === "string" ? raw.mediaUrl : typeof raw.media_url === "string" ? raw.media_url : null,
     fileName: typeof raw.fileName === "string" ? raw.fileName : typeof raw.filename === "string" ? raw.filename : null,
     mimetype: typeof raw.mimetype === "string" ? raw.mimetype : typeof raw.mimeType === "string" ? raw.mimeType : null,
@@ -1249,6 +1251,15 @@ function is404Error(error: unknown): boolean {
 }
 
 export const apiService = {
+  async acceptUserInvite(token: string, password: string) {
+    return request<{ success: boolean; error?: string; message?: string }>({
+      endpoint: "/api/auth/accept-invite",
+      method: "POST",
+      body: { token, password },
+      timeoutMs: 15_000,
+    });
+  },
+
   async getHealth() {
     return request<any>({ endpoint: "/api/health", method: "GET" });
   },
@@ -1724,6 +1735,35 @@ export const apiService = {
       timeoutMs: 90_000,
     }),
 
+  getAITestSessions: (agentKey: string, sessionId?: string) => {
+    const params = new URLSearchParams({ agentKey });
+    if (sessionId) params.set("sessionId", sessionId);
+    return request<{ success: boolean; sessions: Array<{ id: string; title: string; message_count: number; updated_at: string }> }>({
+      endpoint: `/ai/test-sessions?${params.toString()}`,
+      method: "GET",
+    });
+  },
+
+  createAITestSession: (payload: { agentKey: string; sessionId?: string; title: string }) =>
+    request<{ success: boolean; session: { id: string; title: string } }>({
+      endpoint: "/ai/test-sessions",
+      method: "POST",
+      body: payload,
+    }),
+
+  getAITestSession: (id: string) =>
+    request<{ success: boolean; session: { id: string; agent_key: string; messages: any[] } }>({
+      endpoint: `/ai/test-sessions/${encodeURIComponent(id)}`,
+      method: "GET",
+    }),
+
+  appendAITestSessionMessages: (id: string, messages: any[]) =>
+    request<{ success: boolean; savedCount: number }>({
+      endpoint: `/ai/test-sessions/${encodeURIComponent(id)}/messages`,
+      method: "POST",
+      body: { messages },
+    }),
+
   refinePrompt: (payload: { currentPrompt: string; instruction: string }) =>
     request<{ success?: boolean; refinedPrompt?: string; error?: string }>({
       endpoint: "/ai/refine-prompt",
@@ -1806,11 +1846,19 @@ export const apiService = {
       body: { answer },
     }),
 
-  applyLearningAnswer: (id: number, answer?: string) =>
+  previewLearningAnswer: (id: number, answer: string, category: "faq" | "rules" | "products" | "memory") =>
+    request<{ success: boolean; response?: string; provider?: string; model?: string; error?: string }>({
+      endpoint: `/ai/agent-learning/${id}/preview`,
+      method: "POST",
+      body: { answer, category },
+      timeoutMs: 45_000,
+    }),
+
+  applyLearningAnswer: (id: number, answer?: string, category: "faq" | "rules" | "products" | "memory" = "faq") =>
     request<{ success: boolean; targetField: string; formattedContent: string }>({
       endpoint: `/ai/agent-learning/${id}/apply`,
       method: "POST",
-      body: { answer },
+      body: { answer, category },
       timeoutMs: 45_000,
     }),
 
@@ -1992,11 +2040,11 @@ export const apiService = {
       method: "POST",
     }),
 
-  transcribeAudio: (mediaUrl: string, companyId?: string) =>
+  transcribeAudio: (messageId: string) =>
     request<{ text: string }>({
       endpoint: "/ai/transcribe",
       method: "POST",
-      body: { mediaUrl, companyId },
+      body: { messageId },
       timeoutMs: 90_000,
     }),
 
@@ -2450,6 +2498,10 @@ export const apiService = {
 
   getBlockedContacts: () =>
     request<Record<string, unknown>>({ endpoint: "/api/contacts/blocked", method: "GET" }),
+  getContactMessagingConsent: (phone: string) =>
+    request<Record<string, unknown>>({ endpoint: `/api/contacts/${encodeURIComponent(phone)}/consent`, method: "GET" }),
+  setContactMessagingConsent: (phone: string, status: "opted_in" | "opted_out", evidence = "", confirmed = false) =>
+    request<Record<string, unknown>>({ endpoint: `/api/contacts/${encodeURIComponent(phone)}/consent`, method: "POST", body: { status, evidence, confirmed } }),
   blockContact: (phone: string) =>
     request<Record<string, unknown>>({ endpoint: `/api/contacts/${encodeURIComponent(phone)}/block`, method: "POST" }),
   unblockContact: (phone: string) =>
@@ -2562,6 +2614,13 @@ export const apiService = {
   },
   async getAIProviders() {
     return this.getUserProviders();
+  },
+  async getAIProviderModels(providerId: string) {
+    return request<{ success: boolean; provider?: string; models: string[]; error?: string }>({
+      endpoint: `/ai/providers/${encodeURIComponent(providerId)}/models`,
+      method: "GET",
+      timeoutMs: 15_000,
+    });
   },
   async saveUserProvider(payload: { provider: string; api_key: string; model?: string; enabled?: boolean; settings?: Record<string, unknown> }) {
     return request<{ success: boolean; provider: any }>({ endpoint: "/config/user-providers", method: "POST", body: payload });

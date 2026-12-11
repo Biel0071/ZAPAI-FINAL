@@ -1575,7 +1575,10 @@ export function useInboxState() {
     if (!conversationId) return;
     const handleHistoryImported = (event: Event) => {
       const detail = (event as CustomEvent<{ conversationIds?: string[] }>).detail;
-      if (detail?.conversationIds?.some((id) => String(id) === conversationId)) setHistorySyncStatus("imported");
+      if (detail?.conversationIds?.some((id) => String(id) === conversationId)) {
+        historySyncRequestedAtRef.current.delete(conversationId);
+        setHistorySyncStatus("imported");
+      }
     };
     window.addEventListener("whatsapp:history-imported", handleHistoryImported);
     return () => window.removeEventListener("whatsapp:history-imported", handleHistoryImported);
