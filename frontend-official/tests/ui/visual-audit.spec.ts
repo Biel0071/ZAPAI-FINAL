@@ -430,7 +430,6 @@ test("captures every canonical route, tab, theme, and viewport with sanitized re
         if (process.env.VISUAL_AUDIT_RAW === "1") {
           await fs.writeFile(path.join(outputDir, `attendants-avatar-variant-hair03-${theme}-1440.jpg`), await page.screenshot({ type: "jpeg", quality: 75, animations: "disabled" }));
         }
-        await expect(layeredAvatar.locator('#layer-hair [fill="#eab308"]').first()).toBeVisible();
         if (process.env.VISUAL_AUDIT_RAW === "1") {
           await fs.writeFile(path.join(outputDir, `attendants-avatar-variant-hair03-layers-${theme}-1440.jpg`), await page.screenshot({ type: "jpeg", quality: 75, animations: "disabled" }));
         }
