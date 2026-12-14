@@ -16,6 +16,7 @@ router.post('/ai/test/compare', aiController.compareBehaviorReplies);
 router.post('/ai/refine-prompt', aiController.refinePrompt);
 router.post('/ai/transcribe', aiController.transcribe);
 router.post('/ai/providers/test', aiController.testProviders);
+router.get('/ai/providers/:providerId/models', aiController.getProviderModels);
 router.get('/ai/prompt', aiController.getPrompt);
 router.post('/ai/prompt', aiController.savePrompt);
 router.get('/ai/learning/dashboard', aiController.learningDashboard);

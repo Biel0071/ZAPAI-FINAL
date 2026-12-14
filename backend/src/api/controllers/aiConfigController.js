@@ -162,7 +162,44 @@ async function createAIAgent(req, res) {
 
 async function updateAIAgent(req, res) {
   try {
-    const agent = await aiAgentService.updateAgent(req.params?.key, req.body || {}, getCompanyId(req), { actor: req.auth || {} });
+    const companyId = getCompanyId(req);
+    const body = req.body || {};
+    const agent = await aiAgentService.updateAgent(req.params?.key, body, companyId, { actor: req.auth || {} });
+
+    const absorbed = String(body.absorbedInstruction || '').trim()
+      || (() => {
+        const promptText = String(body.prompt || body.personality || '');
+        const matches = [...promptText.matchAll(/\[CONHECIMENTO ABSORVIDO EM [^\]]+\]:\s*\n-\s*(.+)/g)];
+        return matches.length > 0 ? String(matches[matches.length - 1][1] || '').trim() : '';
+      })();
+    if (absorbed) {
+      setImmediate(() => {
+        try {
+          const memoryGraph = require('../../../services/agentMemoryGraphService');
+          const agentName = agent?.name || req.params?.key || 'Atendente';
+          const agentKey = agent?.key || req.params?.key || 'default';
+          Promise.all([
+            memoryGraph.learnSharedCompanyMemory({
+              companyId,
+              storeId: agent?.storeId || null,
+              agentKey,
+              agentName,
+              message: `Nova diretriz absorvida: ${absorbed}`,
+              reply: absorbed,
+            }).catch(() => {}),
+            memoryGraph.learnFromInteraction({
+              companyId,
+              agentKey,
+              agentName,
+              contact: { id: `training:${companyId}:${agentKey}`, name: 'Treinamento Direto' },
+              message: `Instrução comercial absorvida: ${absorbed}`,
+              reply: absorbed,
+            }).catch(() => {}),
+          ]).catch(() => {});
+        } catch (_) {}
+      });
+    }
+
     return res.status(200).json({ agent, success: true });
   } catch (error) {
     return res.status(400).json({ error: error.message || 'Failed to update AI agent.' });

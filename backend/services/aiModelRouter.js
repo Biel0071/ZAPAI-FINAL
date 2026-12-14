@@ -15,6 +15,7 @@ const TRANSIENT_COOLDOWN_MS = 2 * 60 * 1000;
 const ROUTING_MODES = Object.freeze(['AUTO', 'FAST', 'QUALITY', 'LOCAL', 'SPECIFIC']);
 
 const MODEL_PRICING_AND_LIMITS = Object.freeze({
+  'nvidia/nemotron-3.5-super-vl-120b-a12b': { category: 'platform', contextWindow: 131072, maxOutputTokens: 8192, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 95, speedScore: 94 },
   'qwen2.5:3b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 84, speedScore: 86 },
   'qwen2.5:1.5b': { category: 'local', contextWindow: 32768, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 76, speedScore: 95 },
   'granite3.1-moe:3b': { category: 'local', contextWindow: 131072, maxOutputTokens: 4096, supportsTemperature: true, inputPer1M: 0, outputPer1M: 0, qualityScore: 82, speedScore: 89 },
@@ -156,6 +157,18 @@ const MODEL_PARAMETER_PROFILES = Object.freeze({
     suppressThinkingHint: false,
     routingPolicy: 'quality',
   },
+  'nvidia-nemotron': {
+    family: 'nvidia-nemotron',
+    defaultTemp: 0.35,
+    minTemp: 0.0,
+    maxTemp: 1.0,
+    topP: 0.9,
+    minMaxTokens: 700,
+    maxTokensCap: 4096,
+    stripThinking: true,
+    suppressThinkingHint: false,
+    routingPolicy: 'quality',
+  },
 });
 
 function resolveModelParameterProfile(modelId = '', taskType = '') {
@@ -163,7 +176,9 @@ function resolveModelParameterProfile(modelId = '', taskType = '') {
   const normalizedTask = String(taskType || '').trim().toLowerCase();
   let base = MODEL_PARAMETER_PROFILES['qwen2.5'];
 
-  if (/^kimi|moonshot/.test(lower)) {
+  if (/^nvidia\/|nemotron/i.test(lower)) {
+    base = MODEL_PARAMETER_PROFILES['nvidia-nemotron'];
+  } else if (/^kimi|moonshot/.test(lower)) {
     base = MODEL_PARAMETER_PROFILES.kimi;
   } else if (/qwen2\.5-coder|deepseek-coder|codellama/.test(lower)) {
     base = MODEL_PARAMETER_PROFILES['qwen2.5-coder'];
@@ -766,6 +781,9 @@ async function getProviderCatalog({ companyId = 'default', agentKey = '', includ
 function resolveApiPlatformUpstreamProvider(modelId = '') {
   const lower = String(modelId || '').trim().toLowerCase();
   if (!lower || lower === 'auto') return undefined;
+  if (/^nvidia\//.test(lower)) {
+    return 'nvidia';
+  }
   if (/^(?:qwen2\.5|qwen3|granite|deepseek-r1|deepseek-coder|llama3|mistral|phi|gemma)/.test(lower)) {
     return 'ollama';
   }
@@ -797,24 +815,24 @@ function pickOptimalApiPlatformModel({
   }
 
   if (decision === 'workflow' && mode === 'QUALITY') {
-    const heavyPick = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5)|:(?:14|32|70|72)b/i.test(id))
+    const heavyPick = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5|nvidia\/nemotron-3\.5-super)|:(?:14|32|70|72)b/i.test(id))
       || firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'deepseek-r1:1.5b']);
     if (heavyPick) return heavyPick;
   }
 
   if (mode === 'FAST' || (mode === 'AUTO' && (isSimpleFastTurn || (targetMaxLatencyMs > 0 && targetMaxLatencyMs <= 30000)))) {
-    return firstPresent(['qwen2.5:1.5b', 'granite3.1-moe:3b', 'qwen2.5:0.5b', 'qwen2.5:3b']) || defaultModel || 'auto';
+    return firstPresent(['nvidia/nemotron-3.5-super-vl-120b-a12b', 'qwen2.5:1.5b', 'granite3.1-moe:3b', 'qwen2.5:0.5b', 'qwen2.5:3b']) || defaultModel || 'auto';
   }
 
   if (mode === 'QUALITY') {
-    const heavy = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5)|:(?:14|32|70|72)b/i.test(id));
+    const heavy = pool.find((id) => /^(?:kimi|claude|gpt-4|gemini-2\.5|nvidia\/nemotron-3\.5-super)|:(?:14|32|70|72)b/i.test(id));
     if (heavy) return heavy;
     if (layaSuggestion && pool.includes(layaSuggestion)) return layaSuggestion;
     return firstPresent(['qwen2.5:3b', 'granite3.1-moe:3b', 'qwen2.5:1.5b', 'deepseek-r1:1.5b']) || defaultModel || 'auto';
   }
 
-  // Default AUTO with relaxed/unset deadline: granite3.1-moe:3b (with qwen2.5:1.5b / 0.5b failover)
-  return firstPresent(['granite3.1-moe:3b', 'qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:0.5b']) || defaultModel || 'auto';
+  // Default AUTO: prefer cloud NVIDIA Nemotron Super when available, else granite3.1-moe:3b / qwen2.5:1.5b / qwen2.5:0.5b
+  return firstPresent(['nvidia/nemotron-3.5-super-vl-120b-a12b', 'granite3.1-moe:3b', 'qwen2.5:1.5b', 'qwen2.5:3b', 'qwen2.5:0.5b']) || defaultModel || 'auto';
 }
 
 async function selectExecutionCandidates({
@@ -893,15 +911,84 @@ async function selectExecutionCandidates({
   };
 
   const candidates = [buildCandidate(finalModel, true)];
-  if (mode === 'AUTO' && (!requestedModel || requestedModel === 'auto') && finalModel !== 'qwen2.5:1.5b' && finalModel !== 'qwen2.5:0.5b') {
-    const fastFailover = discoveredModels.includes('qwen2.5:1.5b')
-      ? 'qwen2.5:1.5b'
-      : (discoveredModels.includes('qwen2.5:0.5b') ? 'qwen2.5:0.5b' : null);
-    if (fastFailover) {
-      candidates.push(buildCandidate(fastFailover, false));
+  if (mode === 'AUTO' && (!requestedModel || requestedModel === 'auto')) {
+    const seen = new Set([finalModel]);
+    const failoverChain = ['qwen2.5:1.5b', 'qwen2.5:0.5b'];
+    for (const candidateModel of failoverChain) {
+      if (!seen.has(candidateModel) && discoveredModels.includes(candidateModel)) {
+        candidates.push(buildCandidate(candidateModel, false));
+        seen.add(candidateModel);
+        if (finalModel !== 'nvidia/nemotron-3.5-super-vl-120b-a12b') break;
+      }
     }
   }
   return candidates;
+}
+
+function parseApiPlatformCompletionPayload(rawData) {
+  if (rawData && typeof rawData === 'object' && !Buffer.isBuffer(rawData)) {
+    const content = String(
+      rawData?.choices?.[0]?.message?.content
+      || rawData?.choices?.[0]?.delta?.content
+      || rawData?.choices?.[0]?.text
+      || ''
+    );
+    return {
+      parsed: rawData,
+      content,
+      usage: rawData?.usage || {},
+      gateway: rawData?._gateway || null,
+    };
+  }
+
+  const rawText = Buffer.isBuffer(rawData) ? rawData.toString('utf8') : String(rawData || '');
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { parsed: null, content: '', usage: {}, gateway: null };
+  }
+
+  if (!trimmed.startsWith('data:')) {
+    try {
+      const jsonObj = JSON.parse(trimmed);
+      return parseApiPlatformCompletionPayload(jsonObj);
+    } catch (_) {
+      // Fall through to SSE frame parsing
+    }
+  }
+
+  let content = '';
+  let usage = {};
+  let gateway = null;
+  let lastParsed = null;
+
+  const lines = trimmed.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const dataPart = line.slice(5).trim();
+    if (!dataPart || dataPart === '[DONE]') continue;
+    try {
+      const frame = JSON.parse(dataPart);
+      lastParsed = frame;
+      if (frame._gateway && typeof frame._gateway === 'object') {
+        gateway = frame._gateway;
+      }
+      if (frame.usage && typeof frame.usage === 'object' && Object.keys(frame.usage).length > 0) {
+        usage = { ...usage, ...frame.usage };
+      }
+      const deltaPiece = frame?.choices?.[0]?.delta?.content;
+      const msgPiece = frame?.choices?.[0]?.message?.content;
+      if (typeof deltaPiece === 'string' && deltaPiece.length > 0) {
+        content += deltaPiece;
+      } else if (!content && typeof msgPiece === 'string' && msgPiece.length > 0) {
+        content = msgPiece;
+      }
+    } catch (_) {
+      // Ignore malformed SSE keep-alive/partial frames
+    }
+  }
+
+  return { parsed: lastParsed, content, usage, gateway };
 }
 
 async function callSingleCandidate(candidate, { systemPrompt, messages, temperature, maxTokens, timeoutMs = 45000, taskType = '', abortSignal = null }) {
@@ -1039,6 +1126,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
 
   const payload = {
     model: candidate.modelId,
+    stream: false,
     ...(upstreamProvider ? { provider: upstreamProvider } : {}),
     ...(upstreamProvider && candidate.providerAccountId ? { providerAccountId: candidate.providerAccountId } : {}),
     messages: chatMessages,
@@ -1053,13 +1141,14 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     { headers, timeout: timeoutMs, ...(abortSignal ? { signal: abortSignal } : {}) }
   );
 
-  const rawReply = String(res.data?.choices?.[0]?.message?.content || '');
+  const decoded = parseApiPlatformCompletionPayload(res.data);
+  const rawReply = decoded.content;
   const reply = sanitizeModelReply(rawReply, profile);
-  const rawUsage = res.data?.usage || {};
+  const rawUsage = decoded.usage || {};
   const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.prompt ?? 0);
   const completionTokens = Number(rawUsage.completion_tokens ?? rawUsage.completion ?? 0);
   const totalTokens = Number(rawUsage.total_tokens ?? rawUsage.total ?? (promptTokens + completionTokens));
-  const gw = res.data?._gateway || null;
+  const gw = decoded.gateway || null;
 
   return {
     reply,
@@ -1218,8 +1307,9 @@ async function executeChatCompletion({
     const rawPerCandidateTimeout = effectiveBudgetMs > 0
       ? Math.max(2500, Math.min(timeoutMs, remainingBudgetMs))
       : timeoutMs;
-    const perCandidateTimeout = (i === 0 && candidates.length > 1 && effectiveBudgetMs >= 45000)
-      ? Math.min(rawPerCandidateTimeout, Math.floor(effectiveBudgetMs * 0.60))
+    const primaryCapMs = /^nvidia\//i.test(candidate.modelId) ? 18000 : 26000;
+    const perCandidateTimeout = (i === 0 && candidates.length > 1)
+      ? Math.min(rawPerCandidateTimeout, primaryCapMs, effectiveBudgetMs > 0 ? Math.floor(effectiveBudgetMs * 0.60) : primaryCapMs)
       : rawPerCandidateTimeout;
 
     if (abortSignal?.aborted) {
@@ -1295,11 +1385,18 @@ async function executeChatCompletion({
         });
       }
 
+      const completedAttempts = [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }];
+      const modelsUsed = Array.from(new Set([
+        ...((layaDecision && (layaDecision.provider || layaDecision.decision || layaDecision.used)) ? [layaDecision.provider || 'laya'] : []),
+        ...completedAttempts.map((a) => a.modelId).filter(Boolean),
+      ]));
+
       return {
         ok: true,
         reply: res.reply,
         providerId: 'api_platform',
         modelId: candidate.modelId,
+        modelsUsed,
         routingMode: mode,
         credentialScope: candidate.credentialScope,
         latencyMs: res.latencyMs,
@@ -1317,7 +1414,7 @@ async function executeChatCompletion({
         routingPolicy: res.routingPolicy,
         layaDecision,
         gatewayMeta: res.gatewayMeta,
-        attempts: [...attempts, { providerId: 'api_platform', modelId: candidate.modelId, ok: true, latencyMs: res.latencyMs }],
+        attempts: completedAttempts,
       };
     } catch (err) {
       const errCode = String(err?.code || '').toUpperCase();
@@ -1521,6 +1618,7 @@ module.exports = {
   upsertRouterPolicy,
   getProviderCatalog,
   selectExecutionCandidates,
+  parseApiPlatformCompletionPayload,
   executeChatCompletion,
   probeProvider,
 };

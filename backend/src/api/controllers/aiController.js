@@ -431,6 +431,37 @@ async function testProviders(req, res) {
   }
 }
 
+async function getProviderModels(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ success: false, error: 'Autenticação obrigatória.' });
+  try {
+    const aiModelRouter = require('../../../services/aiModelRouter');
+    const providerId = String(req.params?.providerId || 'vps_engine').trim();
+    const agentKey = String(req.query?.agentKey || '').trim();
+    const role = String(req.auth?.role || 'user').toLowerCase();
+    const catalog = await aiModelRouter.getProviderCatalog({
+      companyId: req.authTenantId,
+      agentKey,
+      role,
+    });
+    const zaiEntry = Array.isArray(catalog?.providers)
+      ? catalog.providers.find((p) => p.id === 'zai' || p.id === 'api_platform' || p.id === providerId) || catalog.providers[0]
+      : null;
+    const rawModels = Array.isArray(zaiEntry?.models)
+      ? zaiEntry.models.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean)
+      : ['auto'];
+    const models = rawModels.includes('auto') ? rawModels : ['auto', ...rawModels];
+    return res.status(200).json({
+      success: true,
+      providerId,
+      activeModel: catalog?.routingPolicy?.defaultModel || 'auto',
+      connected: Boolean(zaiEntry?.hasCredential),
+      models,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err?.message || 'Falha ao consultar modelos do provedor.' });
+  }
+}
+
 
 async function learningDashboard(req, res) {
   return res.status(200).json(aiLearningEngine.buildDashboard(getStore(req)));
@@ -1528,6 +1559,7 @@ module.exports = {
   testReply,
   compareBehaviorReplies,
   testProviders,
+  getProviderModels,
   refinePrompt,
   analyzeUploadedMedia,
   generateFollowUpPrompt,

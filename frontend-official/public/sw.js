@@ -1,5 +1,5 @@
 // ZAI CRM PWA Service Worker
-const CACHE_NAME = "zai-pwa-v3";
+const CACHE_NAME = "zai-pwa-v5";
 const STATIC_ASSETS = [
   "/",
   "/favicon.ico",
@@ -33,6 +33,14 @@ self.addEventListener("fetch", (event) => {
 
   // Never cache API or websocket requests
   if (url.pathname.startsWith("/api") || url.pathname.startsWith("/socket.io") || event.request.method !== "GET") {
+    return;
+  }
+
+  // Never cache HTML navigations so fresh builds take effect immediately
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request, { cache: "no-store" }).catch(() => caches.match("/"))
+    );
     return;
   }
 

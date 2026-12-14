@@ -325,9 +325,9 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     expect(lucasCard.textContent).toContain("Pausado");
     expect(lucasCard.textContent).toContain("WhatsApp Online");
 
-    // Real metrics (0, never hardcoded 142 / 42.8K)
-    expect(document.querySelector('[data-testid="ai-metric-replies"]')?.textContent).toContain("0");
-    expect(document.querySelector('[data-testid="ai-metric-tokens"]')?.textContent).toContain("0");
+    // Dados hide by default until an attendant card is clicked
+    expect(document.querySelector('[data-testid="ai-metric-replies"]')).toBeNull();
+    expect(document.querySelector('[data-testid="ai-metric-tokens"]')).toBeNull();
     expect(text).not.toContain("142");
     expect(text).not.toContain("42.8K");
 
@@ -341,6 +341,14 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
 
     // Normal user cannot see Admin-only Inteligência & Memória link
     expect(text).not.toContain("Inteligência & Memória");
+
+    // Clicking an attendant card opens her metrics (still real 0)
+    await act(async () => {
+      (sofiaCard as HTMLElement).click();
+    });
+    await flush();
+    expect(document.querySelector('[data-testid="ai-metric-replies"]')?.textContent).toContain("0");
+    expect(document.querySelector('[data-testid="ai-metric-tokens"]')?.textContent).toContain("0");
   });
 
   it("queries getAIMetrics with datePreset and custom date range inputs", async () => {
@@ -360,6 +368,13 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
           </TooltipProvider>
         </MemoryRouter>,
       );
+    });
+    await flush();
+
+    // Open an attendant card first since Dados de IA starts hidden until selection
+    const sofiaCard = document.querySelector<HTMLElement>('[data-attendant-card="sofia"]')!;
+    await act(async () => {
+      sofiaCard.click();
     });
     await flush();
 
@@ -846,8 +861,18 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     expect(document.querySelector('select[aria-label^="Atendente do WhatsApp"]')).not.toBeNull();
     expect(document.querySelector('select[aria-label^="Loja do WhatsApp"]')).not.toBeNull();
 
+    // Dados hide by default until an attendant is clicked
+    expect(document.querySelector('select[aria-label="Escopo dos Dados de IA"]')).toBeNull();
+
+    const sofiaCard = document.querySelector<HTMLElement>('[data-attendant-card="sofia"]')!;
+    await act(async () => {
+      sofiaCard.click();
+    });
+    await flush();
+
     const scopeSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Escopo dos Dados de IA"]')!;
     expect(scopeSelect).not.toBeNull();
+    expect(scopeSelect.value).toBe("agent:sofia");
 
     await act(async () => {
       scopeSelect.value = "session:default";
@@ -1091,6 +1116,39 @@ describe("Attendants Clean Initial View, Real Metrics, Evolution Queue & Generic
     expect(apiMocks.saveAICredential).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: "zai", apiKey: "ap_live_123456" }),
     );
+  });
+
+  it("hides API key input and masked hints when API Platform provider is already connected for admin", async () => {
+    roleState.role = "admin";
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={["/attendants"]}>
+          <TooltipProvider>
+            <AttendantsPage />
+          </TooltipProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flush();
+
+    // Initial load hides attendant details panel ("dados hide")
+    expect(document.querySelector('[data-testid="attendant-details-panel"]')).toBeNull();
+
+    const sofiaCard = document.querySelector<HTMLElement>('[data-attendant-card="sofia"]')!;
+    await act(async () => {
+      sofiaCard.click();
+    });
+    await flush();
+
+    expect(document.querySelector('[data-testid="attendant-details-panel"]')).not.toBeNull();
+    const providersHeader = document.querySelector<HTMLElement>('[aria-controls="providers-content"]')!;
+    await act(async () => {
+      providersHeader.click();
+    });
+    await flush();
+
+    expect(document.querySelector('[data-testid="api-platform-connected-banner"]')).not.toBeNull();
+    expect(document.querySelector('input[aria-label="Chave da API Platform"]')).toBeNull();
   });
 
   it("holds fast reply to match configured 30s-40s operator cadence with countdown and recompiles if another message arrives mid-hold", async () => {

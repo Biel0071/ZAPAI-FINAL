@@ -1174,63 +1174,106 @@ Tom: ${agentTone}. Estilo: ${responseStyle}.`;
             </div>
           </div>
 
-          {/* API Key */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <Key className="h-3.5 w-3.5 text-muted-foreground" /> Chave de API ({currentProviderDef.name})
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowApiKey(!showApiKey)}
-                className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
-              >
-                {showApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                {showApiKey ? "Ocultar" : "Mostrar"}
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <Input
-                type={showApiKey ? "text" : "password"}
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={`Insira sua chave ${currentProviderDef.name} (ex: sk-...)`}
-                className="h-9 text-xs font-mono"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleTestConnection}
-                disabled={isTestingConnection}
-                className="h-9 text-xs shrink-0 gap-1.5 border-border/70"
-              >
-                <RefreshCw className={cn("h-3.5 w-3.5", isTestingConnection && "animate-spin")} />
-                {isTestingConnection ? "Testando..." : "Validar"}
-              </Button>
-            </div>
-            {connectionTestResult && (
-              <div
-                className={cn(
-                  "text-xs p-2.5 rounded-lg flex items-center gap-2",
-                  connectionTestResult.ok
-                    ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
-                    : "bg-destructive/10 text-destructive border border-destructive/30"
-                )}
-              >
-                {connectionTestResult.ok ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                )}
-                <span>
-                  {connectionTestResult.ok
-                    ? `Conexão bem-sucedida! Latência: ${connectionTestResult.responseTimeMs || 0}ms.`
-                    : connectionTestResult.error || "Falha na autenticação com o provedor."}
-                </span>
+          {/* API Key — oculta automaticamente quando o Provedor Oficial API Platform está ativo */}
+          {selectedProvider === "vps_engine" || selectedProvider === "zai" ? (
+            <div className="space-y-1.5">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-emerald-300 font-medium">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <span>Provedor conectado automaticamente para Admin (credencial protegida • Multi-Modelo)</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestConnection}
+                  disabled={isTestingConnection}
+                  className="h-8 text-xs shrink-0 gap-1.5 border-emerald-500/40 text-emerald-300"
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", isTestingConnection && "animate-spin")} />
+                  {isTestingConnection ? "Testando..." : "Validar"}
+                </Button>
               </div>
-            )}
-          </div>
+              {connectionTestResult && (
+                <div
+                  className={cn(
+                    "text-xs p-2.5 rounded-lg flex items-center gap-2",
+                    connectionTestResult.ok
+                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
+                      : "bg-destructive/10 text-destructive border border-destructive/30"
+                  )}
+                >
+                  {connectionTestResult.ok ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="font-medium">
+                    {connectionTestResult.ok
+                      ? "Conexão ativa com o motor API Platform."
+                      : connectionTestResult.error || "Falha ao validar conexão."}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <Key className="h-3.5 w-3.5 text-muted-foreground" /> Chave de API ({currentProviderDef.name})
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey(!showApiKey)}
+                  className="text-[11px] text-muted-foreground hover:text-foreground flex items-center gap-1"
+                >
+                  {showApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  {showApiKey ? "Ocultar" : "Mostrar"}
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  type={showApiKey ? "text" : "password"}
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={`Insira sua chave ${currentProviderDef.name} (ex: sk-...)`}
+                  className="h-9 text-xs font-mono"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestConnection}
+                  disabled={isTestingConnection}
+                  className="h-9 text-xs shrink-0 gap-1.5 border-border/70"
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", isTestingConnection && "animate-spin")} />
+                  {isTestingConnection ? "Testando..." : "Validar"}
+                </Button>
+              </div>
+              {connectionTestResult && (
+                <div
+                  className={cn(
+                    "text-xs p-2.5 rounded-lg flex items-center gap-2",
+                    connectionTestResult.ok
+                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/30"
+                      : "bg-destructive/10 text-destructive border border-destructive/30"
+                  )}
+                >
+                  {connectionTestResult.ok ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>
+                    {connectionTestResult.ok
+                      ? `Conexão bem-sucedida! Latência: ${connectionTestResult.responseTimeMs || 0}ms.`
+                      : connectionTestResult.error || "Falha na autenticação com o provedor."}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Sliders de Temperatura & Delay */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border/30">

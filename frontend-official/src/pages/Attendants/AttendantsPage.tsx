@@ -766,6 +766,7 @@ export default function AttendantsPage() {
         await apiService.updateAIAgent(previewAgent.key, {
           personality: updatedPrompt,
           prompt: updatedPrompt,
+          absorbedInstruction: instructionText,
         });
       }
 
@@ -1413,6 +1414,9 @@ export default function AttendantsPage() {
     setPreviewAgent(agent);
     setIsConfigPanelOpen(true);
     setCollapsedCards({ ...ALL_COLLAPSED_CARDS });
+    if (agent?.key) {
+      setMetricsScopeFilter(`agent:${agent.key}`);
+    }
   }, []);
 
   const closeAgentConfig = useCallback(() => {
@@ -1464,7 +1468,7 @@ export default function AttendantsPage() {
   const [agentPrompt, setAgentPrompt] = useState<string>("Atenda com clareza e acolhimento. Use apenas fatos comerciais confirmados no perfil da loja; quando faltar informação, peça confirmação ou encaminhe para uma pessoa.");
   const [promptTemplates, setPromptTemplates] = useState<any[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>("vps_engine");
-  const [selectedModel, setSelectedModel] = useState<string>("qwen2.5:3b");
+  const [selectedModel, setSelectedModel] = useState<string>("auto");
   const [credentialScope, setCredentialScope] = useState<"company" | "agent">("company");
   const [apiKey, setApiKey] = useState<string>("");
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
@@ -1817,7 +1821,7 @@ export default function AttendantsPage() {
     const catalogIds = Array.isArray(activeCatalogProvider?.models)
       ? activeCatalogProvider.models.map((m: any) => m.id).filter(Boolean)
       : [];
-    return Array.from(new Set([...catalogIds, ...currentProviderDef.models]));
+    return Array.from(new Set(["auto", ...catalogIds, ...currentProviderDef.models]));
   }, [isAdmin, activeCatalogProvider, currentProviderDef]);
 
   const handleSaveAll = async () => {
@@ -2055,6 +2059,7 @@ export default function AttendantsPage() {
         providerId: "zai",
         model: selectedModel,
         history: historyPayload,
+        timeoutMs: 55000,
         targetMaxLatencyMs: Number(responseDelayMaxSec) > 0 ? Number(responseDelayMaxSec) * 1000 : 25000,
         clientSessionId: sandboxClientSessionIdRef.current,
       });
@@ -3709,53 +3714,67 @@ export default function AttendantsPage() {
           </div>
         </div>
 
-        {/* Model Router Mode Selector */}
-        <div className="p-3 rounded-xl border border-border/60 bg-background/50 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-foreground">Modo do Model Router</span>
+        {/* Model Router Mode Selector (Admin) */}
+        {isAdmin ? (
+          <div className="p-3 rounded-xl border border-border/60 bg-background/50 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-foreground">Modo do Model Router</span>
+              <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/40 text-emerald-300 bg-emerald-500/10">
+                {routingMode}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+              {ROUTING_MODE_OPTIONS.map((rm) => {
+                const isSelected = routingMode === rm.id;
+                return (
+                  <button
+                    key={rm.id}
+                    type="button"
+                    data-routing-mode={rm.id}
+                    onClick={() => setRoutingMode(rm.id)}
+                    title={rm.desc}
+                    className={cn(
+                      "p-2 rounded-xl border text-left transition-all cursor-pointer",
+                      isSelected
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
+                        : "border-border/60 bg-card/50 text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <div className="text-[11px] font-bold font-mono">{rm.label}</div>
+                    <div className="text-[9px] text-muted-foreground line-clamp-2 leading-tight mt-0.5">{rm.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="p-3 rounded-xl border border-border/60 bg-background/50 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-muted-foreground">
+              Roteamento multi-modelo automático definido pelo Administrador
+            </span>
             <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/40 text-emerald-300 bg-emerald-500/10">
-              {routingMode}
+              AUTO
             </Badge>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-            {ROUTING_MODE_OPTIONS.map((rm) => {
-              const isSelected = routingMode === rm.id;
-              return (
-                <button
-                  key={rm.id}
-                  type="button"
-                  data-routing-mode={rm.id}
-                  onClick={() => setRoutingMode(rm.id)}
-                  title={rm.desc}
-                  className={cn(
-                    "p-2 rounded-xl border text-left transition-all cursor-pointer",
-                    isSelected
-                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
-                      : "border-border/60 bg-card/50 text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <div className="text-[11px] font-bold font-mono">{rm.label}</div>
-                  <div className="text-[9px] text-muted-foreground line-clamp-2 leading-tight mt-0.5">{rm.desc}</div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        )}
 
         {/* Status da API Platform */}
         {hasApiPlatformKey ? (
-          <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div
+            data-testid="api-platform-connected-banner"
+            className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+          >
             <div className="flex items-center gap-2.5">
               <div className="p-2 rounded-lg bg-emerald-500/20 text-emerald-300 shrink-0">
                 <CheckCircle2 className="h-4 w-4" />
               </div>
               <div>
                 <div className="text-xs font-bold text-emerald-300 flex items-center gap-2 flex-wrap">
-                  <span>API Platform Ativa (Chat, Transcrição e Áudio)</span>
-                  <Badge className="bg-emerald-500 text-black text-[9px] font-bold px-1.5 py-0">ATIVA</Badge>
+                  <span>Provedor Conectado automaticamente para Admin</span>
+                  <Badge className="bg-emerald-500 text-black text-[9px] font-bold px-1.5 py-0">CONECTADO • MULTI-MODELO</Badge>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Motor oficial autenticado via chave criptografada no cofre AES-256.
+                  Motor oficial autenticado com seleção automática do melhor modelo e colaboração entre modelos ativa (credencial protegida no servidor).
                   {activeCatalogProvider?.models?.length ? ` • ${activeCatalogProvider.models.filter((m: any) => m.available).length} modelo(s) disponível(is)` : ""}
                 </p>
               </div>
@@ -3783,7 +3802,7 @@ export default function AttendantsPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className={cn("grid grid-cols-1 gap-3", !hasApiPlatformKey && isAdmin ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2")}>
           {/* Provider Select */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-foreground">Provedor Motor</label>
@@ -3835,7 +3854,7 @@ export default function AttendantsPage() {
               <SelectContent>
                 {availableModels.map((m) => (
                   <SelectItem key={m} value={m} className="text-xs">
-                    {m === "auto" ? "auto (Roteamento API Platform)" : m}
+                    {m === "auto" ? "auto (Seleção Automática & Multi-Modelo)" : m}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -3847,98 +3866,72 @@ export default function AttendantsPage() {
             )}
           </div>
 
-          {/* Encrypted Vault Key Input with Company/Agent Scope */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-foreground flex items-center gap-1">
-                <Lock className="h-3 w-3 text-emerald-400" />
-                <span>Chave da API Platform (Cofre AES-256)</span>
-              </label>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setCredentialScope("company")}
-                  className={cn(
-                    "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
-                    credentialScope === "company" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
-                  )}
-                >
-                  Empresa
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCredentialScope("agent")}
-                  className={cn(
-                    "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
-                    credentialScope === "agent" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
-                  )}
-                >
-                  Atendente
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex-1">
-                <Input
-                  ref={apiKeyInputRef}
-                  type={showApiKey ? "text" : "password"}
-                  placeholder="ap_..."
-                  aria-label="Chave da API Platform"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  autoComplete="new-password"
-                  className="h-10 rounded-xl bg-background/70 border-border/70 text-xs pr-9"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKey(!showApiKey)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-              {apiKey.trim() && (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleSaveCredentialOnly}
-                  disabled={isSavingCredential}
-                  className="h-10 px-3 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
-                >
-                  {isSavingCredential ? "..." : "Salvar"}
-                </Button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Active Masked Vault Credentials for Selected Provider */}
-        {matchingCredentials.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {matchingCredentials.map((cred: any) => (
-              <div
-                key={cred.id}
-                className="flex items-center gap-2 px-2.5 py-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-[11px]"
-              >
-                <Key className="h-3 w-3 text-emerald-400" />
-                <span className="font-mono text-foreground">{cred.key_hint || "••••"}</span>
-                <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-border/70">
-                  {cred.scope === "agent" ? `Atendente: ${cred.agent_key}` : cred.scope === "master" ? "Master" : "Empresa"}
-                </Badge>
-                {cred.scope !== "master" && (
+          {/* Encrypted Vault Key Input (somente Admin quando não há credencial conectada) */}
+          {!hasApiPlatformKey && isAdmin && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-foreground flex items-center gap-1">
+                  <Lock className="h-3 w-3 text-emerald-400" />
+                  <span>Chave da API Platform (Cofre AES-256)</span>
+                </label>
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => void handleRevokeSavedCredential(cred.id)}
-                    className="text-muted-foreground hover:text-destructive cursor-pointer ml-1"
-                    title="Revogar credencial"
+                    onClick={() => setCredentialScope("company")}
+                    className={cn(
+                      "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
+                      credentialScope === "company" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
+                    )}
                   >
-                    <Trash2 className="h-3 w-3" />
+                    Empresa
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setCredentialScope("agent")}
+                    className={cn(
+                      "px-1.5 py-0.5 rounded text-[9px] font-mono cursor-pointer",
+                      credentialScope === "agent" ? "bg-emerald-500/20 text-emerald-300" : "text-muted-foreground"
+                    )}
+                  >
+                    Atendente
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <Input
+                    ref={apiKeyInputRef}
+                    type={showApiKey ? "text" : "password"}
+                    placeholder="ap_..."
+                    aria-label="Chave da API Platform"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    autoComplete="new-password"
+                    className="h-10 rounded-xl bg-background/70 border-border/70 text-xs pr-9"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey(!showApiKey)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {showApiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                {apiKey.trim() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleSaveCredentialOnly}
+                    disabled={isSavingCredential}
+                    className="h-10 px-3 rounded-xl text-xs bg-emerald-600 hover:bg-emerald-500 text-white shrink-0 cursor-pointer"
+                  >
+                    {isSavingCredential ? "..." : "Salvar"}
+                  </Button>
                 )}
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
 
         {/* Test Connection Button & Result */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/40">
@@ -4303,9 +4296,9 @@ export default function AttendantsPage() {
                         </span>
                       )}
 
-                      {/* Effective Provider & Model */}
+                      {/* Effective Provider & Multi-Model */}
                       <span className="flex items-center gap-1 text-cyan-300 bg-cyan-500/10 px-1.5 py-0.5 rounded-md hidden sm:inline-flex">
-                        ⚡ {msg.metrics.provider} ({msg.metrics.model})
+                        ⚡ {msg.metrics.provider} ({Array.isArray(msg.metrics.telemetry?.modelsUsed) && msg.metrics.telemetry.modelsUsed.length > 1 ? msg.metrics.telemetry.modelsUsed.join(" + ") : msg.metrics.model})
                       </span>
 
                       {/* Execution ID */}
@@ -4698,225 +4691,6 @@ export default function AttendantsPage() {
               <span className="text-xs sm:text-sm font-bold block leading-tight truncate w-full">Novo Atendente</span>
               <span className="text-[10px] text-muted-foreground block truncate w-full mt-0.5">Adicionar funcionário</span>
             </button>
-          </div>
-
-          {/* Dados de IA + Filtro Personalizado de Data */}
-          <div className="pt-2 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Dados de IA</span>
-                {previewAgent && (
-                  <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-300 bg-emerald-500/10">
-                    {previewAgent.name}
-                  </Badge>
-                )}
-                {isAdmin && (
-                  <select
-                    aria-label="Escopo dos Dados de IA"
-                    value={metricsScopeFilter}
-                    onChange={(e) => setMetricsScopeFilter(e.target.value)}
-                    className="h-7 rounded-lg border border-border bg-background/80 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
-                  >
-                    <option value="all">Todos</option>
-                    {sessions.map((sess: any) => {
-                      const sid = sess.sessionId || sess.id;
-                      const label = sess.sessionName || sess.name || sid;
-                      const phone = sess.phone_number || sess.phone;
-                      return (
-                        <option key={`session:${sid}`} value={`session:${sid}`}>
-                          WhatsApp: {label}{phone ? ` (${phone})` : ""}
-                        </option>
-                      );
-                    })}
-                    {agents.map((ag: any) => (
-                      <option key={`agent:${ag.key}`} value={`agent:${ag.key}`}>
-                        Atendente: {ag.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtro de período dos Dados de IA">
-                <div className="flex items-center gap-0.5 rounded-xl border border-border bg-background/60 p-1">
-                  {([
-                    { id: "today", label: "Hoje" },
-                    { id: "7d", label: "7D" },
-                    { id: "30d", label: "30D" },
-                    { id: "all", label: "Geral" },
-                  ] as const).map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-metrics-preset={preset.id}
-                      onClick={() => setMetricsDatePreset(preset.id)}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                        metricsDatePreset === preset.id
-                          ? "bg-emerald-600 text-white shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    data-metrics-preset="custom"
-                    onClick={() => setMetricsDatePreset((prev) => (prev === "custom" ? "today" : "custom"))}
-                    className={cn(
-                      "flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                      metricsDatePreset === "custom"
-                        ? "bg-emerald-600 text-white shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <Calendar className="h-3 w-3" />
-                    <span>Personalizado</span>
-                  </button>
-                </div>
-
-                {metricsDatePreset === "custom" && (
-                  <div className="flex items-center gap-1.5 rounded-xl border border-border bg-background/60 p-1">
-                    <input
-                      aria-label="Data inicial"
-                      type="date"
-                      value={metricsStartDate}
-                      onChange={(e) => setMetricsStartDate(e.target.value)}
-                      className="h-7 rounded-lg border-none bg-transparent px-2 text-xs text-foreground outline-none"
-                    />
-                    <span className="text-xs text-muted-foreground">até</span>
-                    <input
-                      aria-label="Data final"
-                      type="date"
-                      value={metricsEndDate}
-                      onChange={(e) => setMetricsEndDate(e.target.value)}
-                      className="h-7 rounded-lg border-none bg-transparent px-2 text-xs text-foreground outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {(() => {
-              const resolvedMetrics = (sessionMetrics as any)?.data || sessionMetrics;
-              const repliesInPeriod = resolvedMetrics
-                ? Number(
-                    resolvedMetrics.repliesInPeriod ??
-                    resolvedMetrics.repliesCount ??
-                    resolvedMetrics.aiResponsesToday ??
-                    resolvedMetrics.messagesToday ??
-                    0,
-                  )
-                : 0;
-              const tokensInPeriod = resolvedMetrics
-                ? Number(
-                    resolvedMetrics.tokensInPeriod ??
-                    resolvedMetrics.totalTokens ??
-                    resolvedMetrics.tokensToday ??
-                    0,
-                  )
-                : 0;
-              const providerBadgeLabel = resolvedMetrics?.providerLabel || "ZAI VPS";
-              const periodSuffix =
-                metricsDatePreset === "today"
-                  ? "hoje"
-                  : metricsDatePreset === "7d"
-                  ? "(7D)"
-                  : metricsDatePreset === "30d"
-                  ? "(30D)"
-                  : metricsDatePreset === "all"
-                  ? "(Geral)"
-                  : "(Período)";
-
-              return (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div data-testid="ai-metric-replies" className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
-                    <div>
-                      <span className="text-xs text-muted-foreground font-medium block">
-                        Respostas IA {periodSuffix}
-                      </span>
-                      <span className="text-2xl font-bold font-display text-foreground tracking-tight mt-0.5 block">
-                        {isLoadingMetrics && !resolvedMetrics ? "…" : repliesInPeriod.toLocaleString("pt-BR")}
-                      </span>
-                    </div>
-                    <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                      <ChatCircleText weight="fill" className="h-5 w-5" />
-                    </div>
-                  </div>
-
-                  <div data-testid="ai-metric-tokens" className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs text-muted-foreground font-medium">Tokens {periodSuffix}</span>
-                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold font-mono">
-                          {providerBadgeLabel}
-                        </span>
-                      </div>
-                      <span className="text-2xl font-bold font-display text-emerald-400 tracking-tight mt-0.5 block">
-                        {isLoadingMetrics && !resolvedMetrics ? "…" : formatTokens(tokensInPeriod)}
-                      </span>
-                    </div>
-                    <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
-                      <Sparkle weight="fill" className="h-5 w-5" />
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-
-          {/* Compact Collapsible Daily Evolution Questions Queue (User + Admin) */}
-          <div className="rounded-2xl border border-border/60 bg-card/40 overflow-hidden">
-            <button
-              type="button"
-              aria-expanded={isEvolutionQueueOpen}
-              onClick={() => setIsEvolutionQueueOpen((prev) => !prev)}
-              className="w-full px-4 py-3 text-left flex items-center justify-between gap-2 hover:bg-card/70 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <HelpCircle className="h-4 w-4 text-amber-400 shrink-0" />
-                <span className="text-sm font-semibold text-foreground truncate">
-                  Fila de Perguntas Sem Resposta
-                </span>
-                <span className="hidden sm:inline text-xs text-muted-foreground">
-                  • Evolução do Agente
-                </span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    "text-[10px] font-mono",
-                    pendingQuestionsCount > 0
-                      ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-                  )}
-                >
-                  {pendingQuestionsCount} {pendingQuestionsCount === 1 ? "pendente" : "pendentes"}
-                </Badge>
-                {isEvolutionQueueOpen ? (
-                  <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                )}
-              </div>
-            </button>
-
-            {isEvolutionQueueOpen && (
-              <div className="p-3 pt-0 border-t border-border/40">
-                <EvolutionQuestionsQueuePanel
-                  agentKey={previewAgent?.key || "all"}
-                  agentName={previewAgent?.name}
-                  compact
-                  refreshSignal={evolutionRefreshTick}
-                  onPendingCountChange={setPendingQuestionsCount}
-                  onEventResolved={() => {
-                    setEvolutionRefreshTick((t) => t + 1);
-                  }}
-                />
-              </div>
-            )}
           </div>
 
           {/* Unified Link Management Panel */}
@@ -5413,7 +5187,224 @@ export default function AttendantsPage() {
           <>
             {/* UNIFIED ATENDENTE & CONFIGURAÇÃO WORKSPACE */}
             {isConfigPanelOpen && previewAgent ? (
-              <div className="space-y-4">
+              <div data-testid="attendant-details-panel" className="space-y-4">
+                {/* Dados & Evolução da Atendente Selecionada (visíveis ao clicar na atendente) */}
+                <div className="p-4 rounded-2xl border border-emerald-500/25 bg-card/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Dados de IA</span>
+                      <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-300 bg-emerald-500/10">
+                        {previewAgent.name}
+                      </Badge>
+                      {isAdmin && (
+                        <select
+                          aria-label="Escopo dos Dados de IA"
+                          value={metricsScopeFilter}
+                          onChange={(e) => setMetricsScopeFilter(e.target.value)}
+                          className="h-7 rounded-lg border border-border bg-background/80 px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                        >
+                          <option value="all">Todos</option>
+                          {sessions.map((sess: any) => {
+                            const sid = sess.sessionId || sess.id;
+                            const label = sess.sessionName || sess.name || sid;
+                            const phone = sess.phone_number || sess.phone;
+                            return (
+                              <option key={`session:${sid}`} value={`session:${sid}`}>
+                                WhatsApp: {label}{phone ? ` (${phone})` : ""}
+                              </option>
+                            );
+                          })}
+                          {agents.map((ag: any) => (
+                            <option key={`agent:${ag.key}`} value={`agent:${ag.key}`}>
+                              Atendente: {ag.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtro de período dos Dados de IA">
+                      <div className="flex items-center gap-0.5 rounded-xl border border-border bg-background/60 p-1">
+                        {([
+                          { id: "today", label: "Hoje" },
+                          { id: "7d", label: "7D" },
+                          { id: "30d", label: "30D" },
+                          { id: "all", label: "Geral" },
+                        ] as const).map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-metrics-preset={preset.id}
+                            onClick={() => setMetricsDatePreset(preset.id)}
+                            className={cn(
+                              "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                              metricsDatePreset === preset.id
+                                ? "bg-emerald-600 text-white shadow-xs"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          data-metrics-preset="custom"
+                          onClick={() => setMetricsDatePreset((prev) => (prev === "custom" ? "today" : "custom"))}
+                          className={cn(
+                            "flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                            metricsDatePreset === "custom"
+                              ? "bg-emerald-600 text-white shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <Calendar className="h-3 w-3" />
+                          <span>Personalizado</span>
+                        </button>
+                      </div>
+
+                      {metricsDatePreset === "custom" && (
+                        <div className="flex items-center gap-1.5 rounded-xl border border-border bg-background/60 p-1">
+                          <input
+                            aria-label="Data inicial"
+                            type="date"
+                            value={metricsStartDate}
+                            onChange={(e) => setMetricsStartDate(e.target.value)}
+                            className="h-7 rounded-lg border-none bg-transparent px-2 text-xs text-foreground outline-none"
+                          />
+                          <span className="text-xs text-muted-foreground">até</span>
+                          <input
+                            aria-label="Data final"
+                            type="date"
+                            value={metricsEndDate}
+                            onChange={(e) => setMetricsEndDate(e.target.value)}
+                            className="h-7 rounded-lg border-none bg-transparent px-2 text-xs text-foreground outline-none"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const resolvedMetrics = (sessionMetrics as any)?.data || sessionMetrics;
+                    const repliesInPeriod = resolvedMetrics
+                      ? Number(
+                          resolvedMetrics.repliesInPeriod ??
+                          resolvedMetrics.repliesCount ??
+                          resolvedMetrics.aiResponsesToday ??
+                          resolvedMetrics.messagesToday ??
+                          0,
+                        )
+                      : 0;
+                    const tokensInPeriod = resolvedMetrics
+                      ? Number(
+                          resolvedMetrics.tokensInPeriod ??
+                          resolvedMetrics.totalTokens ??
+                          resolvedMetrics.tokensToday ??
+                          0,
+                        )
+                      : 0;
+                    const providerBadgeLabel = resolvedMetrics?.providerLabel || "API Platform";
+                    const periodSuffix =
+                      metricsDatePreset === "today"
+                        ? "hoje"
+                        : metricsDatePreset === "7d"
+                        ? "(7D)"
+                        : metricsDatePreset === "30d"
+                        ? "(30D)"
+                        : metricsDatePreset === "all"
+                        ? "(Geral)"
+                        : "(Período)";
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div data-testid="ai-metric-replies" className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
+                          <div>
+                            <span className="text-xs text-muted-foreground font-medium block">
+                              Respostas IA {periodSuffix}
+                            </span>
+                            <span className="text-2xl font-bold font-display text-foreground tracking-tight mt-0.5 block">
+                              {isLoadingMetrics && !resolvedMetrics ? "…" : repliesInPeriod.toLocaleString("pt-BR")}
+                            </span>
+                          </div>
+                          <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                            <ChatCircleText weight="fill" className="h-5 w-5" />
+                          </div>
+                        </div>
+
+                        <div data-testid="ai-metric-tokens" className="p-3.5 sm:p-4 rounded-2xl border border-border/70 bg-card/60 flex items-center justify-between shadow-xs">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs text-muted-foreground font-medium">Tokens {periodSuffix}</span>
+                              <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold font-mono">
+                                {providerBadgeLabel}
+                              </span>
+                            </div>
+                            <span className="text-2xl font-bold font-display text-emerald-400 tracking-tight mt-0.5 block">
+                              {isLoadingMetrics && !resolvedMetrics ? "…" : formatTokens(tokensInPeriod)}
+                            </span>
+                          </div>
+                          <div className="h-10 w-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                            <Sparkle weight="fill" className="h-5 w-5" />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Fila de Perguntas Sem Resposta da Atendente */}
+                  <div className="rounded-2xl border border-border/60 bg-card/40 overflow-hidden">
+                    <button
+                      type="button"
+                      aria-expanded={isEvolutionQueueOpen}
+                      onClick={() => setIsEvolutionQueueOpen((prev) => !prev)}
+                      className="w-full px-4 py-3 text-left flex items-center justify-between gap-2 hover:bg-card/70 transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <HelpCircle className="h-4 w-4 text-amber-400 shrink-0" />
+                        <span className="text-sm font-semibold text-foreground truncate">
+                          Fila de Perguntas Sem Resposta
+                        </span>
+                        <span className="hidden sm:inline text-xs text-muted-foreground">
+                          • Evolução de {previewAgent.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[10px] font-mono",
+                            pendingQuestionsCount > 0
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+                          )}
+                        >
+                          {pendingQuestionsCount} {pendingQuestionsCount === 1 ? "pendente" : "pendentes"}
+                        </Badge>
+                        {isEvolutionQueueOpen ? (
+                          <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isEvolutionQueueOpen && (
+                      <div className="p-3 pt-0 border-t border-border/40">
+                        <EvolutionQuestionsQueuePanel
+                          agentKey={previewAgent?.key || "all"}
+                          agentName={previewAgent?.name}
+                          compact
+                          refreshSignal={evolutionRefreshTick}
+                          onPendingCountChange={setPendingQuestionsCount}
+                          onEventResolved={() => {
+                            setEvolutionRefreshTick((t) => t + 1);
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 {/* RENDER CONTENT BASED ON VIEW MODE */}
                 {viewMode === "steps" ? (
                   /* 6-STEP GUIDED WORKFLOW */

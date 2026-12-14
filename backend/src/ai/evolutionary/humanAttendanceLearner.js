@@ -208,7 +208,7 @@ class HumanAttendanceLearner {
             SELECT 1
             FROM ai_experience_events prior
             WHERE prior.company_id = c.company_id
-              AND prior.conversation_id = c.id
+              AND prior.conversation_id = c.id::text
               AND (
                 COALESCE(prior.metadata->>'provenance', '') = 'manual_attendance'
                 OR prior.strategy_applied IN ('human_operator_reference', 'human_operator_golden_sample')

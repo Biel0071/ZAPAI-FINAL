@@ -748,8 +748,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const rulesTriggered = matchedAgent?.rules || 'Diretrizes oficiais do atendente e catálogo';
 
   const simpleFastTurn = !compactComparator && isSimpleFastMessage(message, { catalogPricing });
-  const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 85000, 10000), 90000);
-  const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 85000, 15000), 90000);
+  const resolvedTestTimeout = Math.min(Math.max(Number(timeoutMs) || 45000, 10000), 55000);
+  const resolvedTotalBudget = Math.min(Math.max(Number(timeoutMs) || 45000, 15000), 55000);
   const routerExec = await aiModelRouter.executeChatCompletion({
     companyId: resolvedCompanyId,
     agentKey: finalAgent?.key || agentKey || '',
@@ -810,6 +810,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     provider: effectiveProvider,
     providerDisplayName: 'API Platform',
     model: effectiveModel,
+    modelsUsed: Array.isArray(routerExec.modelsUsed) && routerExec.modelsUsed.length > 0 ? routerExec.modelsUsed : [effectiveModel],
+    coModelsActive: Array.isArray(routerExec.modelsUsed) && routerExec.modelsUsed.filter((m) => m !== 'laya').length > 1,
     originalProvider: requestedProviderId || 'auto',
     inputTokens: routerExec.promptTokens || 0,
     outputTokens: routerExec.completionTokens || 0,

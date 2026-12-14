@@ -198,8 +198,10 @@ describe("Unified Attendants & Assistente ZAI Integration Tests", () => {
     const empty = document.querySelector('[data-attendant-card="empty"]');
     expect(empty?.textContent).toContain("Sem WhatsApp");
     expect(empty?.textContent).not.toMatch(/127|18s|96%/);
-    const zero = document.querySelector('[data-attendant-card="zero"]');
+    const zero = document.querySelector('[data-attendant-card="zero"]') as HTMLElement;
     expect(zero?.textContent).not.toMatch(/127|18s|96%|0s|0%/);
+    expect(document.querySelector('[data-testid="ai-metric-replies"]')).toBeNull();
+    await act(async () => { zero.click(); });
     expect(document.querySelector('[data-testid="ai-metric-replies"]')?.textContent).toContain("0");
   });
 

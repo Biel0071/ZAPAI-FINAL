@@ -2197,6 +2197,7 @@ export const apiService = {
       responseStyle?: string;
       history?: any[];
       maxWords?: number;
+      timeoutMs?: number;
       targetMaxLatencyMs?: number;
       clientSessionId?: string;
     }) => {
@@ -2209,7 +2210,7 @@ export const apiService = {
         endpoint: "/ai/test",
         method: "POST",
         body: payload,
-        timeoutMs: 90_000,
+        timeoutMs: Math.min(Math.max(Number(payload?.timeoutMs) || 55_000, 15_000), 65_000),
         signal: controller.signal,
       }).finally(() => {
         if (activeTestController === controller) {

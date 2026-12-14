@@ -117,13 +117,16 @@ async function consolidateLidConversations(companyId = 'default') {
 
             // Move runtime states
             try {
-              await query(`
-                DELETE FROM conversation_runtime_states 
-                WHERE conversation_id = $1 AND EXISTS (
-                  SELECT 1 FROM conversation_runtime_states WHERE conversation_id = $2
-                )
-              `, [dupConv.id, keeperConvId]);
-              await query(`UPDATE conversation_runtime_states SET conversation_id = $1 WHERE conversation_id = $2`, [keeperConvId, dupConv.id]);
+              const runtimeTblCheck = await query(`SELECT to_regclass('public.conversation_runtime_states') AS tbl`);
+              if (runtimeTblCheck.rows?.[0]?.tbl) {
+                await query(`
+                  DELETE FROM conversation_runtime_states 
+                  WHERE conversation_id = $1 AND EXISTS (
+                    SELECT 1 FROM conversation_runtime_states WHERE conversation_id = $2
+                  )
+                `, [dupConv.id, keeperConvId]);
+                await query(`UPDATE conversation_runtime_states SET conversation_id = $1 WHERE conversation_id = $2`, [keeperConvId, dupConv.id]);
+              }
             } catch (err) {
               if (err.code !== '42P01') throw err;
             }
