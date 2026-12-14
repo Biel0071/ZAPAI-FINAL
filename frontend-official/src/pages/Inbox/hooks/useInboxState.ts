@@ -1978,6 +1978,8 @@ export function useInboxState() {
 
     const observer = new IntersectionObserver(
       (entries) => {
+        if (viewport.scrollHeight <= viewport.clientHeight + 40) return;
+        if (lastScrolledConvRef.current !== String(selectedConversation.id)) return;
         if (entries.some((entry) => entry.isIntersecting)) {
           void handleLoadOlderMessages();
         }
