@@ -49,7 +49,8 @@ test('nvidia nemotron profile and upstream provider resolution prevent empty tru
   assert.equal(router.resolveApiPlatformUpstreamProvider('nvidia/nemotron-3.5-super-vl-120b-a12b'), 'nvidia');
   const profile = router.resolveModelParameterProfile('nvidia/nemotron-3.5-super-vl-120b-a12b');
   assert.equal(profile.family, 'nvidia-nemotron');
-  assert.ok(profile.minMaxTokens >= 700);
+  assert.ok(profile.minMaxTokens >= 2048);
+  assert.equal(profile.disableThinkingKwargs, true);
 });
 
 test('executeChatCompletion collaborates across LAYA + NVIDIA cloud + local Ollama failover and reports modelsUsed', async () => {
@@ -85,7 +86,13 @@ test('executeChatCompletion collaborates across LAYA + NVIDIA cloud + local Olla
       };
     }
     if (String(url).includes('/chat/completions')) {
-      postCalls.push({ model: body.model, stream: body.stream, provider: body.provider, providerAccountId: body.providerAccountId });
+      postCalls.push({
+        model: body.model,
+        stream: body.stream,
+        provider: body.provider,
+        providerAccountId: body.providerAccountId,
+        chat_template_kwargs: body.chat_template_kwargs,
+      });
       if (body.model === 'nvidia/nemotron-3.5-super-vl-120b-a12b') {
         const err = new Error('Nvidia upstream busy');
         err.response = { status: 503, data: { message: 'busy' } };
@@ -132,6 +139,7 @@ test('executeChatCompletion collaborates across LAYA + NVIDIA cloud + local Olla
         assert.equal(postCalls[0].stream, false);
         assert.equal(postCalls[0].provider, 'nvidia');
         assert.equal(postCalls[0].providerAccountId, 'acc_nv');
+        assert.deepEqual(postCalls[0].chat_template_kwargs, { enable_thinking: false });
         assert.equal(postCalls[1].model, 'qwen2.5:1.5b');
         assert.equal(exec.modelId, 'qwen2.5:1.5b');
         assert.deepEqual(exec.modelsUsed, [

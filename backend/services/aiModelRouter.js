@@ -163,10 +163,11 @@ const MODEL_PARAMETER_PROFILES = Object.freeze({
     minTemp: 0.0,
     maxTemp: 1.0,
     topP: 0.9,
-    minMaxTokens: 700,
+    minMaxTokens: 2048,
     maxTokensCap: 4096,
     stripThinking: true,
-    suppressThinkingHint: false,
+    suppressThinkingHint: true,
+    disableThinkingKwargs: true,
     routingPolicy: 'quality',
   },
 });
@@ -1052,13 +1053,16 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     throw new Error(`Endpoint não configurado para o provedor ${candidate.providerId}`);
   }
 
-  const effectiveSystemContent = profile.suppressThinkingHint
-    ? `${String(systemPrompt || '').trim()}\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.`.trim()
+  const noThinkSuffix = profile.disableThinkingKwargs
+    ? '\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.\n/no_think'
+    : (profile.suppressThinkingHint ? '\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.' : '');
+  const effectiveSystemContent = noThinkSuffix
+    ? `${String(systemPrompt || '').trim()}${noThinkSuffix}`.trim()
     : systemPrompt;
 
   const chatMessages = messages?.[0]?.role === 'system'
-    ? (profile.suppressThinkingHint
-        ? [{ ...messages[0], content: `${String(messages[0].content || '').trim()}\nResponda de forma direta ao cliente sem exibir raciocínio interno ou tags <think>.` }, ...messages.slice(1)]
+    ? (noThinkSuffix
+        ? [{ ...messages[0], content: `${String(messages[0].content || '').trim()}${noThinkSuffix}` }, ...messages.slice(1)]
         : messages)
     : [{ role: 'system', content: effectiveSystemContent }, ...(messages || [])];
 
@@ -1133,6 +1137,7 @@ async function callSingleCandidate(candidate, { systemPrompt, messages, temperat
     ...(modelMeta.supportsTemperature ? { temperature: safeTemp } : {}),
     top_p: safeTopP,
     max_tokens: safeMaxTokens,
+    ...(profile.disableThinkingKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
   };
 
   const res = await axios.post(
@@ -1307,7 +1312,7 @@ async function executeChatCompletion({
     const rawPerCandidateTimeout = effectiveBudgetMs > 0
       ? Math.max(2500, Math.min(timeoutMs, remainingBudgetMs))
       : timeoutMs;
-    const primaryCapMs = /^nvidia\//i.test(candidate.modelId) ? 18000 : 26000;
+    const primaryCapMs = /^nvidia\//i.test(candidate.modelId) ? 24000 : 26000;
     const perCandidateTimeout = (i === 0 && candidates.length > 1)
       ? Math.min(rawPerCandidateTimeout, primaryCapMs, effectiveBudgetMs > 0 ? Math.floor(effectiveBudgetMs * 0.60) : primaryCapMs)
       : rawPerCandidateTimeout;
@@ -1344,7 +1349,8 @@ async function executeChatCompletion({
       const retryRemainingMs = effectiveBudgetMs > 0
         ? effectiveBudgetMs - (Date.now() - routerStartedAt)
         : timeoutMs;
-      if (!abortSignal?.aborted && (!res.reply || isGenericL2CacheGreeting) && retryRemainingMs > 5000) {
+      const shouldRetrySameCandidate = isGenericL2CacheGreeting || (!res.reply && i === candidates.length - 1);
+      if (!abortSignal?.aborted && shouldRetrySameCandidate && retryRemainingMs > 5000) {
         const retryProfile = resolveModelParameterProfile(candidate.modelId, layaDecision?.decision || '');
         const bumpedTemp = isGenericL2CacheGreeting
           ? Number(Math.min(retryProfile.maxTemp ?? 1.0, Math.max(retryProfile.minTemp ?? 0, (res.effectiveTemperature ?? 0.35) + 0.01)).toFixed(2))
