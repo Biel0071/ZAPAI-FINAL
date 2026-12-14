@@ -369,6 +369,7 @@ const NON_PRODUCT_TOPICS = new Set([
   'materiais', 'material', 'foto', 'fotos', 'imagem', 'imagens', 'video', 'videos',
   'atendente', 'humano', 'humana', 'pessoa', 'vendedor', 'ajuda', 'duvida', 'informacao',
   'pedido', 'ficha', 'cadastro', 'dados', 'confirmar', 'confirmo', 'fechar', 'combinado',
+  'total', 'soma', 'somando', 'disso', 'desse', 'dessa', 'dele', 'dela', 'deles', 'delas',
 ]);
 
 function extractTokens(normText = '') {
@@ -408,6 +409,8 @@ function scoreCatalogMatch(queryNorm, catalogItem) {
     }
   }
   if (numericMismatch) return 0;
+  // Penalize matching an un-numbered product when the query contains an explicit numeric variant token
+  const missingExplicitVariantNumber = queryNums.length > 0 && itemNums.length === 0;
 
   for (const qt of queryTokens) {
     if (itemTokens.includes(qt)) {
@@ -435,22 +438,49 @@ function scoreCatalogMatch(queryNorm, catalogItem) {
     itemTokens.some((it) => it === qt || (qt.length >= 4 && it.includes(qt)) || (it.length >= 4 && qt.includes(it)))
   );
   if (nonNumQuery.length > 0 && nonNumMatched.length === 0) return 0;
+  if (missingExplicitVariantNumber) score -= 25;
 
-  return Math.round(score);
+  return Math.max(0, Math.round(score));
 }
 
-function splitOrderClauses(message = '') {
+function splitOrderClauses(message = '', catalog = []) {
   const rawSegments = String(message || '').split(/[\r\n;?!,]+/);
+  const compoundCatalogPhrases = (Array.isArray(catalog) ? catalog : [])
+    .map((item) => item?.normName || '')
+    .filter((name) => name.length >= 5 && /\s+(?:e|mais|com)\s+/.test(name))
+    .sort((a, b) => b.length - a.length);
   const clauses = [];
 
   for (const rawSeg of rawSegments) {
-    const norm = normalizeText(rawSeg);
+    let norm = normalizeText(rawSeg);
     if (!norm) continue;
 
-    // Split each normalized segment on " e " / " mais " when introducing another numbered/requested item
+    // Protect genuine multi-word catalog SKU names containing "e" / "mais" / "com"
+    const maskedTokens = [];
+    for (let idx = 0; idx < compoundCatalogPhrases.length; idx++) {
+      const phrase = compoundCatalogPhrases[idx];
+      if (norm.includes(phrase)) {
+        const placeholder = `__catsku${idx}__`;
+        norm = norm.split(phrase).join(placeholder);
+        maskedTokens.push([placeholder, phrase]);
+      }
+    }
+
+    // Split on conjunctions introducing another item, quantity, article-referenced prior item ("e os cimentos"), or price question
     const subClauses = norm
-      .split(/\s+(?:e|mais)\s+(?=\d|um\b|uma\b|dois\b|duas\b|tres\b|quatro\b|cinco\b|quero\b|queria\b|preciso\b|tem\b)/)
-      .map((s) => s.trim())
+      .replace(/\s+junto\s+com\s+/g, ' __split__ ')
+      .replace(
+        /\s+(?:e|mais)\s+(?=\d|um\b|uma\b|dois\b|duas\b|tres\b|quatro\b|cinco\b|seis\b|sete\b|oito\b|nove\b|dez\b|quero\b|queria\b|preciso\b|tem\b|me\b|manda\b|coloca\b|bota\b|inclui\b|soma\b|adiciona\b|os\b|as\b|o\b|a\b|uns\b|umas\b|outro\b|outra\b|outros\b|outras\b|tambem\b|tbm\b|quanto\b|qual\b)/g,
+        ' __split__ '
+      )
+      .split('__split__')
+      .map((s) => {
+        let restored = s.trim();
+        for (const [placeholder, phrase] of maskedTokens) {
+          restored = restored.split(placeholder).join(phrase);
+        }
+        return restored.trim();
+      })
       .filter((s) => s.length >= 2);
 
     clauses.push(...subClauses);
@@ -462,13 +492,18 @@ function splitOrderClauses(message = '') {
 function parseClauseQuantityAndQuery(clause = '') {
   let text = String(clause || '').trim();
   // Repeatedly strip leading conversational/imperative preamble words until core product/quantity expression begins
-  const leadingPreambleRegex = /^(?:e\s+se(?:\s+eu)?|se(?:\s+eu)?|ola|oi|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+certo|como\s+vai|tambem|tbm|por\s+favor|pfv|pode|posso|me\s+ver|me\s+ve|me\s+passa|me\s+diz|me\s+fala|me\s+ajuda|ver|saber|calcular|quero|queria|gostaria(?:\s+de)?|preciso(?:\s+de)?|pedir|comprar|cotar|orcamento(?:\s+de)?|quanto\s+(?:custa|custam|fica|ficam|sai|saem|e)|qual(?:\s+o)?\s+(?:valor|preco)(?:\s+d[eoa])?|voces\s+(?:tem|vendem)|vcs\s+(?:tem|vendem)|tem)\s+/i;
+  const leadingPreambleRegex = /^(?:e\s+se(?:\s+eu)?|se(?:\s+eu)?|ola|oi|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|tudo\s+certo|como\s+vai|tambem|tbm|agora|entao|por\s+favor|pfv|pode|posso|me\s+ver|me\s+ve|me\s+passa|me\s+diz|me\s+fala|me\s+ajuda|ver|saber|calcular|quero|queria|gostaria(?:\s+de)?|preciso(?:\s+de)?|pedir|comprar|cotar|orcamento(?:\s+de)?|troca\s+(?:para|pra)|muda\s+(?:para|pra)|altera\s+(?:para|pra)|soma(?:\s+com)?|junto(?:\s+com)?|adiciona|coloca|inclui|bota|manda|mais(?=\s+(?:\d|um\b|uma\b|dois\b|duas\b|tres\b|quatro\b|cinco\b|seis\b|sete\b|oito\b|nove\b|dez\b|o\b|os\b|a\b|as\b|de\b))|quanto\s+(?:custa|custam|fica|ficam|sai|saem|e)|qual(?:\s+o)?\s+(?:valor|preco)(?:\s+d[eoa]s?)?|voces\s+(?:tem|vendem)|vcs\s+(?:tem|vendem)|tem|os|as|o|a|uns|umas)\s+/i;
   let prevText = null;
   while (text !== prevText) {
     prevText = text;
     text = text.replace(leadingPreambleRegex, '').trim();
   }
-  text = text.replace(/\s+(?:juntos?|juntas?|por\s+favor|pfv)$/i, '').trim();
+  const trailingTailRegex = /\s+(?:quanto\s+(?:que\s+)?(?:custa|custam|fica|ficam|sai|saem|e)|qual\s+(?:o\s+)?(?:valor|preco)(?:\s+(?:disso|dele|dela|deles|delas|de\s+tudo|total))?|tudo\s+junto|juntos?|juntas?|por\s+favor|pfv)$/i;
+  prevText = null;
+  while (text !== prevText) {
+    prevText = text;
+    text = text.replace(trailingTailRegex, '').trim();
+  }
 
   // Strip trailing question clauses like "quais tijolos tem?" attached after comma already split, or inline
   let quantity = 1;
@@ -582,33 +617,44 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
   if (!normMessage) return emptyResult;
 
   const isInfoOnly = isInformationalOrChannelQuery(normMessage);
-  const clauses = splitOrderClauses(message);
-  const recentHistoryText = Array.isArray(history)
-    ? history
-        .slice(-6)
-        .map((h) => normalizeText(h?.content || h?.text || ''))
-        .join(' ')
-    : '';
+  const clauses = splitOrderClauses(message, catalog);
+  const historyList = Array.isArray(history) ? history.slice(-16) : [];
+  const reversedHistoryTexts = [...historyList]
+    .reverse()
+    .map((h) => normalizeText(h?.content || h?.text || ''))
+    .filter(Boolean);
   const inferContextNounForNumQuery = (numQuery, extraContextText = '') => {
     const cleanedTokens = extractTokens(numQuery)
       .map(singularizePt)
-      .filter((t) => !['modelo', 'tipo', 'furo', 'furos', 'pode', 'ser', 'desse', 'dessa', 'deste', 'desta'].includes(t));
+      .filter((t) => !['modelo', 'tipo', 'furo', 'furos', 'pode', 'ser', 'desse', 'dessa', 'deste', 'desta', 'tamanho', 'tam', 'num', 'numero', 'cor', 'opcao'].includes(t));
     if (!cleanedTokens.length || !cleanedTokens.every((t) => /^\d+l?$/i.test(t))) return '';
-    const combinedContext = `${normalizeText(extraContextText)} ${recentHistoryText}`.trim();
-    if (!combinedContext) return '';
-    const candidates = catalog.filter((item) => {
-      const iToks = extractTokens(item.normName).map(singularizePt);
-      const hasNum = cleanedTokens.every((qn) => iToks.includes(qn));
-      const familyNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
-      return hasNum && familyNoun && combinedContext.includes(familyNoun);
-    });
+
+    const contextSources = [normalizeText(extraContextText), ...reversedHistoryTexts].filter(Boolean);
+    if (contextSources.length === 0) return '';
+
+    const candidates = catalog
+      .map((item) => {
+        const iToks = extractTokens(item.normName).map(singularizePt);
+        const hasNum = cleanedTokens.every((qn) => iToks.includes(qn));
+        if (!hasNum) return null;
+        const nounTokens = iToks.filter((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
+        const primaryNoun = nounTokens[0] || '';
+        if (!primaryNoun) return null;
+        // Prefer products whose family noun appeared most recently in current clauses or conversation history
+        const recencyRank = contextSources.findIndex((src) => {
+          const srcTokens = extractTokens(src).map(singularizePt);
+          return nounTokens.some((nt) => srcTokens.includes(nt) || src.includes(nt));
+        });
+        if (recencyRank === -1) return null;
+        return { item, primaryNoun, recencyRank };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.recencyRank - b.recencyRank);
+
     if (candidates.length > 0) {
-      const iToks = extractTokens(candidates[0].normName).map(singularizePt);
-      const familyNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t)) || '';
-      if (familyNoun) {
-        const suffix = /\bfuros?\b/i.test(numQuery) ? ' furos' : '';
-        return `${familyNoun} ${cleanedTokens.join(' ')}${suffix}`.trim();
-      }
+      const { primaryNoun } = candidates[0];
+      const suffix = /\bfuros?\b/i.test(numQuery) ? ' furos' : '';
+      return `${primaryNoun} ${cleanedTokens.join(' ')}${suffix}`.trim();
     }
     return '';
   };
@@ -747,23 +793,25 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
     }
   }
 
-  // Cross-turn follow-up disambiguation: e.g. user previously wrote "200 tijolos" and now writes "de 8 furos"
+  // Cross-turn follow-up quantity inheritance: e.g. user previously ordered "100 cimentos" or "200 tijolos" and now asks "e os cimentos quanto fica?" or "de 8 furos"
   if (matchedItems.some((m) => !m.hasExplicitQuantity) && Array.isArray(history) && history.length > 0) {
     const recentUserMsgs = history
       .filter((h) => h && h.role !== 'assistant' && h.from !== 'agent' && h.from !== 'bot' && !h.fromMe && !h.from_me)
-      .slice(-2)
+      .slice(-10)
       .reverse();
     for (const item of matchedItems) {
       if (item.hasExplicitQuantity) continue;
       const itemFamilyTokens = extractTokens(normalizeText(item.name)).map(singularizePt).filter((t) => !/^\d+l?$/.test(t));
+      const matchedCatalogObj = catalog.find((c) => normalizeText(c.name) === normalizeText(item.name));
       for (const prevMsg of recentUserMsgs) {
-        const prevClauses = splitOrderClauses(String(prevMsg.content || prevMsg.text || ''));
+        const prevClauses = splitOrderClauses(String(prevMsg.content || prevMsg.text || ''), catalog);
         for (let cIdx = prevClauses.length - 1; cIdx >= 0; cIdx--) {
           const parsedPrev = parseClauseQuantityAndQuery(prevClauses[cIdx]);
           if (!parsedPrev.hasExplicitQuantity || !parsedPrev.queryNorm) continue;
           const prevTokens = extractTokens(parsedPrev.queryNorm).map(singularizePt);
+          const sharesExact = matchedCatalogObj ? scoreCatalogMatch(parsedPrev.queryNorm, matchedCatalogObj) >= 35 : false;
           const sharesFamily = prevTokens.some((pt) => itemFamilyTokens.includes(pt));
-          if (sharesFamily) {
+          if (sharesExact || sharesFamily) {
             item.quantity = parsedPrev.quantity * parsedPrev.explicitMultiplier;
             item.hasExplicitQuantity = true;
             item.lineTotal = Number(((item.quantity / item.multiplierBase) * item.unitPrice).toFixed(2));
@@ -773,6 +821,23 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
         if (item.hasExplicitQuantity) break;
       }
     }
+  }
+
+  // Extract prior confirmed basket items from earlier conversation turns (100% store-agnostic)
+  const carryOverItems = extractCarryOverBasket({
+    history: historyList,
+    catalog,
+    currentMatchedItems: matchedItems,
+    currentAmbiguousMatches: ambiguousMatches,
+  });
+
+  // If customer explicitly asks for combined total/summary ("quanto fica tudo?", "soma tudo", "fecha o pedido"), merge carry-over items into matchedItems
+  const wantsCombinedTotal = /\b(tudo|soma|somando|total|ao\s+todo|junto|juntos|fechar|fecha|resumo|ficha|pedido\s+todo)\b/i.test(normMessage);
+  if (wantsCombinedTotal && carryOverItems.length > 0 && ambiguousMatches.length === 0) {
+    for (const carry of carryOverItems) {
+      matchedItems.push({ ...carry });
+    }
+    carryOverItems.length = 0;
   }
 
   // Deduplicate identical matched items cleanly
@@ -824,7 +889,18 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
       }
       lines.push('  (Apresente as opções acima ao cliente e pergunte qual modelo ele prefere, sem chutar preços.)');
     }
+    if (carryOverItems.length > 0) {
+      const carryText = carryOverItems
+        .map((c) => `${c.quantity}x ${c.name} (${formatBrl(c.lineTotal)})`)
+        .join(', ');
+      lines.push(`- Itens anteriores já escolhidos pelo cliente na conversa (MANTENHA em mente sem alterar quantidade): ${carryText}.`);
+    }
     promptBlocks.push(lines.join('\n'));
+  } else if (carryOverItems.length > 0 && hasCommercialPurchaseIntent(normMessage)) {
+    const carryLines = carryOverItems.map(
+      (c) => `- ${c.quantity}x ${c.name}: ${formatBrl(c.lineTotal)}`
+    );
+    promptBlocks.push(['[ITENS JÁ ANOTADOS ANTERIORMENTE NESTA CONVERSA]', ...carryLines].join('\n'));
   }
   if (missingItems.length > 0) {
     promptBlocks.push([
@@ -841,6 +917,7 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
     freightRule,
     matchedItems,
     ambiguousMatches,
+    carryOverItems,
     missingItems,
     productsSubtotal,
     freight,
@@ -848,6 +925,110 @@ function analyzeMessagePricing({ message = '', history = [], dbProducts = [], ag
     isUnknownCatalogRequest,
     promptBlock,
   };
+}
+
+function extractCarryOverBasket({ history = [], catalog = [], currentMatchedItems = [], currentAmbiguousMatches = [] } = {}) {
+  if (!Array.isArray(history) || history.length === 0 || !Array.isArray(catalog) || catalog.length === 0) {
+    return [];
+  }
+
+  const basketByName = new Map();
+  let pendingAmbiguous = null;
+  const accumulatedTexts = [];
+
+  for (const h of history) {
+    const isAssistant = !h || h.role === 'assistant' || h.role === 'bot' || h.from === 'agent' || h.from === 'bot' || Boolean(h.fromMe || h.from_me);
+    const msgText = String(h?.content || h?.text || '').trim();
+    if (!msgText) continue;
+
+    if (isAssistant) {
+      accumulatedTexts.push(normalizeText(msgText));
+      continue;
+    }
+
+    const clauses = splitOrderClauses(msgText, catalog);
+    for (const clause of clauses) {
+      const parsed = parseClauseQuantityAndQuery(clause);
+      let queryNorm = parsed.queryNorm;
+      if (queryNorm) {
+        const cleanedNum = extractTokens(queryNorm)
+          .map(singularizePt)
+          .filter((t) => !['modelo', 'tipo', 'furo', 'furos', 'pode', 'ser', 'desse', 'dessa', 'deste', 'desta', 'tamanho', 'tam', 'num', 'numero', 'cor', 'opcao'].includes(t));
+        if (cleanedNum.length > 0 && cleanedNum.every((t) => /^\d+l?$/i.test(t))) {
+          for (let tIdx = accumulatedTexts.length - 1; tIdx >= 0; tIdx--) {
+            const histStr = accumulatedTexts[tIdx];
+            const cand = catalog.find((item) => {
+              const iToks = extractTokens(item.normName).map(singularizePt);
+              const hasNum = cleanedNum.every((qn) => iToks.includes(qn));
+              const nounTokens = iToks.filter((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
+              return hasNum && nounTokens.some((nt) => histStr.includes(nt));
+            });
+            if (cand) {
+              const iToks = extractTokens(cand.normName).map(singularizePt);
+              const primaryNoun = iToks.find((t) => t.length >= 3 && !/^\d/.test(t) && !STOPWORDS.has(t));
+              if (primaryNoun) {
+                queryNorm = `${primaryNoun} ${cleanedNum.join(' ')}`.trim();
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (!queryNorm || isInformationalOrChannelQuery(queryNorm)) continue;
+
+      const scored = catalog
+        .map((item) => ({ item, score: scoreCatalogMatch(queryNorm, item) }))
+        .filter((entry) => entry.score >= 30)
+        .sort((a, b) => b.score - a.score);
+
+      if (scored.length === 0) continue;
+
+      const topScore = scored[0].score;
+      const tiedTop = scored.filter((s) => s.score >= topScore - 5 && s.score >= 45);
+      if (tiedTop.length > 1 && !hasExactDistinguishingToken(queryNorm, scored)) {
+        pendingAmbiguous = {
+          variantNames: new Set(tiedTop.map((s) => normalizeText(s.item.name))),
+          quantity: parsed.quantity * parsed.explicitMultiplier,
+          hasExplicitQuantity: parsed.hasExplicitQuantity,
+        };
+        continue;
+      }
+
+      const best = scored[0].item;
+      const bestKey = normalizeText(best.name);
+      let finalQty = parsed.hasExplicitQuantity ? parsed.quantity * parsed.explicitMultiplier : null;
+      if (finalQty == null && pendingAmbiguous && pendingAmbiguous.variantNames.has(bestKey) && pendingAmbiguous.hasExplicitQuantity) {
+        finalQty = pendingAmbiguous.quantity;
+        pendingAmbiguous = null;
+      } else if (finalQty == null && basketByName.has(bestKey)) {
+        finalQty = basketByName.get(bestKey).quantity;
+      }
+      if (finalQty != null && finalQty > 0) {
+        basketByName.set(bestKey, {
+          id: best.id,
+          name: best.name,
+          unitPrice: best.price,
+          unitLabel: best.unitLabel,
+          multiplierBase: best.multiplierBase,
+          quantity: finalQty,
+          hasExplicitQuantity: true,
+          lineTotal: Number(((finalQty / best.multiplierBase) * best.price).toFixed(2)),
+        });
+      }
+    }
+
+    accumulatedTexts.push(normalizeText(msgText));
+  }
+
+  const excludedNames = new Set((currentMatchedItems || []).map((m) => normalizeText(m.name)));
+  for (const amb of currentAmbiguousMatches || []) {
+    for (const v of amb.variants || []) {
+      excludedNames.add(normalizeText(v.name));
+    }
+  }
+
+  return Array.from(basketByName.values()).filter((it) => !excludedNames.has(normalizeText(it.name)));
 }
 
 function hasExactDistinguishingToken(queryNorm, scored) {
@@ -878,6 +1059,7 @@ function reconcilePricingReply(reply = '', catalogPricing = null, { forceBuild =
 
   const matched = Array.isArray(catalogPricing.matchedItems) ? catalogPricing.matchedItems : [];
   const ambiguous = Array.isArray(catalogPricing.ambiguousMatches) ? catalogPricing.ambiguousMatches : [];
+  const carryOver = Array.isArray(catalogPricing.carryOverItems) ? catalogPricing.carryOverItems : [];
   if (matched.length === 0 && ambiguous.length === 0) return cleanReply;
 
   const replyMoney = extractMoneyNumbers(cleanReply);
@@ -885,6 +1067,10 @@ function reconcilePricingReply(reply = '', catalogPricing = null, { forceBuild =
   for (const item of matched) {
     allowedAmounts.add(Number(item.unitPrice));
     allowedAmounts.add(Number(item.lineTotal));
+  }
+  for (const carry of carryOver) {
+    allowedAmounts.add(Number(carry.unitPrice));
+    allowedAmounts.add(Number(carry.lineTotal));
   }
   if (ambiguous.length === 0 && matched.length > 0) {
     allowedAmounts.add(Number(catalogPricing.productsSubtotal || 0));

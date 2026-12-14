@@ -367,7 +367,7 @@ function compileSystemPrompt(agent, store, contact = null) {
   }
 
   if (contact?.catalogPricingPrompt) {
-    compiled += `${contact.catalogPricingPrompt}\n- OBRIGATÓRIO: informe os valores exatamente como calculados acima e pergunte qual opção prefere caso haja variações.\n\n`;
+    compiled += `${contact.catalogPricingPrompt}\n- OBRIGATÓRIO: informe os valores exatamente como calculados acima, mantenha os itens/quantidades anteriores do cliente e nunca misture a quantidade de um produto com outro.\n\n`;
   }
 
   // 6. FAQ & DÚVIDAS FREQUENTES
@@ -689,12 +689,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
 
   const rawHistoryList = Array.isArray(history) ? history.slice(-24) : [];
   const conversationMemoryEngine = require('./conversationMemoryEngine');
-  const recentWindowLimit = Number(targetMaxLatencyMs) > 0 && Number(targetMaxLatencyMs) <= 30000 ? 4 : 6;
-  const compactedHistory = conversationMemoryEngine.compactConversationHistory(rawHistoryList, {
-    maxRecentMessages: recentWindowLimit,
-    maxSummaryChars: 340,
-  });
-  const slicedHistory = rawHistoryList.slice(-12);
+  const recentWindowLimit = Number(targetMaxLatencyMs) > 0 && Number(targetMaxLatencyMs) <= 15000 ? 6 : 8;
+  const slicedHistory = rawHistoryList.slice(-16);
   const aiAntiRepetitionService = require('./aiAntiRepetitionService');
   const recentBotReplies = aiAntiRepetitionService.extractRecentBotReplies(slicedHistory, 10);
   const hasPastBotMessages = rawHistoryList.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
@@ -713,6 +709,12 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       });
     } catch (_) {}
   }
+
+  const compactedHistory = conversationMemoryEngine.compactConversationHistory(rawHistoryList, {
+    maxRecentMessages: recentWindowLimit,
+    maxSummaryChars: 340,
+    catalog: catalogPricing?.catalog || [],
+  });
 
   const contactForCompile = {
     verifiedQuickReplies: bestQuickReplyMatch ? [bestQuickReplyMatch] : [],
@@ -1353,10 +1355,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
   }
 
   const processTargetDelayMs = Number(resolvedAgent?.delayProfile?.maxMs || 25000) || 25000;
-  const compactedProcessHistory = conversationMemoryEngine.compactConversationHistory(slicedHistory, {
-    maxRecentMessages: processTargetDelayMs <= 30000 ? 4 : 6,
-    maxSummaryChars: 360,
-  });
+  const recentProcessWindowLimit = processTargetDelayMs <= 15000 ? 6 : 8;
 
   const graphPromptToAdd = (evoPrompt.includes('MEMÓRIA EVOLUTIVA EM GRAFO') || evoPrompt.includes('PERFIL DO CLIENTE EM GRAFO')) ? '' : graphMemory.prompt;
   const officialKnowledge = memorySessionId ? await aiAgentService.sessionKnowledge(resolvedCompanyId, memorySessionId) : '';
@@ -1406,6 +1405,12 @@ async function processAI({ contact, history, message, store, agentName, companyI
       store: resolvedStore,
     });
   } catch (_) {}
+
+  const compactedProcessHistory = conversationMemoryEngine.compactConversationHistory(slicedHistory, {
+    maxRecentMessages: recentProcessWindowLimit,
+    maxSummaryChars: 360,
+    catalog: catalogPricing?.catalog || [],
+  });
 
   let agentLevel = resolvedAgent?.level || 1;
   let agentLevelTitle = resolvedAgent?.levelTitle || null;

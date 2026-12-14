@@ -382,3 +382,86 @@ test('catalogPricingEngine: splits multi-message order with question marks & tam
   assert.equal(pricing.ambiguousMatches[0].requestedQuantity, 100);
   assert.equal(pricing.ambiguousMatches[0].variants.length, 3);
 });
+
+test('catalogPricingEngine: exact 4-turn context retention splits "quero 1000 de 12 e os cimentos quanto fica ?" without multiplying Cimento by 1000', () => {
+  const dbProducts = [
+    { id: 'p1', name: 'CIMENTO', price: 21.9, unit: 'saco' },
+    { id: 'p2', name: 'TIJOLO 12 FUROS', price: 900, unit: 'milheiro' },
+    { id: 'p3', name: 'TIJOLO 9 FUROS', price: 850, unit: 'milheiro' },
+    { id: 'p4', name: 'TIJOLO 8 FUROS', price: 780, unit: 'milheiro' },
+  ];
+
+  // Turn 3: customer says "quero mais 100 tijolos"
+  const historyTurn3 = [
+    { role: 'user', content: 'Boa noite' },
+    { role: 'assistant', content: 'Boa noite! Como posso ajudar?' },
+    { role: 'user', content: 'quero 100 cimentos' },
+    { role: 'assistant', content: 'Anotei 100 sacos de cimento: R$ 2.190,00.' },
+  ];
+
+  const turn3 = catalogPricingEngine.analyzeMessagePricing({
+    message: 'quero mais 100 tijolos',
+    history: historyTurn3,
+    dbProducts,
+  });
+
+  assert.equal(turn3.ambiguousMatches.length, 1);
+  assert.equal(turn3.ambiguousMatches[0].requestedQuantity, 100);
+  assert.equal(turn3.carryOverItems.length, 1);
+  assert.equal(turn3.carryOverItems[0].name, 'CIMENTO');
+  assert.equal(turn3.carryOverItems[0].quantity, 100);
+
+  // Turn 4: customer specifies 1000 of 12 AND asks about the prior cimentos
+  const historyTurn4 = [
+    ...historyTurn3,
+    { role: 'user', content: 'quero mais 100 tijolos' },
+    {
+      role: 'assistant',
+      content: 'Para 100x tijolos temos TIJOLO 12 FUROS: R$ 90,00 | TIJOLO 9 FUROS: R$ 85,00 | TIJOLO 8 FUROS: R$ 78,00. Qual opção você prefere?',
+    },
+  ];
+
+  const turn4 = catalogPricingEngine.analyzeMessagePricing({
+    message: 'quero 1000 de 12 e os cimentos quanto fica ?',
+    history: historyTurn4,
+    dbProducts,
+    agent: { rules: 'Frete entre 7% e 8%' },
+  });
+
+  const tijolo12 = turn4.matchedItems.find((m) => /TIJOLO 12/i.test(m.name));
+  const cimento = turn4.matchedItems.find((m) => /CIMENTO/i.test(m.name));
+
+  assert.ok(tijolo12, 'TIJOLO 12 FUROS must match');
+  assert.equal(tijolo12.quantity, 1000);
+  assert.equal(tijolo12.lineTotal, 900.0);
+
+  assert.ok(cimento, 'CIMENTO must match with carried-over 100 qty, NOT 1000');
+  assert.equal(cimento.quantity, 100);
+  assert.equal(cimento.lineTotal, 2190.0);
+
+  assert.equal(turn4.productsSubtotal, 3090.0);
+  assert.ok(turn4.freight && turn4.freight.amount > 0);
+  assert.equal(turn4.orderTotal, Number((3090 + turn4.freight.amount).toFixed(2)));
+  assert.equal(turn4.isUnknownCatalogRequest, false);
+});
+
+test('catalogPricingEngine: protects compound SKU names with "e" while splitting multi-item clauses', () => {
+  const dbProducts = [
+    { id: 'f1', name: 'Kit Mesa e Cadeira', price: 899.9, unit: 'conjunto' },
+    { id: 'f2', name: 'Luminaria Pendente', price: 120.0, unit: 'unidade' },
+  ];
+
+  const pricing = catalogPricingEngine.analyzeMessagePricing({
+    message: 'quero 2 kit mesa e cadeira e 1 luminaria pendente',
+    dbProducts,
+  });
+
+  const kit = pricing.matchedItems.find((m) => /Kit Mesa e Cadeira/i.test(m.name));
+  const lamp = pricing.matchedItems.find((m) => /Luminaria/i.test(m.name));
+  assert.ok(kit, 'Compound SKU name must not be split');
+  assert.equal(kit.quantity, 2);
+  assert.equal(kit.lineTotal, 1799.8);
+  assert.ok(lamp, 'Second item after compound SKU must match');
+  assert.equal(lamp.quantity, 1);
+  assert.equal(pricing.productsSubtotal, 1919.8);
+});

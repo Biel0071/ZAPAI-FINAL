@@ -629,7 +629,7 @@ function buildContextualPrompt(memory) {
  * Compacta conversas longas preservando fatos do cliente e resumo rolante dos turnos antigos,
  * mantendo apenas os últimos N turnos na janela direta para economizar tokens e manter velocidade em CPU.
  */
-function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSummaryChars = 360 } = {}) {
+function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSummaryChars = 360, catalog = [] } = {}) {
   const safeLimit = Math.max(2, Number(maxRecentMessages) || 6);
   const safeSummaryMax = Math.max(120, Number(maxSummaryChars) || 360);
   const normalized = (Array.isArray(history) ? history : [])
@@ -658,8 +658,13 @@ function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSu
   const recentMessages = normalized.slice(-safeLimit);
   const scratchMemory = { facts: {}, commercial: {}, metrics: {} };
   const productMentions = [];
-  const productQtyRegex = /\b(\d+(?:[.,]\d+)?)\s*(?:x\s*|sacos?\s+de\s+|un(?:idades?)?\s+de\s+)?(cimentos?|tijolos?(?:\s+\d+\s+furos)?|churrasqueiras?(?:\s+trio)?|betoneiras?|areias?|britas?|telhas?|blocos?|caixas?\s*d['’]?\s*[aá]gua)\b/gi;
-  const genericProductRegex = /\b(cimento|tijolo(?:\s+\d+\s+furos)?|churrasqueira(?:\s+trio)?|betoneira|areia|brita|telha|bloco|caixa\s*d['’]?\s*[aá]gua)\b/gi;
+  const ignoredUnitsOrTime = new Set([
+    'dia', 'dias', 'hora', 'horas', 'minuto', 'minutos', 'segundo', 'segundos',
+    'mes', 'meses', 'ano', 'anos', 'vez', 'vezes', 'real', 'reais', 'porcento',
+    'agora', 'hoje', 'amanha', 'ontem', 'parcela', 'parcelas', 'entrega', 'prazo',
+  ]);
+  const genericQtyItemRegex = /\b(\d+(?:[.,]\d+)?(?:\s*(?:mil(?:heiros?)?|centenas?))?)\s*(?:x|sacos?|un(?:idades?)?|pecas?|metros?|m2|m3|caixas?|fardos?|latas?|litros?|pares?|kits?|modelos?)?\s*(?:de\s+)?([a-zÀ-ÿ0-9][a-zÀ-ÿ0-9\-]*(?:\s+(?:de\s+)?[a-zÀ-ÿ0-9\-]+){0,2})/gi;
+  const catalogItems = Array.isArray(catalog) ? catalog : [];
 
   for (const msg of olderMessages) {
     if (msg.role !== 'user') continue;
@@ -667,18 +672,32 @@ function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSu
       extractFactsFromContext(msg.content, {}, scratchMemory);
     } catch (_) {}
     let match;
-    while ((match = productQtyRegex.exec(msg.content)) !== null) {
-      const label = `${match[1]} ${match[2].replace(/\s+/g, ' ').trim()}`;
-      if (!productMentions.some((item) => item.toLowerCase() === label.toLowerCase())) {
+    while ((match = genericQtyItemRegex.exec(msg.content)) !== null) {
+      const qtyRaw = match[1].replace(/\s+/g, ' ').trim();
+      const tailWords = match[2]
+        .replace(/\s+(?:quanto|custa|fica|sai|e|mais|com|por|para|pra|pro|na|no|em)\b.*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const firstWord = tailWords.split(/\s+/)[0]?.toLowerCase() || '';
+      if (!tailWords || tailWords.length < 2 || ignoredUnitsOrTime.has(firstWord)) continue;
+      const label = `${qtyRaw} ${tailWords}`;
+      const existingIdx = productMentions.findIndex((item) => item.toLowerCase().includes(firstWord));
+      if (existingIdx >= 0) {
+        productMentions[existingIdx] = label;
+      } else {
         productMentions.push(label);
       }
     }
-    if (productMentions.length < 4) {
-      let gm;
-      while ((gm = genericProductRegex.exec(msg.content)) !== null) {
-        const word = gm[1].replace(/\s+/g, ' ').trim();
-        if (!productMentions.some((item) => item.toLowerCase().includes(word.toLowerCase()))) {
-          productMentions.push(word);
+    if (catalogItems.length > 0 && productMentions.length < 5) {
+      const msgLow = msg.content.toLowerCase();
+      for (const catItem of catalogItems) {
+        const cname = String(catItem?.name || catItem?.normName || '').trim();
+        if (!cname) continue;
+        const firstTok = cname.toLowerCase().split(/\s+/)[0];
+        if (firstTok && firstTok.length >= 3 && msgLow.includes(firstTok)) {
+          if (!productMentions.some((item) => item.toLowerCase().includes(firstTok))) {
+            productMentions.push(cname);
+          }
         }
       }
     }
