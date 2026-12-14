@@ -631,6 +631,12 @@ async function listRecentMessages(limit = 2000, companyId) {
 }
 
 async function findById(messageId, companyId) {
+  const numericId = Number(messageId);
+  if (!Number.isFinite(numericId)) return null;
+  const cleanCompany = companyId ? String(companyId).trim() : '';
+  const companyFilter = cleanCompany
+    ? ` AND (m.company_id = $2 OR ($2 IN ('default', '1') AND m.company_id IN ('default', '1')))`
+    : '';
   const result = await db.query(
     `
       SELECT m.id,
@@ -651,17 +657,20 @@ async function findById(messageId, companyId) {
         m.whatsapp_message_id,
         m.remote_jid,
         m.participant_jid,
-        m.message_origin
+        m.message_origin,
+        m.analysis_json,
+        m.transcription,
+        m.history_item_id
       FROM messages m
-      INNER JOIN conversations conv ON conv.id = m.conversation_id
-      INNER JOIN leads l ON l.id = conv.lead_id
-      WHERE m.id = $1${companyId ? ' AND m.company_id = $2 AND conv.company_id = $2' : ''}
+      LEFT JOIN conversations conv ON conv.id = m.conversation_id
+      LEFT JOIN leads l ON l.id = conv.lead_id
+      WHERE m.id = $1${companyFilter}
       LIMIT 1
     `,
-    companyId ? [messageId, companyId] : [messageId]
+    cleanCompany ? [numericId, cleanCompany] : [numericId]
   );
 
-  return mapMessage(result.rows[0]);
+  return result.rows[0] ? mapMessage(result.rows[0]) : null;
 }
 
 async function findByWhatsappMessageId(whatsappMessageId) {
@@ -683,15 +692,22 @@ async function updateMessageAnalysis(messageId, patch = {}, companyId = null) {
   const numericId = Number(messageId);
   if (!Number.isFinite(numericId)) return null;
   const cleanPatch = patch && typeof patch === 'object' ? patch : {};
+  const transcriptionValue =
+    typeof cleanPatch.transcription === 'string' && cleanPatch.transcription.trim()
+      ? cleanPatch.transcription.trim()
+      : null;
   const params = [numericId, JSON.stringify(cleanPatch)];
   let companyClause = '';
   if (companyId) {
     params.push(String(companyId));
-    companyClause = ' AND company_id = $3';
+    companyClause = ` AND (company_id = $3 OR ($3 IN ('default', '1') AND company_id IN ('default', '1')))`;
   }
+  params.push(transcriptionValue);
+  const transcriptionParamIdx = params.length;
   const result = await db.query(
     `UPDATE messages
-     SET analysis_json = COALESCE(analysis_json, '{}'::jsonb) || $2::jsonb
+     SET analysis_json = COALESCE(analysis_json, '{}'::jsonb) || $2::jsonb,
+         transcription = COALESCE($${transcriptionParamIdx}, transcription)
      WHERE id = $1${companyClause}
      RETURNING *`,
     params

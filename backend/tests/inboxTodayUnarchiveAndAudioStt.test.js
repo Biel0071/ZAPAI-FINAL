@@ -152,6 +152,24 @@ test('transcribeAudio calls VPS API Platform /v1/audio without doubling /v1/audi
   process.env.API_PLATFORM_AUDIO_URL = 'http://209.50.241.22:3001/v1/audio';
   process.env.API_PLATFORM_KEY = 'ap_test_key';
 
+  const vaultId = require.resolve('../services/aiCredentialVault');
+  const prevVault = require.cache[vaultId];
+  const realVault = require('../services/aiCredentialVault');
+  require.cache[vaultId] = {
+    id: vaultId,
+    filename: vaultId,
+    loaded: true,
+    exports: {
+      ...realVault,
+      resolveEffectiveCredential: async () => ({
+        apiKey: 'ap_test_key',
+        credentialId: 2,
+        scope: 'company',
+      }),
+      updateCredentialHealth: async () => {},
+    },
+  };
+
   try {
     clearModule('../services/ai.service');
     const { transcribeAudio } = require('../services/ai.service');
@@ -162,6 +180,8 @@ test('transcribeAudio calls VPS API Platform /v1/audio without doubling /v1/audi
     assert.equal(posted[0].body.type, 'stt');
     assert.equal(posted[0].config.headers['x-api-key'], 'ap_test_key');
   } finally {
+    if (prevVault) require.cache[vaultId] = prevVault;
+    else delete require.cache[vaultId];
     fs.unlinkSync(tmpAudio);
     if (prevUrl === undefined) delete process.env.API_PLATFORM_AUDIO_URL;
     else process.env.API_PLATFORM_AUDIO_URL = prevUrl;

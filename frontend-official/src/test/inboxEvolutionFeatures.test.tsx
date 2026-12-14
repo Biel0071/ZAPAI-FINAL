@@ -267,4 +267,56 @@ describe("Inbox evolution: 3-tab quick replies + auto audio transcription", () =
     const box = container!.querySelector('[data-testid="audio-transcription-text"]');
     expect(box?.textContent).toContain("Oi, quero saber o preço do cimento");
   });
+
+  it("renders Microphone icon button and manually transcribes using messageId even when signed mediaUrl is missing", async () => {
+    const spy = vi.spyOn(apiService, "transcribeAudio").mockResolvedValue({
+      text: "Quero saber o valor do tijolo.",
+      messageId: "370670",
+      saved: true,
+    });
+
+    await mount(
+      <MessageRow
+        message={{
+          id: "370670",
+          conversationId: "conv-1",
+          content: "[audio]",
+          fromMe: true,
+          mediaType: "audio",
+          mediaPath: "",
+          createdAt: "2026-12-13T09:29:46.000Z",
+          timestamp: "2026-12-13T09:29:46.000Z",
+        }}
+        onReact={vi.fn()}
+        onOpenMediaPreview={vi.fn()}
+        isMenuOpen={false}
+        isReactionPickerOpen={false}
+        onToggleMenu={vi.fn()}
+        onToggleReactionPicker={vi.fn()}
+        onCopyMessage={vi.fn()}
+        onReplyMessage={vi.fn()}
+        onForwardMessage={vi.fn()}
+        onDeleteMessage={vi.fn()}
+        onDownloadMedia={vi.fn()}
+        backendOnline={true}
+      />,
+    );
+
+    const btn = container!.querySelector<HTMLButtonElement>('[data-testid="audio-transcribe-btn"]')!;
+    expect(btn).not.toBeNull();
+    expect(btn.textContent?.trim()).toBe("Transcrever");
+    expect(btn.querySelector("svg")).not.toBeNull();
+
+    await act(async () => {
+      btn.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(spy).toHaveBeenCalledWith("", { messageId: "370670" });
+    const box = container!.querySelector('[data-testid="audio-transcription-text"]');
+    expect(box?.textContent).toContain("Quero saber o valor do tijolo.");
+  });
 });

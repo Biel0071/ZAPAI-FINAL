@@ -1996,14 +1996,20 @@ async function transcribeAudio({ mediaUrl, companyId }) {
       if (/^https?:\/\//i.test(cleanPath)) {
         try { cleanPath = new URL(cleanPath).pathname; } catch {}
       }
-      const filenamePart = path.basename(cleanPath.split('?')[0]);
-      const subPath = cleanPath.replace(/^\/?(api\/)?media\//i, '');
+      const noQuery = cleanPath.split('?')[0].split('#')[0];
+      let decodedPath = noQuery;
+      try { decodedPath = decodeURIComponent(noQuery); } catch {}
+      const filenamePart = path.basename(decodedPath);
+      const subPath = decodedPath.replace(/^\/?(api\/)?media\//i, '').replace(/^\/+/, '');
 
       const searchDirs = [
         path.resolve(__dirname, '..', '..', 'storage', 'media', subPath),
+        path.resolve(__dirname, '..', 'storage', 'media', subPath),
         path.resolve(__dirname, '..', '..', 'storage', 'media', resolvedCompanyId, 'audios', filenamePart),
         path.resolve(__dirname, '..', '..', 'storage', 'media', 'default', 'audios', filenamePart),
+        path.resolve(__dirname, '..', 'storage', 'media', 'default', 'audios', filenamePart),
         path.resolve(__dirname, '..', '..', 'storage', 'media', filenamePart),
+        path.resolve(__dirname, '..', 'uploads', 'quick_replies', filenamePart),
         path.join('/opt/zapai/storage/media', subPath),
         path.join('/opt/zapai/storage/media', resolvedCompanyId, 'audios', filenamePart),
         path.join('/opt/zapai/storage/media/default/audios', filenamePart),
@@ -2030,9 +2036,18 @@ async function transcribeAudio({ mediaUrl, companyId }) {
   // If not found locally and mediaUrl is an HTTP/HTTPS URL, download via axios
   if ((!audioBuffer || audioBuffer.length === 0) && typeof mediaUrl === 'string' && /^https?:\/\//i.test(mediaUrl)) {
     try {
-      const downloadRes = await axios.get(mediaUrl, { responseType: 'arraybuffer', timeout: 30000 });
+      const https = require('https');
+      const parsedMediaUrl = new URL(mediaUrl);
+      const isSelfHostedHttps =
+        parsedMediaUrl.protocol === 'https:' &&
+        ['localhost', '127.0.0.1', '209.50.241.22'].includes(parsedMediaUrl.hostname);
+      const downloadRes = await axios.get(mediaUrl, {
+        responseType: 'arraybuffer',
+        timeout: 30000,
+        ...(isSelfHostedHttps ? { httpsAgent: new https.Agent({ rejectUnauthorized: false }) } : {}),
+      });
       audioBuffer = Buffer.from(downloadRes.data);
-      filename = path.basename(mediaUrl.split('?')[0]) || 'audio.ogg';
+      filename = path.basename(decodeURIComponent(parsedMediaUrl.pathname || '')) || 'audio.ogg';
     } catch (downloadErr) {
       console.warn('[AI_STT] Falha ao baixar áudio via HTTP:', downloadErr.message);
     }
@@ -2051,10 +2066,16 @@ async function transcribeAudio({ mediaUrl, companyId }) {
   }
 
   // 2. SOLE MOTOR: Transcribe via API Platform /v1/audio STT using vault key
-  const cred = await aiCredentialVault.resolveEffectiveCredential({
+  let cred = await aiCredentialVault.resolveEffectiveCredential({
     companyId: resolvedCompanyId,
     providerId: 'api_platform',
   });
+  if (!cred?.apiKey) {
+    cred = await aiCredentialVault.resolveEffectiveCredential({
+      companyId: resolvedCompanyId,
+      providerId: 'zai',
+    });
+  }
   if (!cred?.apiKey) {
     const missingErr = new Error('Chave da API Platform não configurada. Insira sua API Key para ativar a transcrição de áudio.');
     missingErr.code = 'API_PLATFORM_KEY_REQUIRED';
@@ -2083,6 +2104,12 @@ async function transcribeAudio({ mediaUrl, companyId }) {
 
     const transcribed = sttRes.data?.result?.text ?? sttRes.data?.text;
     if (typeof transcribed === 'string') {
+      if (cred?.credentialId && typeof aiCredentialVault.updateCredentialHealth === 'function') {
+        aiCredentialVault.updateCredentialHealth(cred.credentialId, {
+          healthStatus: 'healthy',
+          markUsed: true,
+        }).catch(() => {});
+      }
       const trimmed = transcribed.trim();
       const resultText = trimmed.length > 0 ? trimmed : '[Áudio inaudível ou sem fala detectada]';
       console.log(`[AI_STT] Transcrição concluída via API Platform (${filename}): "${resultText.substring(0, 80)}..."`);

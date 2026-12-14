@@ -1,5 +1,5 @@
 // ZAI CRM PWA Service Worker
-const CACHE_NAME = "zai-pwa-v5";
+const CACHE_NAME = "zai-pwa-v6";
 const STATIC_ASSETS = [
   "/",
   "/favicon.ico",

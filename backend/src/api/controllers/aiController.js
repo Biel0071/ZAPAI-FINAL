@@ -1084,22 +1084,112 @@ async function testVoice(req, res) {
 
 async function transcribe(req, res) {
   try {
-    const mediaUrl = req.body?.mediaUrl || req.body?.media_url || req.body?.url || req.body?.audioUrl || req.body?.path || req.body?.fileName;
-    if (!mediaUrl) {
+    const companyId = String(
+      req.authTenantId ||
+      req.headers['x-company-id'] ||
+      req.headers['x-tenant-id'] ||
+      req.auth?.tenantId ||
+      req.body?.companyId ||
+      'default'
+    ).trim() || 'default';
+    const rawMessageId = req.body?.messageId ?? req.body?.message_id ?? null;
+    const numericMessageId = rawMessageId !== null && rawMessageId !== '' && Number.isFinite(Number(rawMessageId))
+      ? Number(rawMessageId)
+      : null;
+
+    const messageRepository = require('../../data/repositories/messageRepository');
+    let dbMessage = null;
+    if (numericMessageId !== null) {
+      dbMessage = await messageRepository.findById(numericMessageId, companyId).catch(() => null);
+      if (dbMessage?.transcription && req.body?.force !== true) {
+        return res.json({
+          text: dbMessage.transcription,
+          messageId: dbMessage.id,
+          saved: true,
+          cached: true,
+          provider: 'api_platform',
+        });
+      }
+    }
+
+    const pickNonBlob = (val) => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      return s && !s.startsWith('blob:') ? s : '';
+    };
+    const isGenericAudioPlaceholder = (val) => {
+      const s = String(val || '').trim().toLowerCase();
+      return !s || s === 'áudio' || s === 'audio' || s === '[audio]';
+    };
+
+    const bodyMediaCandidate =
+      pickNonBlob(req.body?.mediaUrl) ||
+      pickNonBlob(req.body?.media_url) ||
+      pickNonBlob(req.body?.url) ||
+      pickNonBlob(req.body?.audioUrl) ||
+      pickNonBlob(req.body?.path);
+
+    const dbMediaCandidate =
+      pickNonBlob(dbMessage?.mediaPath) ||
+      pickNonBlob(dbMessage?.mediaUrl);
+
+    const rawFileNameCandidate = [
+      req.body?.fileName,
+      req.body?.filename,
+      dbMessage?.fileName,
+      dbMessage?.metadata?.fileName,
+    ].find((c) => c && !isGenericAudioPlaceholder(c)) || '';
+
+    let resolvedMediaSource = bodyMediaCandidate || dbMediaCandidate || rawFileNameCandidate;
+
+    if (!resolvedMediaSource && dbMessage) {
+      try {
+        const db = require('../../infrastructure/config/database');
+        const histRes = await db.query(
+          `SELECT media_path
+           FROM whatsapp_history_items
+           WHERE (company_id = $1 OR ($1 IN ('default', '1') AND company_id IN ('default', '1')))
+             AND ((external_message_id IS NOT NULL AND external_message_id = $2) OR id::text = $3)
+             AND media_path IS NOT NULL
+             AND length(media_path) > 0
+           LIMIT 1`,
+          [companyId, String(dbMessage.whatsappMessageId || ''), String(rawMessageId || '')]
+        );
+        if (histRes.rows?.[0]?.media_path) {
+          resolvedMediaSource = String(histRes.rows[0].media_path).trim();
+        }
+      } catch (_) {}
+    }
+
+    if (!resolvedMediaSource) {
+      const blobFallback =
+        String(req.body?.mediaUrl || req.body?.url || '').trim();
+      if (blobFallback && !blobFallback.startsWith('blob:')) {
+        resolvedMediaSource = blobFallback;
+      }
+    }
+
+    if (!resolvedMediaSource) {
+      if (dbMessage && (dbMessage.type === 'audio' || dbMessage.mediaType === 'audio')) {
+        return res.status(422).json({
+          error: 'Áudio não disponível no servidor (mídia não entregue pelo WhatsApp).',
+        });
+      }
       return res.status(400).json({ error: 'URL do áudio não informada.' });
     }
-    const companyId = req.headers['x-company-id'] || req.headers['x-tenant-id'] || req.auth?.tenantId || req.body?.companyId || 'default';
-    const messageId = req.body?.messageId || req.body?.message_id || null;
+
     const { transcribeAudio } = require('../../../services/ai.service');
-    const text = await transcribeAudio({ mediaUrl, companyId });
+    const text = await transcribeAudio({ mediaUrl: resolvedMediaSource, companyId });
 
     let savedMessage = null;
-    if (messageId && text && String(text).trim()) {
+    if (numericMessageId !== null && text && String(text).trim()) {
       try {
-        const messageRepository = require('../../data/repositories/messageRepository');
         savedMessage = await messageRepository.updateMessageAnalysis(
-          messageId,
-          { transcription: String(text).trim(), transcribedAt: new Date().toISOString() },
+          numericMessageId,
+          {
+            transcription: String(text).trim(),
+            transcribedAt: new Date().toISOString(),
+            engine: 'api_platform',
+          },
           companyId
         );
         const io = req.app?.locals?.store?.io || global.io;
@@ -1113,11 +1203,19 @@ async function transcribe(req, res) {
 
     return res.json({
       text,
-      messageId: savedMessage?.id || messageId || null,
+      messageId: savedMessage?.id || rawMessageId || null,
       saved: Boolean(savedMessage),
+      provider: 'api_platform',
     });
   } catch (error) {
     console.error('[Transcription Controller] Error:', error.message);
+    if (error?.code === 'API_PLATFORM_KEY_REQUIRED' || error?.requiresApiKey) {
+      return res.status(503).json({
+        error: error.message,
+        errorCode: 'API_PLATFORM_KEY_REQUIRED',
+        requiresApiKey: true,
+      });
+    }
     return res.status(500).json({ error: error.message || 'Erro durante a transcrição do áudio.' });
   }
 }

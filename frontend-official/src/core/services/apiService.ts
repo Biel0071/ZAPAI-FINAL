@@ -2516,12 +2516,18 @@ export const apiService = {
       method: "POST",
     }),
 
-  transcribeAudio: (mediaUrl: string, companyIdOrOpts?: string | { companyId?: string; messageId?: string | number }) => {
+  transcribeAudio: (mediaUrl?: string | null, companyIdOrOpts?: string | { companyId?: string; messageId?: string | number; fileName?: string | null }) => {
     const opts = typeof companyIdOrOpts === "string" ? { companyId: companyIdOrOpts } : (companyIdOrOpts || {});
-    return request<{ text: string; messageId?: string | number; saved?: boolean }>({
+    const cleanUrl = typeof mediaUrl === "string" && mediaUrl.trim() ? mediaUrl.trim() : undefined;
+    return request<{ text: string; messageId?: string | number; saved?: boolean; cached?: boolean; provider?: string }>({
       endpoint: "/ai/transcribe",
       method: "POST",
-      body: { mediaUrl, companyId: opts.companyId, messageId: opts.messageId },
+      body: {
+        ...(cleanUrl ? { mediaUrl: cleanUrl } : {}),
+        companyId: opts.companyId,
+        messageId: opts.messageId,
+        ...(opts.fileName ? { fileName: opts.fileName } : {}),
+      },
       timeoutMs: 120_000,
     });
   },

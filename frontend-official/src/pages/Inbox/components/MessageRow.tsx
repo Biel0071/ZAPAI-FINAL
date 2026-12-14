@@ -8,6 +8,7 @@ import {
   Checks,
   Clock,
   PlayCircle,
+  Microphone,
   File as FileIcon,
   ImageSquare,
   Paperclip,
@@ -517,6 +518,18 @@ export const MessageRow = memo(function MessageRow({
   const mediaAccess = useProtectedMedia(isExplicitProduct || isPublicCatalogAsset ? null : rawAsset);
   const mediaUrl = isPublicCatalogAsset ? rawAsset : (isExplicitProduct ? (rawAsset || (message as any)?.url) : mediaAccess.url);
 
+  const transcribeSource = useMemo(() => {
+    const rawCandidate = typeof rawAsset === "string" && rawAsset.trim() && !rawAsset.startsWith("blob:") ? rawAsset.trim() : "";
+    const signedCandidate = typeof mediaUrl === "string" && mediaUrl.trim() && !mediaUrl.startsWith("blob:") ? mediaUrl.trim() : "";
+    const mediaPathCandidate =
+      typeof (message as any)?.mediaPath === "string" && (message as any).mediaPath.trim() && !(message as any).mediaPath.startsWith("blob:")
+        ? (message as any).mediaPath.trim()
+        : typeof (message as any)?.media_path === "string" && (message as any).media_path.trim() && !(message as any).media_path.trim().startsWith("blob:")
+          ? (message as any).media_path.trim()
+          : "";
+    return rawCandidate || signedCandidate || mediaPathCandidate || rawAsset || mediaUrl || "";
+  }, [rawAsset, mediaUrl, message]);
+
   const resolvedMediaType = isExplicitProduct
     ? "product"
     : (message.mediaType ??
@@ -582,7 +595,7 @@ export const MessageRow = memo(function MessageRow({
   }, [persistedTranscription, transcription, cacheKey]);
 
   useEffect(() => {
-    if (resolvedMediaType !== "audio" || message.fromMe || !mediaUrl || transcription) return;
+    if (resolvedMediaType !== "audio" || message.fromMe || transcription || (!transcribeSource && !message.id)) return;
     const msgKey = String(message.id || "");
     if (!msgKey || AUTO_STT_ATTEMPTED_IDS.has(msgKey)) return;
     AUTO_STT_ATTEMPTED_IDS.add(msgKey);
@@ -592,7 +605,11 @@ export const MessageRow = memo(function MessageRow({
     scheduleAutoTranscriptionTask(
       async () => {
         try {
-          const res = await apiService.transcribeAudio(mediaUrl, { messageId: msgKey });
+          const sttOpts = {
+            messageId: msgKey,
+            ...(message.fileName ? { fileName: message.fileName } : {}),
+          };
+          const res = await apiService.transcribeAudio(transcribeSource, sttOpts);
           const text = typeof res?.text === "string" ? res.text.trim() : "";
           if (!cancelled && text) {
             setTranscription(text);
@@ -618,13 +635,17 @@ export const MessageRow = memo(function MessageRow({
     return () => {
       cancelled = true;
     };
-  }, [resolvedMediaType, message.fromMe, message.id, mediaUrl, transcription, cacheKey]);
+  }, [resolvedMediaType, message.fromMe, message.id, message.fileName, transcribeSource, transcription, cacheKey]);
 
   const handleTranscribe = async () => {
-    if (!mediaUrl || isTranscribing) return;
+    if (isTranscribing || (!transcribeSource && !message.id)) return;
     setIsTranscribing(true);
     try {
-      const res = await apiService.transcribeAudio(mediaUrl, { messageId: message.id });
+      const sttOpts = {
+        messageId: message.id,
+        ...(message.fileName ? { fileName: message.fileName } : {}),
+      };
+      const res = await apiService.transcribeAudio(transcribeSource, sttOpts);
       if (res && res.text) {
         setTranscription(res.text);
         try {
@@ -636,9 +657,10 @@ export const MessageRow = memo(function MessageRow({
       }
     } catch (err: any) {
       console.error("Erro ao transcrever áudio:", err);
+      const cleanError = String(err?.message || "Tente novamente mais tarde.").replace(/^HTTP_\d+:\s*/i, "");
       toast({
         title: "Erro na transcrição",
-        description: err.message || "Tente novamente mais tarde.",
+        description: cleanError || "Tente novamente mais tarde.",
         variant: "destructive"
       });
     } finally {
@@ -657,7 +679,7 @@ export const MessageRow = memo(function MessageRow({
   const timeDescription = messageTime
     ? `Horário no WhatsApp: ${messageTime}${message.createdAt && message.createdAt !== messageTime ? ` · Recebida no sistema: ${message.createdAt}` : ""}`
     : "Horário não informado";
-  const showFallbackCard = !isCommerceCard && hasRenderableMedia && (mediaError || (!mediaUrl && !mediaAccess.loading));
+  const showFallbackCard = !isCommerceCard && hasRenderableMedia && resolvedMediaType !== "audio" && (mediaError || (!mediaUrl && !mediaAccess.loading));
   const mediaResolveLoggedRef = useRef(false);
   const mediaErrorLoggedRef = useRef(false);
 
@@ -836,7 +858,7 @@ export const MessageRow = memo(function MessageRow({
             </div>
           )}
 
-          {mediaUrl && backendOnline && !mediaError && !isCommerceCard && (
+          {(mediaUrl || resolvedMediaType === "audio") && backendOnline && !mediaError && !isCommerceCard && (
             <div className="mb-2" onClick={(event) => event.stopPropagation()}>
               {mediaLoading && (
                 <div className="mb-2">
@@ -908,11 +930,15 @@ export const MessageRow = memo(function MessageRow({
                       role="button"
                       tabIndex={0}
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-muted dark:hover:bg-white/5 transition-colors"
-                      onClick={() => onToggleAudio(message.id, mediaUrl)}
+                      onClick={() => (mediaUrl ? onToggleAudio?.(message.id, mediaUrl) : onDownloadMedia(message))}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          onToggleAudio(message.id, mediaUrl);
+                          if (mediaUrl) {
+                            onToggleAudio?.(message.id, mediaUrl);
+                          } else {
+                            onDownloadMedia(message);
+                          }
                         }
                       }}
                     >
@@ -937,11 +963,12 @@ export const MessageRow = memo(function MessageRow({
                     <div className="flex justify-center mt-1">
                       <button
                         type="button"
+                        data-testid="audio-transcribe-btn"
                         onClick={handleTranscribe}
-                        className="flex items-center justify-center gap-1.5 rounded-full border border-blue-500/50 bg-blue-500/10 px-4 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 transition-all hover:bg-blue-500/20 hover:text-blue-700 dark:hover:text-blue-300"
+                        className="flex items-center justify-center gap-1.5 rounded-full border border-blue-500/50 bg-blue-500/10 px-4 py-1 text-xs font-semibold text-blue-600 dark:text-blue-400 transition-all hover:bg-blue-500/20 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
                       >
-                        <span className="text-xs">Mic</span>
-                        Transcrever
+                        <Microphone className="h-3.5 w-3.5 shrink-0" weight="fill" />
+                        <span>Transcrever</span>
                       </button>
                     </div>
                   )}

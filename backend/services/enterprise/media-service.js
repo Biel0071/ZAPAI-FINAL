@@ -349,21 +349,47 @@ async function downloadFromWhatsApp({
     return null;
   }
 
+  if (!mediaMessage.mediaKey || mediaMessage.mediaKey.length === 0) {
+    if (typeof downloadMediaMessage !== 'function') {
+      return null;
+    }
+  }
+
   let buffer = null;
 
   if (maxBytes) {
-    const stream = await downloadContentFromMessage(mediaMessage, mediaType, { options: { timeout: 60000 } });
-    const chunks = [];
-    let size = 0;
-    const deadline = setTimeout(() => stream.destroy(new Error('History media download timed out')), 60000);
     try {
-      for await (const chunk of stream) {
-        size += chunk.length;
-        if (size > maxBytes) { stream.destroy(); throw new Error('History media exceeds download limit'); }
-        chunks.push(chunk);
+      const stream = await downloadContentFromMessage(mediaMessage, mediaType, { options: { timeout: 60000 } });
+      const chunks = [];
+      let size = 0;
+      const deadline = setTimeout(() => stream.destroy(new Error('History media download timed out')), 60000);
+      try {
+        for await (const chunk of stream) {
+          size += chunk.length;
+          if (size > maxBytes) { stream.destroy(); throw new Error('History media exceeds download limit'); }
+          chunks.push(chunk);
+        }
+        buffer = Buffer.concat(chunks);
+      } finally { clearTimeout(deadline); }
+    } catch (streamErr) {
+      if (typeof downloadMediaMessage === 'function') {
+        try {
+          const fallbackBuf = await downloadMediaMessage(
+            { message: { [`${mediaType}Message`]: mediaMessage } },
+            'buffer',
+            {},
+            {}
+          );
+          if (fallbackBuf && fallbackBuf.length > 0 && fallbackBuf.length <= maxBytes) {
+            buffer = fallbackBuf;
+          }
+        } catch (_) {}
       }
-      buffer = Buffer.concat(chunks);
-    } finally { clearTimeout(deadline); }
+      if (!buffer) {
+        console.warn(`[MEDIA-SVC] History media download skipped for ${mediaType}: ${streamErr?.message || streamErr}`);
+        return null;
+      }
+    }
   } else {
     try {
       buffer = await downloadMediaMessage(
