@@ -291,14 +291,14 @@ async function getMessagesByConversation(conversationId, options = {}) {
 
   let beforeClause = '';
   if (before && !Number.isNaN(before.getTime())) {
-    values.push(before.toISOString());
+    values.push(before);
     const beforeIdx = values.length;
     if (beforeId) {
       values.push(beforeId);
       const beforeIdIdx = values.length;
-      beforeClause = ` AND (m.timestamp,m.id) < ($${beforeIdx}::timestamp,$${beforeIdIdx}::integer)`;
+      beforeClause = ` AND (COALESCE(m.timestamp, m.created_at), m.id) < ($${beforeIdx}, $${beforeIdIdx}::integer)`;
     } else {
-      beforeClause = ` AND m.timestamp < ($${beforeIdx}::timestamp)`;
+      beforeClause = ` AND COALESCE(m.timestamp, m.created_at) < $${beforeIdx}`;
     }
   }
 

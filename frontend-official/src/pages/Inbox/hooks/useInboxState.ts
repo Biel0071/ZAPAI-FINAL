@@ -73,8 +73,8 @@ import type {
   QuickReplyMediaItem,
 } from "../types";
 
-const CONVERSATIONS_PAGE_SIZE = 100;
-const MESSAGE_PAGE_SIZE = 50;
+const CONVERSATIONS_PAGE_SIZE = 40;
+const MESSAGE_PAGE_SIZE = 40;
 const MESSAGE_CACHE_TTL_MS = 60_000;
 const DRAFT_TTL_MS = 5 * 60 * 1000;
 const RUNTIME_RECONNECTED_EVENT = "runtime:reconnected";
@@ -84,8 +84,16 @@ const SOCKET_FORCE_RECONNECT_DEBOUNCE_MS = 15_000;
 
 const EMPTY_MESSAGES_ARRAY: ChatMessage[] = [];
 
+function getConversationServerFilter(filter?: string): "archived" | "unread" | "ai" | "active" {
+  if (filter === "archived") return "archived";
+  if (filter === "unread") return "unread";
+  if (filter === "ai") return "ai";
+  return "active";
+}
+
 function getConversationPageKey(sessionId: string | null | undefined, filter?: string) {
-  return `${String(sessionId || "all").trim()}:${filter === "archived" ? "archived" : "all"}`;
+  const normSession = sessionId && sessionId !== "all" ? String(sessionId).trim().toLowerCase() : "all";
+  return `${normSession}:${getConversationServerFilter(filter)}`;
 }
 
 export function useConversationSearch(query: string, onResults: (rows: Conversation[]) => void) {
@@ -174,10 +182,13 @@ export function useInboxState() {
   const conversationPagesRef = useRef(new Map<string, { offset: number; hasMore: boolean }>());
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const loadingOlderMessagesRef = useRef(false);
   const [historySyncStatus, setHistorySyncStatus] = useState<"idle" | "requesting" | "requested" | "imported" | "error">("idle");
   const historySyncRequestedAtRef = useRef<Map<string, number>>(new Map());
   const [conversationsLoadFailed, setConversationsLoadFailed] = useState(false);
   const hasLoadedInitialRef = useRef(false);
+  const initialLoadDoneRef = useRef(false);
+  const prevStoreSessionRef = useRef<string | null | undefined>(undefined);
   const [messagesLoadFailed, setMessagesLoadFailed] = useState(false);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -1257,21 +1268,24 @@ export function useInboxState() {
           await apiService.getConversations(false, {
             limit: CONVERSATIONS_PAGE_SIZE,
             offset: 0,
+            filter: "active",
             sessionId: conversationSessionId ?? undefined,
           });
-        const pageKey = getConversationPageKey(conversationSessionId);
-        const hasMore = conversationsData.length === CONVERSATIONS_PAGE_SIZE;
+        const pageKey = getConversationPageKey(conversationSessionId, "all");
+        const hasMore = conversationsData.length >= CONVERSATIONS_PAGE_SIZE;
         conversationPagesRef.current.set(pageKey, { offset: conversationsData.length, hasMore });
         setHasMoreConversations(hasMore);
-        const persistedConversations = filterConversationsForSession(loadPersistedConversations(), conversationSessionId);
-        const combinedConversations = [...persistedConversations, ...conversationsData]
+        const seedConversations =
+          conversationsData.length > 0
+            ? conversationsData
+            : filterConversationsForSession(loadPersistedConversations(conversationSessionId), conversationSessionId);
+        const combinedConversations = seedConversations
           .filter((conversation) => !isOwnSessionConversation(conversation));
         const mergedDirectory = mergeContactDirectory(contactDirectoryRef.current, combinedConversations);
         contactDirectoryRef.current = mergedDirectory;
         persistContactDirectory(mergedDirectory);
 
-        const normalizedConversations = dedupeConversationsByScope(combinedConversations, mergedDirectory)
-          .slice(0, CONVERSATIONS_PAGE_SIZE);
+        const normalizedConversations = dedupeConversationsByScope(combinedConversations, mergedDirectory);
         setConversations(normalizedConversations);
 
         const dbPinnedIds = normalizedConversations
@@ -1317,6 +1331,8 @@ export function useInboxState() {
         setError(message);
         showErrorToast(message);
       } finally {
+        initialLoadDoneRef.current = true;
+        prevStoreSessionRef.current = useAppStore.getState().activeSessionId;
         setLoadingConversations(false);
       }
     };
@@ -1324,10 +1340,19 @@ export function useInboxState() {
     void loadInitial();
   }, [isOwnSessionConversation, loadConversationControls, markBackendOffline, markBackendOnline, refreshSessions, showErrorToast, setConversations, setSelectedConversationId, setSessions, refreshConversationCounts]);
 
+  const resolvedPaginationSessionId = useMemo(() => {
+    if (storeActiveSessionId === "all") return undefined;
+    if (storeActiveSessionId) return String(storeActiveSessionId).trim() || undefined;
+    return activeSession?.id ?? preferredSessionId ?? undefined;
+  }, [activeSession?.id, preferredSessionId, storeActiveSessionId]);
+
   // Re-fetch conversations strictly for current session when session filter changes
   useEffect(() => {
-    if (!hasLoadedInitialRef.current) return;
+    if (!initialLoadDoneRef.current) return;
+    if (prevStoreSessionRef.current === storeActiveSessionId) return;
+    prevStoreSessionRef.current = storeActiveSessionId;
     const targetSession = storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined;
+    const serverFilter = getConversationServerFilter(filter);
 
     let cancelled = false;
     conversationPagesRef.current.clear();
@@ -1347,13 +1372,14 @@ export function useInboxState() {
       .getConversations(true, {
         limit: CONVERSATIONS_PAGE_SIZE,
         offset: 0,
+        filter: serverFilter,
         sessionId: targetSession,
       })
       .then((data) => {
         if (cancelled) return;
         markBackendOnline();
-        const pageKey = getConversationPageKey(targetSession);
-        const hasMore = data.length === CONVERSATIONS_PAGE_SIZE;
+        const pageKey = getConversationPageKey(targetSession, filter);
+        const hasMore = data.length >= CONVERSATIONS_PAGE_SIZE;
         conversationPagesRef.current.set(pageKey, { offset: data.length, hasMore });
         setHasMoreConversations(hasMore);
         const sessionScoped = filterConversationsForSession(data, targetSession);
@@ -1377,18 +1403,20 @@ export function useInboxState() {
     return () => {
       cancelled = true;
     };
-  }, [storeActiveSessionId, isOwnSessionConversation, markBackendOnline, setConversations, setSelectedConversationId, refreshConversationCounts]);
+  }, [storeActiveSessionId, filter, isOwnSessionConversation, markBackendOnline, setConversations, setSelectedConversationId, refreshConversationCounts]);
 
-  // Carrega a primeira página arquivada sob demanda; páginas antigas vêm ao rolar.
+  // Carrega a primeira página de cada filtro sob demanda; páginas antigas vêm ao rolar.
   useEffect(() => {
-    if (filter !== "archived") return;
-    const targetSession = storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined;
-    const pageKey = getConversationPageKey(targetSession, "archived");
+    const targetSession = resolvedPaginationSessionId;
+    const serverFilter = getConversationServerFilter(filter);
+    const pageKey = getConversationPageKey(targetSession, filter);
     const existingPage = conversationPagesRef.current.get(pageKey);
     if (existingPage) {
       setHasMoreConversations(existingPage.hasMore);
       return;
     }
+    if (!initialLoadDoneRef.current && serverFilter === "active") return;
+
     let cancelled = false;
     setLoadingConversations(true);
 
@@ -1396,41 +1424,45 @@ export function useInboxState() {
       .getConversations(true, {
         limit: CONVERSATIONS_PAGE_SIZE,
         offset: 0,
-        filter: "archived",
+        filter: serverFilter,
         sessionId: targetSession,
       })
-      .then((archivedRows) => {
-        if (cancelled || !Array.isArray(archivedRows)) return;
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
         markBackendOnline();
-        const hasMore = archivedRows.length === CONVERSATIONS_PAGE_SIZE;
-        conversationPagesRef.current.set(pageKey, { offset: archivedRows.length, hasMore });
+        const hasMore = rows.length >= CONVERSATIONS_PAGE_SIZE;
+        conversationPagesRef.current.set(pageKey, { offset: rows.length, hasMore });
         setHasMoreConversations(hasMore);
-        const sessionScoped = filterConversationsForSession(archivedRows, targetSession);
+        const sessionScoped = filterConversationsForSession(rows, targetSession);
         const validRows = sessionScoped.filter((c) => !isOwnSessionConversation(c));
 
-        setConversations((prev) => {
-          const map = new Map<string, Conversation>();
-          for (const c of prev) {
-            map.set(String(c.id), c);
-          }
-          for (const item of validRows) {
-            const prevItem = map.get(String(item.id));
-            map.set(String(item.id), {
-              ...prevItem,
-              ...item,
-              archived: true,
-              status: "archived",
-            });
-          }
-          return Array.from(map.values());
-        });
+        if (serverFilter === "archived") {
+          setConversations((prev) => {
+            const map = new Map<string, Conversation>();
+            for (const c of prev) {
+              map.set(String(c.id), c);
+            }
+            for (const item of validRows) {
+              const prevItem = map.get(String(item.id));
+              map.set(String(item.id), {
+                ...prevItem,
+                ...item,
+                archived: true,
+                status: "archived",
+              });
+            }
+            return Array.from(map.values());
+          });
 
-        const newArchivedIds = validRows.map((c) => String(c.id));
-        setArchivedChatIds((prev) => Array.from(new Set([...prev, ...newArchivedIds])));
+          const newArchivedIds = validRows.map((c) => String(c.id));
+          setArchivedChatIds((prev) => Array.from(new Set([...prev, ...newArchivedIds])));
+        } else {
+          mergeConversationsSnapshot(validRows, targetSession ?? null);
+        }
         void refreshConversationCounts(targetSession);
       })
       .catch((err) => {
-        if (!cancelled) console.warn("[INBOX] Falha ao carregar conversas arquivadas:", err);
+        if (!cancelled) console.warn(`[INBOX] Falha ao carregar filtro ${serverFilter}:`, err);
       })
       .finally(() => {
         if (!cancelled) setLoadingConversations(false);
@@ -1439,54 +1471,7 @@ export function useInboxState() {
     return () => {
       cancelled = true;
     };
-  }, [filter, storeActiveSessionId, isOwnSessionConversation, markBackendOnline, setConversations, setArchivedChatIds, refreshConversationCounts]);
-
-  useEffect(() => {
-    const targetSession = filter === "archived"
-      ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
-      : activeSession?.id ?? preferredSessionId ?? undefined;
-    const page = conversationPagesRef.current.get(getConversationPageKey(targetSession, filter));
-    setHasMoreConversations(page?.hasMore ?? false);
-  }, [activeSession?.id, filter, preferredSessionId, storeActiveSessionId]);
-
-  const hydrateConversationHistoryForAnalysis = useCallback(async (conversationId: string, seedMessages: ChatMessage[]) => {
-    if (!seedMessages.length) return;
-
-    const normalizedConversationId = String(conversationId);
-    let merged = seedMessages;
-    let before = seedMessages[0]?.timestamp || seedMessages[0]?.createdAt;
-    let beforeId = /^\d+$/.test(String(seedMessages[0]?.id || '')) ? String(seedMessages[0].id) : undefined;
-
-    for (let page = 0; page < 2; page += 1) {
-      if (!before) break;
-
-      const olderBatch = await apiService.getMessages(conversationId, {
-        limit: MESSAGE_PAGE_SIZE,
-        before,
-        beforeId,
-      });
-
-      if (!olderBatch.length) break;
-
-      const normalizedBatch = olderBatch
-        .map((item) => ({ ...item, conversationId: item.conversationId ?? normalizedConversationId }))
-        .filter((item) => String(item.conversationId ?? "") === normalizedConversationId);
-
-      if (!normalizedBatch.length) break;
-
-      merged = sortMessagesAsc(mergeMessagesById(merged, normalizedBatch));
-      before = normalizedBatch[0]?.timestamp || normalizedBatch[0]?.createdAt;
-      beforeId = /^\d+$/.test(String(normalizedBatch[0]?.id || '')) ? String(normalizedBatch[0].id) : undefined;
-
-      if (olderBatch.length < MESSAGE_PAGE_SIZE) break;
-    }
-
-    updateConversationMessageStore(conversationId, merged, merged.length >= MESSAGE_PAGE_SIZE);
-
-    if (String(selectedConversationRef.current?.id ?? "") === normalizedConversationId) {
-      setMessagesForConversation(normalizedConversationId, merged);
-    }
-  }, [setMessagesForConversation, updateConversationMessageStore]);
+  }, [filter, resolvedPaginationSessionId, isOwnSessionConversation, markBackendOnline, mergeConversationsSnapshot, setConversations, setArchivedChatIds, refreshConversationCounts]);
 
   const loadConversationMessages = useCallback(
     async (conversationId: string, options?: { force?: boolean; background?: boolean }) => {
@@ -1576,7 +1561,6 @@ export function useInboxState() {
             }
           }
 
-          void hydrateConversationHistoryForAnalysis(normalizedConversationId, sorted);
           return;
         }
 
@@ -1589,8 +1573,6 @@ export function useInboxState() {
           scheduleScrollToBottom("auto");
         }
         updateConversationMessageStore(normalizedConversationId, mergedWithCache, hasMore);
-
-        void hydrateConversationHistoryForAnalysis(normalizedConversationId, sorted);
       } catch (err) {
         markBackendOffline(err);
         if (activeMessageRequestRef.current.get(normalizedConversationId) !== requestId) return;
@@ -1605,7 +1587,7 @@ export function useInboxState() {
         }
       }
     },
-    [hydrateConversationHistoryForAnalysis, markBackendOffline, markBackendOnline, scheduleScrollToBottom, showErrorToast, updateConversationMessageStore, setMessagesForConversation],
+    [markBackendOffline, markBackendOnline, scheduleScrollToBottom, showErrorToast, updateConversationMessageStore, setMessagesForConversation],
   );
 
   useEffect(() => {
@@ -1804,22 +1786,21 @@ export function useInboxState() {
     setLoadingConversations(true);
     setConversationsLoadFailed(false);
     try {
-      const targetSession = filter === "archived"
-        ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
-        : activeSession?.id ?? preferredSessionId ?? undefined;
+      const targetSession = resolvedPaginationSessionId;
+      const serverFilter = getConversationServerFilter(filter);
       const latestConversations = await apiService.getConversations(true, {
         limit: CONVERSATIONS_PAGE_SIZE,
         offset: 0,
         sessionId: targetSession,
-        filter: filter === "archived" ? "archived" : undefined,
+        filter: serverFilter,
       });
       markBackendOnline();
       const pageKey = getConversationPageKey(targetSession, filter);
       const page = conversationPagesRef.current.get(pageKey);
-      const hasMore = page?.hasMore ?? latestConversations.length === CONVERSATIONS_PAGE_SIZE;
+      const hasMore = page?.hasMore ?? latestConversations.length >= CONVERSATIONS_PAGE_SIZE;
       conversationPagesRef.current.set(pageKey, { offset: page?.offset ?? latestConversations.length, hasMore });
       setHasMoreConversations(hasMore);
-      mergeConversationsSnapshot(latestConversations);
+      mergeConversationsSnapshot(latestConversations, targetSession ?? null);
       setError(null);
     } catch {
       markBackendOffline("retry_conversations_failed");
@@ -1830,15 +1811,13 @@ export function useInboxState() {
     } finally {
       setLoadingConversations(false);
     }
-  }, [activeSession?.id, filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, preferredSessionId, showErrorToast, searchQuery, storeActiveSessionId, conversationSearch.retry]);
+  }, [filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, resolvedPaginationSessionId, showErrorToast, searchQuery, conversationSearch.retry]);
 
   const handleLoadMoreConversations = useCallback(async () => {
     if (loadingMoreConversationsRef.current) return;
-    const targetSession = filter === "archived"
-      ? storeActiveSessionId && storeActiveSessionId !== "all" ? storeActiveSessionId : undefined
-      : activeSession?.id ?? preferredSessionId ?? undefined;
-    const targetFilter = filter === "archived" ? "archived" : undefined;
-    const pageKey = getConversationPageKey(targetSession, targetFilter);
+    const targetSession = resolvedPaginationSessionId;
+    const serverFilter = getConversationServerFilter(filter);
+    const pageKey = getConversationPageKey(targetSession, filter);
     const page = conversationPagesRef.current.get(pageKey);
     if (!page?.hasMore) return;
     loadingMoreConversationsRef.current = true;
@@ -1848,17 +1827,17 @@ export function useInboxState() {
         limit: CONVERSATIONS_PAGE_SIZE,
         offset: page.offset,
         sessionId: targetSession,
-        filter: targetFilter,
+        filter: serverFilter,
       });
       markBackendOnline();
       const nextPage = {
         offset: page.offset + olderConversations.length,
-        hasMore: olderConversations.length === CONVERSATIONS_PAGE_SIZE,
+        hasMore: olderConversations.length >= CONVERSATIONS_PAGE_SIZE,
       };
       conversationPagesRef.current.set(pageKey, nextPage);
       setHasMoreConversations(nextPage.hasMore);
       mergeConversationsSnapshot(olderConversations, targetSession ?? null);
-      if (targetFilter === "archived") {
+      if (serverFilter === "archived") {
         setArchivedChatIds((prev) => Array.from(new Set([...prev, ...olderConversations.map((conversation) => String(conversation.id))])));
       }
     } catch (err) {
@@ -1868,7 +1847,7 @@ export function useInboxState() {
       loadingMoreConversationsRef.current = false;
       setLoadingMoreConversations(false);
     }
-  }, [activeSession?.id, filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, preferredSessionId, setArchivedChatIds, showErrorToast, storeActiveSessionId]);
+  }, [filter, markBackendOffline, markBackendOnline, mergeConversationsSnapshot, resolvedPaginationSessionId, setArchivedChatIds, showErrorToast]);
 
   const handleRetryMessages = useCallback(async () => {
     if (!selectedConversation?.id) return;
@@ -1892,9 +1871,14 @@ export function useInboxState() {
 
 
   const handleLoadOlderMessages = useCallback(async () => {
-    if (!selectedConversation?.id || !messages.length || loadingOlderMessages) return;
+    if (!selectedConversation?.id || !messages.length || loadingOlderMessagesRef.current) return;
 
+    loadingOlderMessagesRef.current = true;
     setLoadingOlderMessages(true);
+    const viewport = getMessagesViewport();
+    const prevScrollHeight = viewport?.scrollHeight ?? 0;
+    const prevScrollTop = viewport?.scrollTop ?? 0;
+
     try {
       const cacheKey = selectedConversation ? getConversationKey(selectedConversation) : null;
       const before = (cacheKey ? messageCacheRef.current.get(cacheKey)?.oldestCursor : null) || messages[0]?.timestamp || messages[0]?.createdAt;
@@ -1922,6 +1906,18 @@ export function useInboxState() {
         return sorted;
       });
 
+      if (viewport && prevScrollHeight > 0) {
+        window.requestAnimationFrame(() => {
+          const vp = getMessagesViewport();
+          if (vp) {
+            const delta = vp.scrollHeight - prevScrollHeight;
+            if (delta > 0) {
+              vp.scrollTop = prevScrollTop + delta;
+            }
+          }
+        });
+      }
+
       setHasMoreMessages(nextHasMore);
 
       if (!nextHasMore && selectedConversation?.id) {
@@ -1944,9 +1940,10 @@ export function useInboxState() {
       setError(message);
       showErrorToast(message);
     } finally {
+      loadingOlderMessagesRef.current = false;
       setLoadingOlderMessages(false);
     }
-  }, [selectedConversation, messages, loadingOlderMessages, hasMoreMessages, markBackendOffline, showErrorToast, updateConversationMessageStore, setMessagesForConversation]);
+  }, [getMessagesViewport, selectedConversation, messages, hasMoreMessages, markBackendOffline, showErrorToast, updateConversationMessageStore, setMessagesForConversation]);
 
   // Visual scroll area updates
   useEffect(() => {
@@ -2070,7 +2067,7 @@ export function useInboxState() {
     prevConvIdScrollRef.current = currentConvId;
 
     const lastMessage = messages[messages.length - 1];
-    const tailKey = `${selectedConversation.id}:${lastMessage?.id ?? "none"}:${messages.length}`;
+    const tailKey = `${selectedConversation.id}:${lastMessage?.id ?? "none"}`;
     const previousTailKey = lastRenderedTailKeyRef.current;
     lastRenderedTailKeyRef.current = tailKey;
 

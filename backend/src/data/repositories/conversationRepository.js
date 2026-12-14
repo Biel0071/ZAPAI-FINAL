@@ -682,6 +682,8 @@ async function listConversations(companyId, limit = 50, options = {}) {
     whereClause += " AND (conv.archived = true OR conv.status = 'archived')";
   } else if (filter === 'unread') {
     whereClause += " AND conv.unread_count > 0 AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived'))";
+  } else if (filter === 'ai') {
+    whereClause += " AND conv.ai_enabled = true AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived'))";
   } else if (filter === 'active' || options?.status === 'active' || options?.status === 'open') {
     whereClause += " AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived'))";
   }

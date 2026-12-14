@@ -40,6 +40,34 @@ function runtimeWarn(...args: Parameters<typeof console.warn>) {
   if (RUNTIME_DEBUG_LOGS) console.warn(...args);
 }
 
+const RUNTIME_CONVERSATIONS_PAGE_SIZE = 40;
+
+export function mergePageOneConversations(
+  prev: Conversation[],
+  incoming: Conversation[],
+  targetSessionId?: string,
+): Conversation[] {
+  const normalizedTarget =
+    targetSessionId && targetSessionId !== "all" ? String(targetSessionId).trim().toLowerCase() : "";
+  const compatiblePrev = normalizedTarget
+    ? prev.filter((c) => {
+        const s = String(c.sessionId ?? (c as any).session_id ?? "main").trim().toLowerCase();
+        return s === normalizedTarget;
+      })
+    : prev;
+  if (compatiblePrev.length === 0) return incoming;
+  const byId = new Map<string, Conversation>();
+  for (const item of compatiblePrev) {
+    byId.set(String(item.id), item);
+  }
+  for (const fresh of incoming) {
+    const key = String(fresh.id);
+    const existing = byId.get(key);
+    byId.set(key, existing ? { ...existing, ...fresh } : fresh);
+  }
+  return Array.from(byId.values());
+}
+
 export async function refreshHistoryForActiveConversation(
   conversationId: string,
   dependencies: {
@@ -285,7 +313,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       const [sessionsResult, conversationsResult, metricsResult] = await Promise.allSettled([
         apiService.listSessions(),
         apiService.getConversations(Boolean(options?.forceConversations), {
-          limit: 100,
+          limit: RUNTIME_CONVERSATIONS_PAGE_SIZE,
           sessionId: conversationSessionId,
         }),
         apiService.getMetrics(activeSessionId),
@@ -319,7 +347,11 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           if (session.status === "connected") store.clearLastQr(session.id);
         }
       }
-      if (conversationsOk) store.setConversations(conversationsResult.value);
+      if (conversationsOk) {
+        store.setConversations((prev) =>
+          mergePageOneConversations(prev, conversationsResult.value, conversationSessionId),
+        );
+      }
       if (metricsOk) store.setMetrics(metricsResult.value);
 
       const apiHealthy = sessionsOk && conversationsOk && metricsOk;
@@ -383,10 +415,12 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setTimeout(() => {
         conversationRefreshDebounceRef.current.delete(key);
         void apiService
-          .getConversations(true, { limit: 100, sessionId: sessionId || undefined })
+          .getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: sessionId || undefined })
           .then((rows) => {
             if (Array.isArray(rows) && rows.length > 0) {
-              useAppStore.getState().setConversations(rows);
+              useAppStore.getState().setConversations((prev) =>
+                mergePageOneConversations(prev, rows, sessionId),
+              );
             }
           })
           .catch(() => {});
@@ -558,10 +592,13 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           const store = useAppStore.getState();
           loadedChats.forEach((chat) => store.upsertConversation(chat));
         } else if ((payload as any)?.sessionId) {
-          void apiService.getConversations(true, { limit: 100, sessionId: (payload as any).sessionId })
+          const payloadSessionId = (payload as any).sessionId;
+          void apiService.getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: payloadSessionId })
             .then((rows) => {
               if (Array.isArray(rows) && rows.length > 0) {
-                useAppStore.getState().setConversations(rows);
+                useAppStore.getState().setConversations((prev) =>
+                  mergePageOneConversations(prev, rows, payloadSessionId),
+                );
               }
             })
             .catch(() => {});
@@ -988,13 +1025,15 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       try {
         const [metrics, conversations] = await Promise.all([
           apiService.getMetrics(activeSessionId),
-          apiService.getConversations(true, { limit: 100, sessionId: targetSession }),
+          apiService.getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: targetSession }),
         ]);
         const metricsOk = Boolean(metrics);
         const conversationsOk = Array.isArray(conversations);
         useAppStore.getState().setMetrics(metrics);
         if (conversationsOk) {
-          useAppStore.getState().setConversations(conversations);
+          useAppStore.getState().setConversations((prev) =>
+            mergePageOneConversations(prev, conversations, targetSession),
+          );
         }
         sessionDataRefreshRef.current = {
           metricsSessionId: activeSessionId,
