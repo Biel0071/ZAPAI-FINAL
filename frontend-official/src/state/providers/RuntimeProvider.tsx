@@ -40,6 +40,34 @@ function runtimeWarn(...args: Parameters<typeof console.warn>) {
   if (RUNTIME_DEBUG_LOGS) console.warn(...args);
 }
 
+const RUNTIME_CONVERSATIONS_PAGE_SIZE = 40;
+
+export function mergePageOneConversations(
+  prev: Conversation[],
+  incoming: Conversation[],
+  targetSessionId?: string,
+): Conversation[] {
+  const normalizedTarget =
+    targetSessionId && targetSessionId !== "all" ? String(targetSessionId).trim().toLowerCase() : "";
+  const compatiblePrev = normalizedTarget
+    ? prev.filter((c) => {
+        const s = String(c.sessionId ?? (c as any).session_id ?? "main").trim().toLowerCase();
+        return s === normalizedTarget;
+      })
+    : prev;
+  if (compatiblePrev.length === 0) return incoming;
+  const byId = new Map<string, Conversation>();
+  for (const item of compatiblePrev) {
+    byId.set(String(item.id), item);
+  }
+  for (const fresh of incoming) {
+    const key = String(fresh.id);
+    const existing = byId.get(key);
+    byId.set(key, existing ? { ...existing, ...fresh } : fresh);
+  }
+  return Array.from(byId.values());
+}
+
 export async function refreshHistoryForActiveConversation(
   conversationId: string,
   dependencies: {
@@ -276,7 +304,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         options?.skipConversations
           ? Promise.resolve<Conversation[] | null>(null)
           : apiService.getConversations(Boolean(options?.forceConversations), {
-              limit: 100,
+              limit: RUNTIME_CONVERSATIONS_PAGE_SIZE,
               sessionId: conversationSessionId,
             }),
         apiService.getMetrics(activeSessionId),
@@ -306,15 +334,9 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       }
       if (conversationsOk && conversationsResult.value) {
         const fetched = conversationsResult.value;
-        const hasLargerSameSessionList =
-          store.conversations.length > fetched.length &&
-          fetched.length >= 100 &&
-          (!conversationSessionId || store.conversations.every((c) => isSessionMatch(c.sessionId, conversationSessionId)));
-        if (hasLargerSameSessionList) {
-          store.upsertConversations(fetched);
-        } else {
-          store.setConversations(fetched);
-        }
+        store.setConversations((prev) =>
+          mergePageOneConversations(prev, fetched, conversationSessionId),
+        );
       }
       if (metricsOk) store.setMetrics(metricsResult.value);
 
@@ -372,12 +394,14 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setTimeout(() => {
         conversationRefreshDebounceRef.current.delete(key);
         void apiService
-          .getConversations(true, { limit: 100, sessionId: sessionId || undefined })
+          .getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: sessionId || undefined })
           .then((rows) => {
             const active = useAppStore.getState().activeSessionId;
             const isOtherInstance = Boolean(sessionId && active && active !== "all" && active !== sessionId);
             if (!isOtherInstance && Array.isArray(rows) && rows.length > 0) {
-              useAppStore.getState().upsertConversations(rows);
+              useAppStore.getState().setConversations((prev) =>
+                mergePageOneConversations(prev, rows, sessionId),
+              );
             }
           })
           .catch(() => {});
@@ -549,10 +573,13 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
           const store = useAppStore.getState();
           loadedChats.forEach((chat) => store.upsertConversation(chat));
         } else if ((payload as any)?.sessionId) {
-          void apiService.getConversations(true, { limit: 100, sessionId: (payload as any).sessionId })
+          const payloadSessionId = (payload as any).sessionId;
+          void apiService.getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: payloadSessionId })
             .then((rows) => {
               if (Array.isArray(rows) && rows.length > 0) {
-                useAppStore.getState().setConversations(rows);
+                useAppStore.getState().setConversations((prev) =>
+                  mergePageOneConversations(prev, rows, payloadSessionId),
+                );
               }
             })
             .catch(() => {});
@@ -981,20 +1008,13 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
         const targetSession = activeSessionId && activeSessionId !== "all" ? activeSessionId : undefined;
         const [metrics, conversations] = await Promise.all([
           apiService.getMetrics(activeSessionId),
-          apiService.getConversations(true, { limit: 100, sessionId: targetSession }),
+          apiService.getConversations(true, { limit: RUNTIME_CONVERSATIONS_PAGE_SIZE, sessionId: targetSession }),
         ]);
         useAppStore.getState().setMetrics(metrics);
         if (Array.isArray(conversations)) {
-          const store = useAppStore.getState();
-          const hasLargerSameSessionList =
-            store.conversations.length > conversations.length &&
-            conversations.length >= 100 &&
-            (!targetSession || store.conversations.every((c) => isSessionMatch(c.sessionId, targetSession)));
-          if (hasLargerSameSessionList) {
-            store.upsertConversations(conversations);
-          } else {
-            store.setConversations(conversations);
-          }
+          useAppStore.getState().setConversations((prev) =>
+            mergePageOneConversations(prev, conversations, targetSession),
+          );
         }
       } catch (err) {
         console.error("[Runtime] Failed to fetch session data for:", activeSessionId, err);

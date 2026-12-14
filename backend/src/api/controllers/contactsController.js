@@ -32,8 +32,8 @@ async function listContacts(req, res) {
       try {
         const companyId = req.query?.companyId || req.auth?.tenantId || process.env.DEFAULT_COMPANY_ID || 'default';
         const requestedSessionId = req.query?.sessionId ? String(req.query.sessionId).trim() : null;
-        const requestedLimit = Number(req.query?.limit) || 2000;
-        const limit = Math.min(Math.max(requestedLimit, 1), 10000);
+        const requestedLimit = Number(req.query?.limit) || 25000;
+        const limit = Math.min(Math.max(requestedLimit, 1), 50000);
         const forceRefresh = req.query?.refresh === 'true' || req.query?.force === 'true';
         const scope = String(req.query?.scope || 'recent').trim().toLowerCase();
         const searchTerm = String(req.query?.search || '').trim();
@@ -42,19 +42,27 @@ async function listContacts(req, res) {
           requireMessages: false,
           useCache: !forceRefresh,
           sessionId: requestedSessionId || undefined,
+          filter: 'all',
+          includeArchived: true,
           includeHistorical,
         });
-        contacts = contactsService.listContactsFromConversations(conversations);
+        contacts = contactsService.listContactsFromConversations(conversations, {
+          sessionId: requestedSessionId || undefined,
+        });
 
         // Enrich or merge leads table depending on scope ('recent' only enriches active recent contacts; 'all' includes full historical base)
         try {
           let leadsRes;
           if (requestedSessionId) {
+            const isMainAlias = ['main', 'default'].includes(requestedSessionId.toLowerCase());
+            const sessionPred = isMainAlias
+              ? `(c.session_id = $2 OR c.session_id IS NULL OR c.session_id = '')`
+              : `c.session_id = $2`;
             leadsRes = await query(
               `SELECT DISTINCT l.id, l.company_id, l.phone, l.name, l.created_at, l.is_blocked 
                FROM leads l
                INNER JOIN conversations c ON c.lead_id = l.id
-               WHERE l.company_id = $1 AND c.session_id = $2
+               WHERE l.company_id = $1 AND ${sessionPred}
                ORDER BY l.created_at DESC 
                LIMIT $3`,
               [companyId, requestedSessionId, limit]

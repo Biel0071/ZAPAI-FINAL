@@ -7,7 +7,7 @@ import type {
   SessionInfo,
 } from "@/core/services/apiService";
 
-export type DashboardMapScope = "regions" | "states" | "ddds";
+export type DashboardMapScope = "regions" | "states" | "cities" | "ddds";
 
 export type DashboardLovableMetricCard = {
   label: string;
@@ -56,6 +56,11 @@ export type LeadPin = {
   stateCode?: string;
   stateName?: string;
   region?: string;
+  city?: string;
+  cep?: string;
+  neighborhood?: string;
+  street?: string;
+  precision?: string;
   hasExactCoords?: boolean;
   conversationId?: string | number;
 };
@@ -82,6 +87,7 @@ export type DashboardLovableViewModel = {
     scopes: Array<{ id: DashboardMapScope; label: string }>;
     regionRows: DashboardMapRow[];
     stateRows: DashboardMapRow[];
+    cityRows: DashboardMapRow[];
     dddRows: DashboardMapRow[];
     points: DashboardMapPoint[];
     leadPins: LeadPin[];
@@ -101,6 +107,7 @@ const DASHBOARD_TABS: DashboardLovableTab[] = [
 const MAP_SCOPES: Array<{ id: DashboardMapScope; label: string }> = [
   { id: "regions", label: "Regiões" },
   { id: "states", label: "Estados" },
+  { id: "cities", label: "Cidades & CEPs" },
   { id: "ddds", label: "DDDs" },
 ];
 
@@ -347,6 +354,7 @@ function buildAggregates(conversations: Conversation[]) {
     totalMapped,
     regionRows,
     stateRows,
+    cityRows: [],
     dddRows,
     points,
     leadPins,
@@ -358,6 +366,7 @@ export function getDashboardMapRows(
   scope: DashboardMapScope,
 ): DashboardMapRow[] {
   if (scope === "states") return map.stateRows;
+  if (scope === "cities") return map.cityRows || [];
   if (scope === "ddds") return map.dddRows;
   return map.regionRows;
 }
@@ -426,6 +435,7 @@ export function createDashboardLovableViewModel(params: {
   const totalMapped = summaryMap ? Number(summaryMap.totalMapped ?? 0) : localAggregates.totalMapped;
   const regionRows = summaryMap ? summaryMap.regionRows : localAggregates.regionRows;
   const stateRows = summaryMap ? summaryMap.stateRows : localAggregates.stateRows;
+  const cityRows = summaryMap?.cityRows || localAggregates.cityRows || [];
   const dddRows = summaryMap ? summaryMap.dddRows : localAggregates.dddRows;
   const points = summaryMap ? summaryMap.points : localAggregates.points;
   const leadPins = summaryMap ? summaryMap.leadPins : localAggregates.leadPins;
@@ -514,6 +524,7 @@ export function createDashboardLovableViewModel(params: {
       scopes: MAP_SCOPES,
       regionRows,
       stateRows,
+      cityRows,
       dddRows,
       points,
       leadPins,

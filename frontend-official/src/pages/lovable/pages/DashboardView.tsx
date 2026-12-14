@@ -196,6 +196,8 @@ export interface DashboardViewProps {
   onMapScopeChange: (scope: DashboardMapScope) => void;
   onResetMap: () => void;
   onExportMap: () => void;
+  onRecalculateGeo?: () => void;
+  recalculatingGeo?: boolean;
   dateRange: string;
   onDateRangeChange: (range: any) => void;
   customStart: string;
@@ -222,6 +224,8 @@ export function DashboardView({
   onMapScopeChange,
   onResetMap,
   onExportMap,
+  onRecalculateGeo,
+  recalculatingGeo = false,
   dateRange,
   onDateRangeChange,
   customStart,
@@ -285,7 +289,7 @@ export function DashboardView({
   const [leadSearchQuery, setLeadSearchQuery] = useState("");
   const [rightPanelTab, setRightPanelTab] = useState<"geography" | "leads">("geography");
   const [selectedGeoFilter, setSelectedGeoFilter] = useState<{
-    type: "region" | "state" | "ddd" | null;
+    type: "region" | "state" | "city" | "ddd" | null;
     value: string | null;
   }>({ type: null, value: null });
 
@@ -309,6 +313,10 @@ export function DashboardView({
       if (selectedGeoFilter.type === "state") {
         return stateCode === selectedGeoFilter.value;
       }
+      if (selectedGeoFilter.type === "city") {
+        const pinCityLabel = pin.city && stateCode ? `${pin.city} - ${stateCode}` : pin.city || "";
+        return pinCityLabel === selectedGeoFilter.value || pin.city === selectedGeoFilter.value;
+      }
       if (selectedGeoFilter.type === "ddd") {
         return ddd === selectedGeoFilter.value;
       }
@@ -328,6 +336,9 @@ export function DashboardView({
       state: string;
       stateName: string;
       region: string;
+      city?: string;
+      cep?: string;
+      precision?: string;
       funnelStage: string;
       lat: number;
       lng: number;
@@ -355,6 +366,9 @@ export function DashboardView({
           state: lead.stateCode || meta?.stateCode || "—",
           stateName: lead.stateName || meta?.stateName || "Brasil",
           region: lead.region || meta?.region || "—",
+          city: (lead as any).city || undefined,
+          cep: (lead as any).cep || undefined,
+          precision: (lead as any).precision || undefined,
           funnelStage: lead.funnel_stage || "new_lead",
           lat: Number(lead.lat ?? meta?.lat ?? 0),
           lng: Number(lead.lng ?? meta?.lng ?? 0),
@@ -378,6 +392,9 @@ export function DashboardView({
           state: pin.stateCode || meta?.stateCode || "—",
           stateName: pin.stateName || meta?.stateName || "Brasil",
           region: pin.region || meta?.region || "—",
+          city: pin.city,
+          cep: pin.cep,
+          precision: pin.precision,
           funnelStage: pin.funnelStage,
           lat: pin.lat,
           lng: pin.lng,
@@ -403,6 +420,9 @@ export function DashboardView({
         state: pin.stateCode || meta?.stateCode || "—",
         stateName: pin.stateName || meta?.stateName || "Brasil",
         region: pin.region || meta?.region || "—",
+        city: pin.city,
+        cep: pin.cep,
+        precision: pin.precision,
         funnelStage: pin.funnelStage,
         lat: pin.lat,
         lng: pin.lng,
@@ -462,13 +482,18 @@ export function DashboardView({
         const matchName = lead.name.toLowerCase().includes(query);
         const matchPhone = lead.phone.includes(query);
         const matchState = lead.state.toLowerCase().includes(query) || lead.stateName.toLowerCase().includes(query);
-        if (!matchName && !matchPhone && !matchState) return false;
+        const matchCity = (lead.city || "").toLowerCase().includes(query) || (lead.cep || "").includes(query);
+        if (!matchName && !matchPhone && !matchState && !matchCity) return false;
       }
       if (selectedGeoFilter.type === "region") {
         return lead.region === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "state") {
         return lead.state === selectedGeoFilter.value;
+      }
+      if (selectedGeoFilter.type === "city") {
+        const leadCityLabel = lead.city && lead.state && lead.state !== "—" ? `${lead.city} - ${lead.state}` : lead.city || "";
+        return leadCityLabel === selectedGeoFilter.value || lead.city === selectedGeoFilter.value;
       }
       if (selectedGeoFilter.type === "ddd") {
         return lead.ddd === selectedGeoFilter.value;
@@ -530,6 +555,13 @@ export function DashboardView({
       if (row.lat && row.lng) {
         setMapCenter([row.lat, row.lng]);
         setMapZoom(6);
+      }
+    } else if (activeMapScope === "cities") {
+      setSelectedGeoFilter({ type: "city", value: row.label });
+      setRightPanelTab("leads");
+      if (row.lat && row.lng) {
+        setMapCenter([row.lat, row.lng]);
+        setMapZoom(10);
       }
     } else if (activeMapScope === "ddds") {
       const dddCode = row.label.replace("DDD ", "");
@@ -852,7 +884,7 @@ export function DashboardView({
                 </div>
                 <h3 className="font-display text-xl sm:text-2xl font-black">{safeAnalyticsViewModel.kpis[1]?.value || "0"}</h3>
                 <span className="text-[10px] text-primary font-semibold flex items-center gap-0.5 truncate">
-                  Leads no Inbox
+                  Ativos no Inbox
                 </span>
               </CardContent>
             </Card>
@@ -868,7 +900,9 @@ export function DashboardView({
                 </div>
                 <h3 className="font-display text-xl sm:text-2xl font-black">{safeAnalyticsViewModel.kpis[3]?.value || "0"}</h3>
                 <span className="text-[10px] text-primary font-semibold flex items-center gap-0.5 truncate">
-                  No período selecionado
+                  {safeAnalyticsViewModel.baseTotalLabel
+                    ? `Base CRM: ${safeAnalyticsViewModel.baseTotalLabel} contatos`
+                    : "No período selecionado"}
                 </span>
               </CardContent>
             </Card>
@@ -1144,7 +1178,7 @@ export function DashboardView({
                           <ChartBar weight="bold" className="h-3.5 w-3.5 text-primary" /> Temperatura da Base de Leads
                         </CardTitle>
                         <span className="text-[10px] font-mono text-muted-foreground bg-secondary/50 px-2 py-0.5 rounded-md border border-border/50">
-                          {totalLabel} leads ativos
+                          {totalLabel} leads na base
                         </span>
                       </CardHeader>
                       <CardContent className="flex-1 flex items-center gap-4 px-4 py-2.5 min-h-0">
@@ -1297,7 +1331,7 @@ export function DashboardView({
               <CardContent className="space-y-0.5 p-2.5 sm:p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Total Mapeado</p>
                 <h3 className="font-display text-xl sm:text-2xl font-black text-foreground">{viewModel.map.summaryCards[0]?.value ?? "0"}</h3>
-                <span className="text-[10px] text-primary font-semibold">Leads identificados por DDD</span>
+                <span className="text-[10px] text-primary font-semibold">DDD, Cidade, CEP e Rua</span>
               </CardContent>
             </Card>
 
@@ -1342,6 +1376,18 @@ export function DashboardView({
                   <p className="text-[11px] text-muted-foreground">{viewModel.map.description}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {onRecalculateGeo && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={recalculatingGeo}
+                      className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10"
+                      onClick={onRecalculateGeo}
+                    >
+                      <ArrowClockwise className={`h-3 w-3 ${recalculatingGeo ? "animate-spin" : ""}`} />
+                      {recalculatingGeo ? "Recalculando..." : "Recalcular Mapa"}
+                    </Button>
+                  )}
                   <Button variant="outline" size="sm" className="rounded-lg h-7 text-xs px-2.5 whitespace-nowrap" onClick={handleResetFilters}>
                     <ArrowClockwise className="h-3 w-3" />
                     Resetar Filtros
@@ -1540,7 +1586,7 @@ export function DashboardView({
               {rightPanelTab === "geography" && (
                 <div className="space-y-2 flex-1 flex flex-col min-h-0">
                   <Card className="glass-card rounded-xl border-border/70 hover-lift p-1 shrink-0">
-                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-background/40 p-0.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-lg bg-background/40 p-0.5">
                       {viewModel.map.scopes.map((scope) => (
                         <button
                           key={scope.id}
@@ -1662,7 +1708,8 @@ export function DashboardView({
                                 <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${
                                   isSelected ? "border-emerald-500/50 text-emerald-400 font-semibold" : ""
                                 }`}>
-                                  {lead.state} • DDD {lead.ddd}
+                                  {lead.city ? `${lead.city} • ${lead.state}` : `${lead.state} • DDD ${lead.ddd}`}
+                                  {lead.cep ? ` • ${lead.cep}` : ""}
                                 </Badge>
                               </div>
                             </div>

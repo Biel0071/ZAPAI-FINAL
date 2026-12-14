@@ -205,9 +205,11 @@ async function getConversations(req, res) {
   const rawFilter = String(req.query?.filter || req.query?.status || '').trim().toLowerCase();
   const filter = ['archived', 'unread', 'ai', 'all', 'active'].includes(rawFilter) ? rawFilter : (req.query?.archived === 'true' ? 'archived' : '');
   const requestedLimit = Number(req.query?.limit);
-  const maxLimit = filter === 'archived' ? 1000 : 500;
+  const requestedOffset = Number(req.query?.offset);
+  const maxLimit = search ? 100 : (filter === 'archived' ? 1000 : 500);
   const defaultLimit = filter === 'archived' ? 500 : 100;
   const limit = Number.isFinite(requestedLimit) ? Math.min(maxLimit, Math.max(1, Math.floor(requestedLimit))) : defaultLimit;
+  const offset = Number.isFinite(requestedOffset) ? Math.min(2147483647, Math.max(0, Math.floor(requestedOffset))) : 0;
   const store = getStore(req);
   const sessionId = getOptionalSessionId(req);
 
@@ -216,6 +218,7 @@ async function getConversations(req, res) {
       const sortedConversations = await inboxConversationService.listConversations({
         companyId,
         limit,
+        offset,
         sessionId: sessionId || undefined,
         search,
         filter: filter || undefined,
@@ -251,7 +254,7 @@ async function getConversations(req, res) {
     if (owner !== companyId || (sessionId && chatSessionId !== sessionId)) return false;
     return !normalizedSearch || [chat.name, chat.phone, chat.lastMessage].some(value => String(value || '').toLowerCase().includes(normalizedSearch)) ||
       Boolean(phoneSearch && String(chat.phone || '').replace(/\D/g, '').includes(phoneSearch));
-  }).sort((a, b) => new Date(b.lastMessageTimestamp || 0) - new Date(a.lastMessageTimestamp || 0)).slice(0, limit);
+  }).sort((a, b) => new Date(b.lastMessageTimestamp || 0) - new Date(a.lastMessageTimestamp || 0)).slice(offset, offset + limit);
   const normalized = memChats.map((chat) => ({
     assignedAgent: null,
     contactId: chat.phone,
@@ -279,33 +282,8 @@ async function getConversationCounts(req, res) {
   const sessionId = getOptionalSessionId(req);
 
   try {
-    const params = [companyId, conversationRepository.RECENT_CONVERSATION_DAYS];
-    const recentCond = conversationRepository.buildRecentConversationCondition('$2', 'conv');
-    let sessionFilter = '';
-    if (sessionId) {
-      params.push(sessionId);
-      if (sessionId === 'main' || sessionId === 'default') {
-        sessionFilter = ` AND (conv.session_id = $${params.length} OR conv.session_id IS NULL OR conv.session_id = '')`;
-      } else {
-        sessionFilter = ` AND conv.session_id = $${params.length}`;
-      }
-    }
-
-    const result = await query(
-      `
-        SELECT
-          COUNT(*) FILTER (WHERE ${recentCond})::int AS total,
-          COUNT(*) FILTER (WHERE conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived') AND ${recentCond})::int AS active,
-          COUNT(*) FILTER (WHERE (conv.archived = true OR conv.status = 'archived') AND (NULLIF(BTRIM(conv.last_message), '') IS NOT NULL OR EXISTS (SELECT 1 FROM messages msg WHERE msg.conversation_id = conv.id) OR conv.context_token IS NOT NULL))::int AS archived,
-          COUNT(*) FILTER (WHERE conv.unread_count > 0 AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived')) AND ${recentCond})::int AS unread,
-          COUNT(*) FILTER (WHERE conv.ai_enabled = true AND (conv.archived = false AND (conv.status IS NULL OR conv.status != 'archived')) AND ${recentCond})::int AS ai_active
-        FROM conversations conv
-        WHERE (conv.company_id = $1 OR conv.company_id = 'default') ${sessionFilter}
-      `,
-      params
-    );
-
-    const counts = result.rows[0] || { total: 0, active: 0, archived: 0, unread: 0, ai_active: 0 };
+    const { queryCanonicalConversationCounts } = require('../../../services/canonicalContactMetrics');
+    const counts = await queryCanonicalConversationCounts(query, { companyId, sessionId });
     return res.status(200).json(counts);
   } catch (err) {
     console.error('[CONVERSATIONS_COUNTS] Error querying counts:', err.message);

@@ -675,13 +675,15 @@ async function updateConversationAfterMessage(conversationId, content, type = 't
 }
 
 async function listConversations(companyId, limit = 50, options = {}) {
+  const hasOffset = options?.offset !== undefined && options?.offset !== null;
+  const offset = Math.max(0, Math.min(2147483647, Math.floor(Number(options?.offset) || 0)));
   const requestedSessionId = options?.sessionId ? String(options.sessionId).trim() : '';
   const search = String(options?.search || '').trim().slice(0, 100);
   const strictSession = options?.strictSession === true;
   const requireMessages = options?.requireMessages === true;
   const filter = options?.filter || (options?.archived ? 'archived' : null);
-  const includeHistorical = options?.includeHistorical === true || Boolean(search) || filter === 'archived' || options?.archived === true;
-  const cacheKey = `${getCacheKey(companyId, limit, requestedSessionId || null)}:${requireMessages ? 'with-messages' : 'all'}:${strictSession ? 'strict' : 'fallback'}:${filter || 'none'}:${includeHistorical ? 'hist' : 'recent30d'}:${encodeURIComponent(search)}`;
+  const recentOnly = options?.recentOnly === true;
+  const cacheKey = `${getCacheKey(companyId, limit, requestedSessionId || null)}:offset:${hasOffset ? offset : 0}:${requireMessages ? 'with-messages' : 'all'}:${strictSession ? 'strict' : 'fallback'}:${filter || 'none'}:${recentOnly ? 'recent30d' : 'all-dates'}:${encodeURIComponent(search)}`;
 
   if (options.useCache !== false) {
     const cached = readCache(cacheKey);
@@ -710,11 +712,15 @@ async function listConversations(companyId, limit = 50, options = {}) {
     whereClause += " AND (conv.archived = true OR conv.status = 'archived') AND (NULLIF(BTRIM(conv.last_message), '') IS NOT NULL OR EXISTS (SELECT 1 FROM messages msg WHERE msg.conversation_id = conv.id) OR conv.context_token IS NOT NULL)";
   } else if (filter === 'unread') {
     whereClause += " AND conv.unread_count > 0 AND (COALESCE(conv.archived, false) = false AND (conv.status IS NULL OR conv.status != 'archived'))";
+  } else if (filter === 'ai') {
+    whereClause += " AND conv.ai_enabled = true AND (COALESCE(conv.archived, false) = false AND (conv.status IS NULL OR conv.status != 'archived'))";
+  } else if (filter === 'all' || options?.includeArchived === true) {
+    // Include both active and archived conversations for unified CRM / contacts metrics
   } else if (filter === 'active' || options?.status === 'active' || options?.status === 'open' || !search) {
     whereClause += " AND (COALESCE(conv.archived, false) = false AND (conv.status IS NULL OR conv.status != 'archived'))";
   }
 
-  if (!includeHistorical) {
+  if (recentOnly) {
     values.push(RECENT_CONVERSATION_DAYS);
     whereClause += ` AND ${buildRecentConversationCondition(`$${values.length}`, 'conv')}`;
   } else if (search) {
@@ -741,11 +747,17 @@ async function listConversations(companyId, limit = 50, options = {}) {
     searchClause += ')';
   }
   values.push(limit);
+  const limitIdx = values.length;
+  let offsetClause = '';
+  if (hasOffset) {
+    values.push(offset);
+    offsetClause = ` OFFSET $${values.length}`;
+  }
 
   const result = await query(
     `
       WITH deduplicated AS (
-        SELECT DISTINCT ON (conv.company_id, COALESCE(conv.remote_jid, l.phone, conv.id::text), COALESCE(NULLIF(conv.session_id, ''), 'main'))
+        SELECT DISTINCT ON (conv.company_id, COALESCE(NULLIF(lid_map.phone, ''), conv.remote_jid, l.phone, conv.id::text), COALESCE(NULLIF(conv.session_id, ''), 'main'))
           conv.id,
           conv.company_id,
           conv.lead_id,
@@ -786,7 +798,7 @@ async function listConversations(companyId, limit = 50, options = {}) {
         ${whereClause}
         ORDER BY
           conv.company_id,
-          COALESCE(conv.remote_jid, l.phone, conv.id::text),
+          COALESCE(NULLIF(lid_map.phone, ''), conv.remote_jid, l.phone, conv.id::text),
           COALESCE(NULLIF(conv.session_id, ''), 'main'),
           COALESCE(conv.last_message_at, (SELECT MAX(COALESCE(m.timestamp, m.created_at)) AT TIME ZONE 'UTC' FROM messages m WHERE m.conversation_id = conv.id), conv.created_at) DESC,
           conv.id DESC
@@ -797,12 +809,9 @@ async function listConversations(companyId, limit = 50, options = {}) {
         ${searchClause}
       )
       SELECT *
-      FROM (
-        (SELECT * FROM filtered ORDER BY is_pinned DESC, last_message_at DESC LIMIT $${values.length})
-        UNION
-        (SELECT * FROM filtered WHERE remote_jid LIKE '%@g.us' OR phone LIKE '%@g.us' ORDER BY is_pinned DESC, last_message_at DESC LIMIT 30)
-      ) combined
-      ORDER BY is_pinned DESC, last_message_at DESC
+      FROM filtered
+      ORDER BY is_pinned DESC, last_message_at DESC, id DESC
+      LIMIT $${limitIdx}${offsetClause}
     `,
     values
   );

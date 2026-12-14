@@ -24,6 +24,7 @@ export type AnalyticsLovableViewModel = {
   chartData: AnalyticsChartPoint[];
   tempDistribution: AnalyticsDistributionPoint[];
   totalLeadsLabel: string;
+  baseTotalLabel?: string;
 };
 
 function resolveMetric(payload: MetricsSummary | null, keys: string[]): number | null {
@@ -48,17 +49,20 @@ export function createAnalyticsLovableViewModel(params: {
   const { metrics, conversationCount, conversations = [], dashboardSummary } = params;
   const messages = resolveMetric(metrics, ['messagesToday', 'todayMessages', 'messages']);
   const metricActive = resolveMetric(metrics, ['inboxQueue', 'openConversations', 'activeChats', 'activeConversations', 'chats']);
-  const active = dashboardSummary ? Number(dashboardSummary.summary?.activeQueue ?? 0) : metricActive;
+  const active = dashboardSummary
+    ? Number(dashboardSummary.summary?.inboxActiveTotal ?? dashboardSummary.summary?.activeQueue ?? 0)
+    : metricActive;
   const ai = resolveMetric(metrics, ['aiResponses', 'ai', 'botResponses']);
   const rawConversationsTotal = dashboardSummary
     ? Number(dashboardSummary.summary?.totalConversations ?? 0)
     : (resolveMetric(metrics, ['totalConversations', 'leads', 'conversationCount']) ?? (metrics ? conversationCount : null));
   const format = (value: number | null) => value === null ? '—' : value.toLocaleString('pt-BR');
-  const temperatures = dashboardSummary?.summary?.temperatures
+  const sourceTemperatures = dashboardSummary?.summary?.baseTemperatures || dashboardSummary?.summary?.temperatures;
+  const temperatures = sourceTemperatures
     ? {
-        hot: Number(dashboardSummary.summary.temperatures.hot) || 0,
-        warm: Number(dashboardSummary.summary.temperatures.warm) || 0,
-        cold: Number(dashboardSummary.summary.temperatures.cold) || 0,
+        hot: Number(sourceTemperatures.hot) || 0,
+        warm: Number(sourceTemperatures.warm) || 0,
+        cold: Number(sourceTemperatures.cold) || 0,
       }
     : { hot: 0, warm: 0, cold: 0 };
   let aiCount = 0;
@@ -195,10 +199,16 @@ export function createAnalyticsLovableViewModel(params: {
     }
   }
 
+  const baseTotalCount = dashboardSummary?.summary?.baseTotalContacts != null
+    ? Number(dashboardSummary.summary.baseTotalContacts)
+    : totalCategorized > 0
+      ? totalCategorized
+      : conversationsTotal;
+
   return {
     kpis: [
       { label: 'Mensagens no período', value: format(messages), tone: 'primary', hint: 'Total registrado no período selecionado' },
-      { label: 'Conversas ativas no período', value: format(active), tone: 'default' },
+      { label: 'Fila Ativa', value: format(active), tone: 'default', hint: 'Ativos no Inbox' },
       { label: 'Participação da IA nas mensagens', value: participation, tone: 'info' },
       { label: 'Conversas no período', value: format(conversationsTotal), tone: 'success' },
     ],
@@ -208,6 +218,7 @@ export function createAnalyticsLovableViewModel(params: {
       { name: 'Morno', value: temperatures.warm, color: '#f59e0b' },
       { name: 'Frio', value: temperatures.cold, color: '#0ea5e9' },
     ],
-    totalLeadsLabel: format(conversationsTotal),
+    totalLeadsLabel: format(baseTotalCount),
+    baseTotalLabel: dashboardSummary?.summary?.baseTotalContacts != null ? format(Number(dashboardSummary.summary.baseTotalContacts)) : undefined,
   };
 }

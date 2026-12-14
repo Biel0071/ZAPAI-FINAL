@@ -111,6 +111,23 @@ async function registerIncomingMessage(store, payload) {
     );
   }
 
+  // Progressive non-blocking geolocation upgrade (DDD -> City -> CEP -> Street)
+  if (exactText && (result?.message?.conversationId || result?.conversation?.id)) {
+    const geoConvId = result?.message?.conversationId || result?.conversation?.id;
+    const geoCompanyId = payload.companyId || 'default';
+    setImmediate(() => {
+      try {
+        const { maybeUpgradeFromInboundMessage } = require('../../../../../services/geo/customerGeoResolver');
+        maybeUpgradeFromInboundMessage({
+          conversationId: geoConvId,
+          companyId: geoCompanyId,
+          text: exactText,
+          phone: payload.phone,
+        }).catch(() => {});
+      } catch (_) {}
+    });
+  }
+
   return result;
 }
 

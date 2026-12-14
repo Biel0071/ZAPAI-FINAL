@@ -74,6 +74,7 @@ export default function Dashboard() {
   const [aiMetrics, setAiMetrics] = useState<AIMetricsResponse | null>(null);
   const [databaseMetrics, setDatabaseMetrics] = useState<MetricsSummary | null>(null);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryResponse | null>(null);
+  const [recalculatingGeo, setRecalculatingGeo] = useState(false);
   const summaryRequestSeqRef = useRef(0);
 
   const metricWindow = useMemo(() => {
@@ -98,6 +99,42 @@ export default function Dashboard() {
     return { start: start.toISOString(), end: end.toISOString() };
   }, [dateRange, customStart, customEnd, timeStart, timeEnd]);
 
+  const loadDashboardData = useCallback(() => {
+    if (!isSessionConnected) return Promise.resolve();
+    const seq = ++summaryRequestSeqRef.current;
+    const metricsPromise = apiService.getMetrics(effectiveSessionId, {
+      ...metricWindow,
+      end: !timeEnd && dateRange !== "yesterday" && !(dateRange === "custom" && customEnd)
+        ? new Date().toISOString()
+        : metricWindow.end,
+    })
+      .then((metrics) => { if (seq === summaryRequestSeqRef.current) setDatabaseMetrics(metrics); })
+      .catch((error) => {
+        if (seq === summaryRequestSeqRef.current) setDatabaseMetrics(null);
+        reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getMetrics', message: error instanceof Error ? error.message : 'Falha ao carregar métricas reais' });
+      });
+
+    const summaryPromise = typeof apiService.getDashboardSummary === "function"
+      ? apiService.getDashboardSummary({
+          sessionId: effectiveSessionId,
+          dateRange,
+          startDate: customStart || undefined,
+          endDate: customEnd || undefined,
+          timeStart: timeStart || undefined,
+          timeEnd: timeEnd || undefined,
+        })
+          .then((summary) => {
+            if (seq === summaryRequestSeqRef.current) setDashboardSummary(summary);
+          })
+          .catch((error) => {
+            if (seq === summaryRequestSeqRef.current) setDashboardSummary(null);
+            reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getDashboardSummary', message: error instanceof Error ? error.message : 'Falha ao carregar resumo do dashboard' });
+          })
+      : Promise.resolve();
+
+    return Promise.all([metricsPromise, summaryPromise]);
+  }, [isSessionConnected, effectiveSessionId, metricWindow, timeStart, timeEnd, dateRange, customStart, customEnd]);
+
   useEffect(() => {
     let active = true;
     const seq = ++summaryRequestSeqRef.current;
@@ -107,42 +144,30 @@ export default function Dashboard() {
       return () => { active = false; };
     }
     const load = () => {
-      const metricsPromise = apiService.getMetrics(effectiveSessionId, {
-        ...metricWindow,
-        end: !timeEnd && dateRange !== "yesterday" && !(dateRange === "custom" && customEnd)
-          ? new Date().toISOString()
-          : metricWindow.end,
-      })
-        .then((metrics) => { if (active && seq === summaryRequestSeqRef.current) setDatabaseMetrics(metrics); })
-        .catch((error) => {
-          if (active && seq === summaryRequestSeqRef.current) setDatabaseMetrics(null);
-          reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getMetrics', message: error instanceof Error ? error.message : 'Falha ao carregar métricas reais' });
-        });
-
-      const summaryPromise = typeof apiService.getDashboardSummary === "function"
-        ? apiService.getDashboardSummary({
-            sessionId: effectiveSessionId,
-            dateRange,
-            startDate: customStart || undefined,
-            endDate: customEnd || undefined,
-            timeStart: timeStart || undefined,
-            timeEnd: timeEnd || undefined,
-          })
-            .then((summary) => {
-              if (active && seq === summaryRequestSeqRef.current) setDashboardSummary(summary);
-            })
-            .catch((error) => {
-              if (active && seq === summaryRequestSeqRef.current) setDashboardSummary(null);
-              reportFrontendIssue({ type: 'unexpected_error', service: 'dashboard.getDashboardSummary', message: error instanceof Error ? error.message : 'Falha ao carregar resumo do dashboard' });
-            })
-        : Promise.resolve();
-
-      return Promise.all([metricsPromise, summaryPromise]);
+      if (!active || seq !== summaryRequestSeqRef.current) return Promise.resolve();
+      return loadDashboardData();
     };
     void load();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, HEAVY_REFRESH_MS);
     return () => { active = false; window.clearInterval(timer); };
-  }, [isSessionConnected, effectiveSessionId, metricWindow, timeStart, timeEnd, dateRange, customStart, customEnd]);
+  }, [isSessionConnected, loadDashboardData]);
+
+  const handleRecalculateGeo = useCallback(async () => {
+    if (recalculatingGeo || typeof apiService.recalculateCustomerGeo !== "function") return;
+    try {
+      setRecalculatingGeo(true);
+      await apiService.recalculateCustomerGeo(effectiveSessionId);
+      await loadDashboardData();
+    } catch (error) {
+      reportFrontendIssue({
+        type: 'unexpected_error',
+        service: 'dashboard.recalculateCustomerGeo',
+        message: error instanceof Error ? error.message : 'Falha ao recalcular geolocalização dos clientes',
+      });
+    } finally {
+      setRecalculatingGeo(false);
+    }
+  }, [recalculatingGeo, effectiveSessionId, loadDashboardData]);
 
   const activeSessions = useMemo(
     () => (Array.isArray(sessions) ? sessions.filter((s) => s && s.status === "connected").length : 0),
@@ -288,7 +313,13 @@ export default function Dashboard() {
 
   const handleExportMap = useCallback(() => {
     const header = ["escopo", "label", "detalhe", "leads", "percentual"];
-    const scopeLabel = activeMapScope === "regions" ? "região" : activeMapScope === "states" ? "estado" : "ddd";
+    const scopeLabel = activeMapScope === "regions"
+      ? "região"
+      : activeMapScope === "states"
+        ? "estado"
+        : activeMapScope === "cities"
+          ? "cidade"
+          : "ddd";
     const lines = currentMapRows.map((row) => [scopeLabel, row.label, row.meta, String(row.count), `${row.share}%`]);
     const csv = [header, ...lines]
       .map((columns) => columns.map((value) => `"${String(value).split('"').join('""')}"`).join(","))
@@ -323,6 +354,8 @@ export default function Dashboard() {
           onMapScopeChange={setActiveMapScope}
           onResetMap={handleResetMap}
           onExportMap={handleExportMap}
+          onRecalculateGeo={handleRecalculateGeo}
+          recalculatingGeo={recalculatingGeo}
           dateRange={dateRange}
           onDateRangeChange={setDateRange}
           customStart={customStart}

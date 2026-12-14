@@ -288,21 +288,30 @@ export interface DashboardSummaryResponse {
   summary: {
     totalConversations: number;
     activeQueue: number;
+    inboxActiveTotal?: number;
+    baseArchivedTotal?: number;
+    baseTotalContacts?: number;
+    baseIndividualContacts?: number;
+    baseGroupsCount?: number;
     contactsCount: number;
     hotLeadsCount: number;
     closedLeadsCount: number;
     temperatures: { hot: number; warm: number; cold: number };
+    baseTemperatures?: { hot: number; warm: number; cold: number };
     hourlyData: Array<{ block: string; label: string; volume: number }>;
     topDeals: DashboardSummaryDeal[];
   };
   map: {
     totalMapped: number;
+    preciseMappedCount?: number;
     activeStates: number;
     identifiedDdds: number;
+    identifiedCities?: number;
     topRegionLabel: string;
     regionRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
     stateRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
     dddRows: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
+    cityRows?: Array<{ id: string; label: string; meta: string; count: number; share: number; lat?: number; lng?: number }>;
     points: Array<{ id: string; label: string; count: number; lat: number; lng: number }>;
     leadPins: Array<{
       id: string;
@@ -316,6 +325,11 @@ export interface DashboardSummaryResponse {
       stateCode?: string;
       stateName?: string;
       region?: string;
+      city?: string;
+      cep?: string;
+      neighborhood?: string;
+      street?: string;
+      precision?: string;
       hasExactCoords?: boolean;
       conversationId?: string | number;
     }>;
@@ -1755,7 +1769,7 @@ export const apiService = {
     return { connected: false, lastUpdate: Date.now() };
   },
 
-  async getConversations(forceRefresh = false, options?: { limit?: number; sessionId?: string; search?: string; filter?: string }) {
+  async getConversations(forceRefresh = false, options?: { limit?: number; offset?: number; sessionId?: string; search?: string; filter?: string }) {
     const authScope = getRequestAuthScope();
     const normalizedSessionId = String(options?.sessionId ?? "").trim();
     const normalizedSearch = String(options?.search ?? "").trim();
@@ -1763,6 +1777,7 @@ export const apiService = {
     const cacheKey = [
       "conversations",
       options?.limit ? `limit:${options.limit}` : "",
+      Number.isFinite(options?.offset) ? `offset:${options?.offset}` : "",
       normalizedSessionId ? `session:${normalizedSessionId}` : "",
       normalizedSearch ? `search:${encodeURIComponent(normalizedSearch)}` : "",
       normalizedFilter ? `filter:${normalizedFilter}` : "",
@@ -1774,6 +1789,7 @@ export const apiService = {
 
     const endpoints = [withQuery("/api/conversations", {
       limit: options?.limit,
+      offset: options?.offset,
       sessionId: normalizedSessionId,
       search: normalizedSearch,
       filter: normalizedFilter || undefined,
@@ -1969,6 +1985,7 @@ export const apiService = {
     const params = new URLSearchParams();
     if (cleanSession) params.set("sessionId", cleanSession);
     params.set("scope", normalizedScope);
+    params.set("limit", "25000");
     const data = await request<Contact[]>({ endpoint: `/api/contacts?${params.toString()}`, method: "GET" });
     setCache(cacheKey, data, CACHE_TTL_MS, authScope);
     return data;
@@ -2004,6 +2021,21 @@ export const apiService = {
       timeEnd: params?.timeEnd || undefined,
     });
     return request<DashboardSummaryResponse>({ endpoint, method: "GET" });
+  },
+
+  async recalculateCustomerGeo(sessionId?: string | null) {
+    return request<{
+      ok: boolean;
+      totalProcessed: number;
+      upgradedCount: number;
+      byPrecision: Record<string, number>;
+    }>({
+      endpoint: "/api/analytics/recalculate-geo",
+      method: "POST",
+      body: {
+        sessionId: sessionId && sessionId !== "all" ? sessionId : undefined,
+      },
+    });
   },
 
   async getMetrics(sessionId?: string | null, window?: { start: string; end: string }) {

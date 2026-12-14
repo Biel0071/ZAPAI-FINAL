@@ -32,11 +32,16 @@ type ContactRow = {
   tags: string[];
   conversationId?: string;
   sessionId?: string;
+  archived?: boolean;
   status?: string;
   temperature?: string;
   funnelStage?: string;
   avatarUrl?: string;
 };
+
+function isArchivedContact(contact: Pick<ContactRow, "archived" | "status">): boolean {
+  return contact.archived === true || String(contact.status ?? "").trim().toLowerCase() === "archived";
+}
 
 function normalizePhone(phone?: string): string {
   const normalized = String(phone ?? "").trim().toLowerCase();
@@ -103,7 +108,7 @@ function matchesSegment(contact: ContactRow, segment: ContactSegment): boolean {
     case "individual":
       return !contact.isGroup;
     case "inbox":
-      return Boolean(contact.conversationId);
+      return Boolean(contact.conversationId) && !isArchivedContact(contact);
     case "lead":
       return isLeadContact(contact);
     case "saved":
@@ -111,7 +116,7 @@ function matchesSegment(contact: ContactRow, segment: ContactSegment): boolean {
     case "grupos":
       return contact.isGroup;
     case "archived":
-      return String(contact.status ?? "").toLowerCase() === "archived";
+      return isArchivedContact(contact);
     case "lead_quente":
       return isHotTemperature(contact.temperature);
     case "lead_morno":
@@ -190,7 +195,7 @@ export default function Contacts() {
     try {
       setLoading(true);
       setError(null);
-      const contactsData = await apiService.getContacts(true, undefined, contactScope);
+      const contactsData = await apiService.getContacts(true, targetSessionId || undefined, contactScope);
       const rawList = Array.isArray(contactsData)
         ? contactsData
         : Array.isArray((contactsData as any)?.data)
@@ -207,7 +212,8 @@ export default function Contacts() {
         tags: Array.isArray(contact.tags) ? contact.tags : [],
         conversationId: contact.conversationId || undefined,
         sessionId: contact.sessionId,
-        status: contact.status,
+        archived: Boolean(contact.archived === true || String(contact.status ?? "").toLowerCase() === "archived"),
+        status: contact.archived === true ? "archived" : contact.status,
         temperature: contact.lead_temperature,
         funnelStage: contact.funnel_stage,
         avatarUrl: contact.profilePicUrl || contact.avatarUrl || contact.profilePictureUrl || contact.profile_picture_url || contact.avatar,
@@ -229,7 +235,7 @@ export default function Contacts() {
     } finally {
       setLoading(false);
     }
-  }, [contactScope]);
+  }, [contactScope, targetSessionId]);
 
   useEffect(() => {
     void loadContacts();
@@ -265,11 +271,11 @@ export default function Contacts() {
     () => ({
       all: sessionScopedContacts.length,
       individual: sessionScopedContacts.filter((contact) => !contact.isGroup).length,
-      inbox: sessionScopedContacts.filter((contact) => Boolean(contact.conversationId)).length,
+      inbox: sessionScopedContacts.filter((contact) => Boolean(contact.conversationId) && !isArchivedContact(contact)).length,
       lead: sessionScopedContacts.filter(isLeadContact).length,
       saved: 0,
       grupos: sessionScopedContacts.filter((contact) => contact.isGroup).length,
-      archived: sessionScopedContacts.filter((contact) => String(contact.status ?? "").toLowerCase() === "archived").length,
+      archived: sessionScopedContacts.filter((contact) => isArchivedContact(contact)).length,
       lead_quente: sessionScopedContacts.filter((contact) => isHotTemperature(contact.temperature)).length,
       lead_morno: sessionScopedContacts.filter((contact) => isWarmTemperature(contact.temperature)).length,
       lead_frio: sessionScopedContacts.filter((contact) => isColdTemperature(contact.temperature)).length,

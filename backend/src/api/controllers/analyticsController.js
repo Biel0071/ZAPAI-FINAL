@@ -2,6 +2,10 @@ const analyticsService = require('../../../services/analyticsService');
 const metricsTracker = require('../../../services/metricsTracker');
 const { getCompanyId } = require('../../../services/tenantContext');
 const {
+  computeCanonicalBaseStats,
+  isArchivedRow,
+} = require('../../../services/canonicalContactMetrics');
+const {
   DDD_METADATA,
   REGION_COORDINATES,
   normalizePhoneDdd,
@@ -10,6 +14,9 @@ const {
   isLeadInDecision,
   classifyLeadTemperature,
 } = require('../../../services/geo/brazilDddMetadata');
+const {
+  backfillAllConversationsGeo,
+} = require('../../../services/geo/customerGeoResolver');
 
 const rangeMetricsCache = new Map();
 const RANGE_METRICS_TTL_MS = 10_000;
@@ -283,22 +290,26 @@ async function getDashboardSummary(req, res) {
     }
 
     const activityExpr = 'COALESCE(c.last_message_at, c.updated_at, c.created_at)';
-    let dateClause = '';
+    const periodPredicates = [];
     if (windowInfo.start) {
       params.push(windowInfo.start.toISOString());
-      dateClause += ` AND ${activityExpr} >= $${params.length}::timestamptz`;
+      periodPredicates.push(`${activityExpr} >= $${params.length}::timestamptz`);
     }
     if (windowInfo.end) {
       params.push(windowInfo.end.toISOString());
-      dateClause += ` AND ${activityExpr} <= $${params.length}::timestamptz`;
+      periodPredicates.push(`${activityExpr} <= $${params.length}::timestamptz`);
     }
+    const inPeriodExpr = periodPredicates.length > 0 ? periodPredicates.join(' AND ') : 'true';
 
-    const sql = `
+    const buildSummarySql = (includeGeoCols = true) => `
       SELECT
         c.id,
+        c.company_id,
         c.remote_jid,
         c.status,
-        c.archived,
+        COALESCE(c.archived, false) AS archived,
+        c.unread_count,
+        c.ai_enabled,
         c.lead_temperature,
         c.funnel_stage,
         c.tags,
@@ -308,6 +319,17 @@ async function getDashboardSummary(req, res) {
         c.last_message_at,
         c.updated_at,
         c.created_at,
+        ${includeGeoCols ? `
+        c.geo_lat,
+        c.geo_lng,
+        c.geo_precision,
+        c.geo_city,
+        c.geo_state,
+        c.geo_cep,
+        c.geo_neighborhood,
+        c.geo_street,
+        c.geo_source,` : ''}
+        (${inPeriodExpr}) AS in_period,
         l.name AS contact_name,
         l.phone AS lead_phone,
         lid_map.phone AS mapped_phone,
@@ -320,16 +342,28 @@ async function getDashboardSummary(req, res) {
           NULLIF(SPLIT_PART(SPLIT_PART(c.remote_jid, '@', 1), ':', 1), ''),
           NULLIF(SPLIT_PART(SPLIT_PART(l.phone, '@', 1), ':', 1), '')
         )
-      WHERE c.company_id = $1${sessionClause}${dateClause}
+      WHERE c.company_id = $1${sessionClause}
       ORDER BY ${activityExpr} DESC NULLS LAST
     `;
 
-    const result = await pool.query(sql, params);
-    const rawRows = Array.isArray(result?.rows) ? result.rows : [];
+    let result;
+    try {
+      result = await pool.query(buildSummarySql(true), params);
+    } catch (sqlErr) {
+      if (sqlErr?.code === '42703') {
+        result = await pool.query(buildSummarySql(false), params);
+      } else {
+        throw sqlErr;
+      }
+    }
 
+    const rawRows = Array.isArray(result?.rows) ? result.rows : [];
+    const baseStats = computeCanonicalBaseStats(rawRows, { sessionId });
+
+    const periodCandidateRows = rawRows.filter((row) => row.in_period !== false);
     const hasTimeWindow = windowInfo.startMinutes !== null || windowInfo.endMinutes !== null;
     const rows = hasTimeWindow
-      ? rawRows.filter((row) => {
+      ? periodCandidateRows.filter((row) => {
           const ts = row.last_message_at || row.updated_at || row.created_at;
           if (!ts) return false;
           const date = new Date(ts);
@@ -339,7 +373,7 @@ async function getDashboardSummary(req, res) {
           if (windowInfo.endMinutes !== null && mins > windowInfo.endMinutes) return false;
           return true;
         })
-      : rawRows;
+      : periodCandidateRows;
 
     let activeQueue = 0;
     let contactsCount = 0;
@@ -351,13 +385,15 @@ async function getDashboardSummary(req, res) {
     const dddMap = new Map();
     const stateMap = new Map();
     const regionMap = new Map();
+    const cityMap = new Map();
     const leadPins = [];
     const mappedLeads = [];
     const topDealCandidates = [];
+    let preciseMappedCount = 0;
 
     for (const row of rows) {
       const statusLower = String(row.status || 'open').toLowerCase();
-      const isClosedStatus = Boolean(row.archived) || ['archived', 'closed', 'deleted', 'resolved'].includes(statusLower);
+      const isClosedStatus = isArchivedRow(row) || ['archived', 'closed', 'deleted', 'resolved'].includes(statusLower);
       if (!isClosedStatus) {
         activeQueue += 1;
       }
@@ -392,11 +428,6 @@ async function getDashboardSummary(req, res) {
       } else if (rawRemoteLower.endsWith('@s.whatsapp.net') && (!leadPhoneClean || leadLooksLikeLid || leadPhoneClean.toLowerCase().includes('unknown_lead'))) {
         resolvedPhone = rawRemoteJid;
       }
-
-      const isUnresolvedLid =
-        !hasValidMappedPhone &&
-        (resolvedPhone.toLowerCase().includes('@lid') ||
-          (rawRemoteLower.includes('@lid') && (!leadPhoneClean || leadLooksLikeLid)));
 
       if (resolvedPhone || row.lead_id) {
         contactsCount += 1;
@@ -433,27 +464,123 @@ async function getDashboardSummary(req, res) {
           lastMessageAt: hasValidDate ? activityIso.toISOString() : null,
         });
       }
+    }
+
+    // Customer Map aggregates across the full canonical session base (DDD baseline + progressive City/CEP/Street precision)
+    const mapSourceRows = baseStats.canonicalRows.length > 0 ? baseStats.canonicalRows : rows;
+    for (const row of mapSourceRows) {
+      const rawRemoteJid = String(row.remote_jid || '').trim();
+      const rawRemoteLower = rawRemoteJid.toLowerCase();
+      const mappedPhoneClean = String(row.mapped_phone || '').trim();
+      const leadPhoneClean = String(row.lead_phone || '').trim();
+      const isNonIndividualJid =
+        rawRemoteLower.includes('@g.us') ||
+        rawRemoteLower.includes('@broadcast') ||
+        rawRemoteLower.includes('@newsletter');
+
+      const remoteBase = rawRemoteLower.split('@')[0].split(':')[0];
+      const leadBase = leadPhoneClean.toLowerCase().split('@')[0].split(':')[0];
+      const hasValidMappedPhone = Boolean(mappedPhoneClean && !mappedPhoneClean.toLowerCase().includes('@lid'));
+      const leadLooksLikeLid =
+        leadPhoneClean.toLowerCase().includes('@lid') ||
+        (rawRemoteLower.includes('@lid') && leadBase === remoteBase) ||
+        /^\d{14,}$/.test(leadBase.replace(/\D/g, ''));
+
+      let resolvedPhone = String(
+        row.resolved_phone || mappedPhoneClean || leadPhoneClean || rawRemoteJid || ''
+      ).trim();
+
+      if (hasValidMappedPhone) {
+        resolvedPhone = mappedPhoneClean;
+      } else if (isNonIndividualJid) {
+        resolvedPhone = rawRemoteJid || leadPhoneClean;
+      } else if (rawRemoteLower.includes('@lid') && leadLooksLikeLid) {
+        resolvedPhone = rawRemoteJid;
+      } else if (rawRemoteLower.endsWith('@s.whatsapp.net') && (!leadPhoneClean || leadLooksLikeLid || leadPhoneClean.toLowerCase().includes('unknown_lead'))) {
+        resolvedPhone = rawRemoteJid;
+      }
+
+      const isUnresolvedLid =
+        !hasValidMappedPhone &&
+        (resolvedPhone.toLowerCase().includes('@lid') ||
+          (rawRemoteLower.includes('@lid') && (!leadPhoneClean || leadLooksLikeLid)));
+
+      const displayName = String(row.contact_name || resolvedPhone || row.remote_jid || 'Lead').trim();
+      const activityTs = row.last_message_at || row.updated_at || row.created_at;
+      const activityIso = activityTs ? new Date(activityTs) : null;
+      const hasValidDate = activityIso && Number.isFinite(activityIso.getTime());
 
       const ddd = (isNonIndividualJid || isUnresolvedLid) ? null : normalizePhoneDdd(resolvedPhone);
       const dddMeta = ddd ? DDD_METADATA[ddd] : null;
       const notesGeo = parseNotesGeo(row.notes);
 
-      if (notesGeo.hasExactCoords) {
+      const storedLat = row.geo_lat != null ? Number(row.geo_lat) : null;
+      const storedLng = row.geo_lng != null ? Number(row.geo_lng) : null;
+      const storedPrecision = row.geo_precision ? String(row.geo_precision).trim().toLowerCase() : null;
+      const hasStoredCoords = Number.isFinite(storedLat) && Number.isFinite(storedLng) && storedPrecision && storedPrecision !== 'none';
+      const isStoredPrecise = Boolean(hasStoredCoords && ['street', 'cep', 'city'].includes(storedPrecision));
+
+      const effectiveLat = notesGeo.hasExactCoords
+        ? notesGeo.lat
+        : hasStoredCoords
+          ? storedLat
+          : (dddMeta?.lat ?? null);
+      const effectiveLng = notesGeo.hasExactCoords
+        ? notesGeo.lng
+        : hasStoredCoords
+          ? storedLng
+          : (dddMeta?.lng ?? null);
+      const effectivePrecision = notesGeo.hasExactCoords
+        ? 'street'
+        : isStoredPrecise
+          ? storedPrecision
+          : (dddMeta ? 'ddd' : 'none');
+
+      const resolvedStateCode = row.geo_state || (dddMeta ? dddMeta.stateCode : null);
+      const stateDddFallback = resolvedStateCode
+        ? Object.values(DDD_METADATA).find((entry) => entry.stateCode === resolvedStateCode)
+        : null;
+      const resolvedStateName = dddMeta?.stateName || stateDddFallback?.stateName || resolvedStateCode || null;
+      const resolvedRegion = dddMeta?.region || stateDddFallback?.region || null;
+      const resolvedCity = row.geo_city || (isStoredPrecise ? null : (dddMeta?.cityName || null));
+      const resolvedCep = row.geo_cep || null;
+      const resolvedStreet = row.geo_street || notesGeo.address || null;
+      const resolvedNeighborhood = row.geo_neighborhood || null;
+
+      const addressParts = [];
+      if (resolvedStreet) addressParts.push(resolvedStreet);
+      if (resolvedNeighborhood) addressParts.push(resolvedNeighborhood);
+      if (resolvedCity && resolvedStateCode) addressParts.push(`${resolvedCity} - ${resolvedStateCode}`);
+      else if (resolvedStateName) addressParts.push(ddd ? `${resolvedStateName} (DDD ${ddd})` : resolvedStateName);
+      if (resolvedCep) addressParts.push(`CEP ${resolvedCep}`);
+      const effectiveAddress = addressParts.filter(Boolean).join(', ') || 'Brasil';
+
+      const emitPin = notesGeo.hasExactCoords || isStoredPrecise;
+      if (emitPin && effectiveLat !== null && effectiveLng !== null && leadPins.length < 1500) {
         leadPins.push({
           id: `lead-pin-${row.id}`,
           name: displayName,
           phone: resolvedPhone,
-          address: notesGeo.address || (dddMeta ? `${dddMeta.stateName}, Brasil` : 'Brasil'),
-          lat: notesGeo.lat,
-          lng: notesGeo.lng,
+          address: effectiveAddress,
+          lat: effectiveLat,
+          lng: effectiveLng,
           funnelStage: row.funnel_stage || 'new_lead',
           ddd: ddd || undefined,
-          stateCode: dddMeta ? dddMeta.stateCode : undefined,
-          stateName: dddMeta ? dddMeta.stateName : undefined,
-          region: dddMeta ? dddMeta.region : undefined,
-          hasExactCoords: true,
+          stateCode: resolvedStateCode || undefined,
+          stateName: resolvedStateName || undefined,
+          region: resolvedRegion || undefined,
+          city: resolvedCity || undefined,
+          cep: resolvedCep || undefined,
+          neighborhood: resolvedNeighborhood || undefined,
+          street: resolvedStreet || undefined,
+          precision: effectivePrecision,
+          hasExactCoords: Boolean(notesGeo.hasExactCoords || storedPrecision === 'street' || storedPrecision === 'cep'),
           conversationId: row.id,
         });
+      }
+
+      if (notesGeo.hasExactCoords || isStoredPrecise) {
+        preciseMappedCount += 1;
       }
 
       if (ddd && dddMeta) {
@@ -472,7 +599,25 @@ async function getDashboardSummary(req, res) {
         regionMap.set(dddMeta.region, existingRegion);
       }
 
-      if ((notesGeo.hasExactCoords || (ddd && dddMeta)) && mappedLeads.length < 500) {
+      if (resolvedCity && resolvedStateCode && effectiveLat !== null && effectiveLng !== null) {
+        const cityKey = `${resolvedCity.toLowerCase()}::${resolvedStateCode}`;
+        const existingCity = cityMap.get(cityKey) || {
+          city: resolvedCity,
+          stateCode: resolvedStateCode,
+          region: resolvedRegion || '',
+          count: 0,
+          preciseCount: 0,
+          latSum: 0,
+          lngSum: 0,
+        };
+        existingCity.count += 1;
+        if (isStoredPrecise || notesGeo.hasExactCoords) existingCity.preciseCount += 1;
+        existingCity.latSum += effectiveLat;
+        existingCity.lngSum += effectiveLng;
+        cityMap.set(cityKey, existingCity);
+      }
+
+      if ((notesGeo.hasExactCoords || hasStoredCoords || (ddd && dddMeta)) && mappedLeads.length < 500) {
         mappedLeads.push({
           id: row.id,
           name: displayName,
@@ -480,15 +625,20 @@ async function getDashboardSummary(req, res) {
           mapped_phone: hasValidMappedPhone
             ? mappedPhoneClean
             : (!isNonIndividualJid && !isUnresolvedLid && resolvedPhone && !resolvedPhone.toLowerCase().includes('@lid') ? resolvedPhone : null),
-          address: notesGeo.address || (dddMeta ? `${dddMeta.stateName}, Brasil` : 'Brasil'),
+          address: effectiveAddress,
           ddd: ddd || null,
-          stateCode: dddMeta ? dddMeta.stateCode : null,
-          stateName: dddMeta ? dddMeta.stateName : null,
-          region: dddMeta ? dddMeta.region : null,
+          stateCode: resolvedStateCode || null,
+          stateName: resolvedStateName || null,
+          region: resolvedRegion || null,
+          city: resolvedCity || null,
+          cep: resolvedCep || null,
+          neighborhood: resolvedNeighborhood || null,
+          street: resolvedStreet || null,
+          precision: effectivePrecision,
           funnel_stage: row.funnel_stage || 'new_lead',
-          lat: notesGeo.hasExactCoords ? notesGeo.lat : dddMeta.lat,
-          lng: notesGeo.hasExactCoords ? notesGeo.lng : dddMeta.lng,
-          hasExactCoords: notesGeo.hasExactCoords,
+          lat: effectiveLat,
+          lng: effectiveLng,
+          hasExactCoords: Boolean(notesGeo.hasExactCoords || isStoredPrecise),
           lastMessageAt: hasValidDate ? activityIso.toISOString() : null,
         });
       }
@@ -500,11 +650,25 @@ async function getDashboardSummary(req, res) {
       .map(([ddd, entry], index) => ({
         id: `ddd-${ddd}`,
         label: `DDD ${ddd}`,
-        meta: `${entry.meta.stateCode} • ${entry.meta.region}`,
+        meta: `${entry.meta.cityName ? `${entry.meta.cityName} • ` : ''}${entry.meta.stateCode} • ${entry.meta.region}`,
         count: entry.count,
         share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
         lat: entry.meta.lat + ((index % 3) - 1) * 0.35,
         lng: entry.meta.lng + ((index % 4) - 1.5) * 0.35,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const cityRows = Array.from(cityMap.entries())
+      .map(([key, entry]) => ({
+        id: `city-${key.replace(/[^a-z0-9]+/g, '-')}`,
+        label: `${entry.city} - ${entry.stateCode}`,
+        meta: entry.preciseCount > 0
+          ? `${entry.preciseCount} via CEP/Rua${entry.region ? ` • ${entry.region}` : ''}`
+          : `Base DDD${entry.region ? ` • ${entry.region}` : ''}`,
+        count: entry.count,
+        share: totalMapped > 0 ? Math.round((entry.count / totalMapped) * 100) : 0,
+        lat: Number((entry.latSum / Math.max(entry.count, 1)).toFixed(6)),
+        lng: Number((entry.lngSum / Math.max(entry.count, 1)).toFixed(6)),
       }))
       .sort((a, b) => b.count - a.count);
 
@@ -532,7 +696,7 @@ async function getDashboardSummary(req, res) {
       }))
       .sort((a, b) => b.count - a.count);
 
-    const points = stateRows.map((row) => ({
+    const points = (cityRows.length > 0 ? cityRows : stateRows).map((row) => ({
       id: row.id,
       label: row.label,
       count: row.count,
@@ -558,21 +722,30 @@ async function getDashboardSummary(req, res) {
       summary: {
         totalConversations: rows.length,
         activeQueue,
+        inboxActiveTotal: baseStats.inboxActiveTotal,
+        baseArchivedTotal: baseStats.baseArchivedTotal,
+        baseTotalContacts: baseStats.baseTotalContacts,
+        baseIndividualContacts: baseStats.baseIndividualContacts,
+        baseGroupsCount: baseStats.baseGroupsCount,
         contactsCount,
         hotLeadsCount,
         closedLeadsCount,
         temperatures,
+        baseTemperatures: baseStats.baseTemperatures,
         hourlyData,
         topDeals,
       },
       map: {
         totalMapped,
+        preciseMappedCount,
         activeStates: stateRows.length,
         identifiedDdds: dddRows.length,
+        identifiedCities: cityRows.length,
         topRegionLabel: regionRows[0] ? `${regionRows[0].label} (${regionRows[0].share}%)` : '—',
         regionRows,
         stateRows,
         dddRows,
+        cityRows,
         points,
         leadPins,
         mappedLeads,
@@ -583,9 +756,25 @@ async function getDashboardSummary(req, res) {
   }
 }
 
+async function recalculateGeo(req, res) {
+  try {
+    const companyId = getCompanyId(req);
+    const sessionId = normalizeSessionParam(req.body?.sessionId || req.query?.sessionId);
+    const report = await backfillAllConversationsGeo({
+      companyId,
+      sessionId,
+      allowNetwork: req.body?.allowNetwork !== false,
+    });
+    return res.status(200).json(report);
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Failed to recalculate customer geolocation.' });
+  }
+}
+
 module.exports = {
   getDashboard,
   getDashboardSummary,
   getMetrics,
   getSummary,
+  recalculateGeo,
 };

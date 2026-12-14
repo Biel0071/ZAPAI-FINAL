@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import Dashboard from "@/pages/Dashboard";
-import { createDashboardLovableViewModel, normalizePhoneDdd } from "@/core/adapters/lovable/dashboardAdapter";
+import { createDashboardLovableViewModel, getDashboardMapRows, normalizePhoneDdd } from "@/core/adapters/lovable/dashboardAdapter";
 import { createAnalyticsLovableViewModel } from "@/core/adapters/lovable/analyticsAdapter";
 import type { Conversation, DashboardSummaryResponse } from "@/core/services/apiService";
 
@@ -602,6 +602,67 @@ describe("Dashboard 2 Grand Hubs Unification", () => {
 
     expect(vm.map.leadPins).toHaveLength(1);
     expect(vm.map.summaryCards[0].value).toBe("1");
+  });
+
+  it("prefers unified base metrics (inboxActiveTotal, baseTotalContacts, baseTemperatures) and Cidades & CEPs map scope", () => {
+    const summaryPayload: DashboardSummaryResponse = {
+      sessionId: "main",
+      dateRange: "today",
+      summary: {
+        totalConversations: 19,
+        activeQueue: 12,
+        inboxActiveTotal: 2410,
+        baseArchivedTotal: 150,
+        baseTotalContacts: 2560,
+        contactsCount: 19,
+        hotLeadsCount: 5,
+        closedLeadsCount: 4,
+        temperatures: { hot: 5, warm: 2, cold: 12 },
+        baseTemperatures: { hot: 180, warm: 490, cold: 1890 },
+        hourlyData: [],
+        topDeals: [],
+      },
+      map: {
+        totalMapped: 2500,
+        preciseMappedCount: 312,
+        activeStates: 10,
+        identifiedDdds: 20,
+        identifiedCities: 42,
+        topRegionLabel: "Sudeste (72%)",
+        regionRows: [],
+        stateRows: [],
+        dddRows: [],
+        cityRows: [
+          { id: "city-nova-lima-mg", label: "Nova Lima - MG", meta: "18 via CEP/Rua • Sudeste", count: 24, share: 10, lat: -19.98, lng: -43.84 },
+        ],
+        points: [],
+        leadPins: [],
+        mappedLeads: [],
+      },
+    };
+
+    const vm = createDashboardLovableViewModel({
+      conversations: [],
+      metrics: null,
+      sessions: [{ id: "main", status: "connected", connected: true } as any],
+      runtimeStatus: "online",
+      sessionState: "online",
+      dashboardSummary: summaryPayload,
+    });
+    const analyticsVm = createAnalyticsLovableViewModel({
+      metrics: null,
+      conversationCount: 0,
+      conversations: [],
+      dashboardSummary: summaryPayload,
+    });
+
+    expect(analyticsVm.kpis[1].value).toBe("2.410");
+    expect(analyticsVm.kpis[3].value).toBe("19");
+    expect(analyticsVm.baseTotalLabel).toBe("2.560");
+    expect(analyticsVm.tempDistribution.map((t) => t.value)).toEqual([180, 490, 1890]);
+    expect(vm.map.scopes.map((s) => s.id)).toContain("cities");
+    expect(getDashboardMapRows(vm.map, "cities")).toHaveLength(1);
+    expect(getDashboardMapRows(vm.map, "cities")[0].label).toBe("Nova Lima - MG");
   });
 });
 

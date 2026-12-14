@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useMemo, memo } from "react";
+import { useRef, useState, useEffect, useMemo, useCallback, memo } from "react";
 import { Check, ChatCircleDots, Star, CaretRight, CaretLeft, Plus, Trash, Robot, Microphone } from "@phosphor-icons/react";
 import { List } from "react-window";
 import type { RowComponentProps } from "react-window";
@@ -60,7 +60,10 @@ interface ChatListPanelProps {
   conversationCounts?: { total: number; active: number; archived: number; unread: number; ai_active: number } | null;
   conversationsLoadFailed: boolean;
   loadingConversations: boolean;
+  loadingMoreConversations?: boolean;
+  hasMoreConversations?: boolean;
   handleRetryConversations: () => Promise<void>;
+  handleLoadMoreConversations?: () => Promise<void>;
   conversationListHeight: number;
   conversationRowData: any;
   activeSession: SessionInfo | null;
@@ -395,7 +398,10 @@ export const ChatListPanel = memo(function ChatListPanel({
   conversationCounts,
   conversationsLoadFailed,
   loadingConversations,
+  loadingMoreConversations = false,
+  hasMoreConversations = false,
   handleRetryConversations,
+  handleLoadMoreConversations,
   conversationListHeight,
   conversationRowData,
   activeSession,
@@ -414,6 +420,107 @@ export const ChatListPanel = memo(function ChatListPanel({
 }: ChatListPanelProps) {
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const [dynamicHeight, setDynamicHeight] = useState(conversationListHeight || 600);
+  const hasUserScrolledRef = useRef(false);
+  const sparseAutofetchCountRef = useRef(0);
+  const prevFilteredCountRef = useRef(filteredConversations.length);
+  const prevLoadingMoreRef = useRef(loadingMoreConversations);
+
+  useEffect(() => {
+    hasUserScrolledRef.current = false;
+    sparseAutofetchCountRef.current = 0;
+  }, [filter, funnelFilter, activeSession?.id]);
+
+  const maybeLoadMoreOnScroll = useCallback(() => {
+    if (
+      !hasMoreConversations ||
+      Boolean(searchQuery.trim()) ||
+      loadingMoreConversations ||
+      loadingConversations ||
+      !handleLoadMoreConversations
+    ) {
+      return;
+    }
+    void handleLoadMoreConversations();
+  }, [
+    hasMoreConversations,
+    searchQuery,
+    loadingMoreConversations,
+    loadingConversations,
+    handleLoadMoreConversations,
+  ]);
+
+  useEffect(() => {
+    const justFinishedLoadingMore = prevLoadingMoreRef.current && !loadingMoreConversations;
+    prevLoadingMoreRef.current = loadingMoreConversations;
+    const grew = filteredConversations.length > prevFilteredCountRef.current;
+    prevFilteredCountRef.current = filteredConversations.length;
+
+    if (grew) {
+      sparseAutofetchCountRef.current = 0;
+      return;
+    }
+
+    if (
+      justFinishedLoadingMore &&
+      hasUserScrolledRef.current &&
+      funnelFilter !== "all" &&
+      hasMoreConversations &&
+      !loadingConversations &&
+      !searchQuery.trim() &&
+      filteredConversations.length < Math.max(4, Math.floor(dynamicHeight / CONVERSATION_ROW_HEIGHT)) &&
+      sparseAutofetchCountRef.current < 3
+    ) {
+      sparseAutofetchCountRef.current += 1;
+      maybeLoadMoreOnScroll();
+    }
+  }, [
+    dynamicHeight,
+    filteredConversations.length,
+    funnelFilter,
+    hasMoreConversations,
+    loadingConversations,
+    loadingMoreConversations,
+    maybeLoadMoreOnScroll,
+    searchQuery,
+  ]);
+
+  const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop > 0) {
+      hasUserScrolledRef.current = true;
+      sparseAutofetchCountRef.current = 0;
+    }
+    if (hasUserScrolledRef.current && el.scrollTop + el.clientHeight >= el.scrollHeight - 220) {
+      maybeLoadMoreOnScroll();
+    }
+  }, [maybeLoadMoreOnScroll]);
+
+  const handleListWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY <= 0) return;
+    hasUserScrolledRef.current = true;
+    sparseAutofetchCountRef.current = 0;
+    const rowH = isCollapsed ? COLLAPSED_ROW_HEIGHT : CONVERSATION_ROW_HEIGHT;
+    const contentHeight = filteredConversations.length * rowH;
+    const scrollEl = e.currentTarget.firstElementChild as HTMLDivElement | null;
+    const nearBottom =
+      contentHeight <= dynamicHeight + 48 ||
+      !scrollEl ||
+      scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 220;
+    if (nearBottom) {
+      maybeLoadMoreOnScroll();
+    }
+  }, [dynamicHeight, filteredConversations.length, isCollapsed, maybeLoadMoreOnScroll]);
+
+  const handleConversationRowsRendered = useCallback(({ startIndex, stopIndex }: { startIndex: number; stopIndex: number }) => {
+    if (startIndex > 0) {
+      hasUserScrolledRef.current = true;
+      sparseAutofetchCountRef.current = 0;
+    }
+    if (!hasUserScrolledRef.current && startIndex === 0) return;
+    if (stopIndex >= Math.max(0, filteredConversations.length - 6)) {
+      maybeLoadMoreOnScroll();
+    }
+  }, [filteredConversations.length, maybeLoadMoreOnScroll]);
 
   // Drag-to-scroll horizontal handler for funnel filter bar (eliminates clunky scrollbar tracks)
   const funnelScrollRef = useRef<HTMLDivElement | null>(null);
@@ -576,7 +683,7 @@ export const ChatListPanel = memo(function ChatListPanel({
         </div>
 
         {/* Scrollable Rail List */}
-        <div ref={listContainerRef} className="min-h-0 flex-1 w-full overflow-hidden py-1">
+        <div ref={listContainerRef} onWheel={handleListWheel} className="min-h-0 flex-1 w-full overflow-hidden py-1">
           {loadingConversations ? (
             <div className="flex flex-col items-center gap-3 p-2">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -593,6 +700,8 @@ export const ChatListPanel = memo(function ChatListPanel({
               rowCount={filteredConversations.length}
               rowHeight={COLLAPSED_ROW_HEIGHT}
               rowProps={conversationRowData}
+              onScroll={handleListScroll}
+              onRowsRendered={handleConversationRowsRendered}
               style={{ height: dynamicHeight, width: "100%" }}
             />
           )}
@@ -917,7 +1026,7 @@ export const ChatListPanel = memo(function ChatListPanel({
         </div>
       </div>
 
-      <div ref={listContainerRef} className="min-h-0 flex-1 overflow-hidden p-2">
+      <div ref={listContainerRef} onWheel={handleListWheel} className="min-h-0 flex-1 overflow-hidden p-2">
         {conversationsLoadFailed && filteredConversations.length > 0 && (
           <div className="mb-2 rounded-lg border border-border bg-card p-3 text-center">
             <p className="text-sm text-muted-foreground">Falha temporária ao atualizar conversas. Mantendo os últimos dados em tela.</p>
@@ -964,10 +1073,31 @@ export const ChatListPanel = memo(function ChatListPanel({
             rowCount={filteredConversations.length}
             rowHeight={CONVERSATION_ROW_HEIGHT}
             rowProps={conversationRowData}
+            onScroll={handleListScroll}
+            onRowsRendered={handleConversationRowsRendered}
             style={{ height: dynamicHeight, width: "100%" }}
           />
         )}
       </div>
+
+      {hasMoreConversations && !searchQuery.trim() && handleLoadMoreConversations && (
+        <div className="shrink-0 border-t border-border/60 bg-background/40 px-3 py-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 w-full text-xs text-muted-foreground hover:text-foreground"
+            disabled={loadingMoreConversations || loadingConversations}
+            onClick={() => {
+              hasUserScrolledRef.current = true;
+              sparseAutofetchCountRef.current = 0;
+              void handleLoadMoreConversations();
+            }}
+          >
+            {loadingMoreConversations ? "Carregando conversas mais antigas…" : "Carregar conversas mais antigas"}
+          </Button>
+        </div>
+      )}
 
       {isMultiSelectMode && selectedChatIds.length > 0 && (
         <div className="border-t border-border bg-popover/80 backdrop-blur p-3 space-y-2 shrink-0 animate-slide-up shadow-lg">

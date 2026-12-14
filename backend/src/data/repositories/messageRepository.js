@@ -284,14 +284,14 @@ async function getMessagesByConversation(conversationId, options = {}) {
 
   let beforeClause = '';
   if (before && !Number.isNaN(before.getTime())) {
-    values.push(before.toISOString());
+    values.push(before);
     const beforeIdx = values.length;
     if (beforeId) {
       values.push(beforeId);
       const beforeIdIdx = values.length;
-      beforeClause = ` AND (m.created_at, m.id) < ($${beforeIdx}::timestamp, $${beforeIdIdx}::integer)`;
+      beforeClause = ` AND (COALESCE(m.timestamp, m.created_at), m.id) < ($${beforeIdx}, $${beforeIdIdx}::integer)`;
     } else {
-      beforeClause = ` AND m.created_at < ($${beforeIdx}::timestamp)`;
+      beforeClause = ` AND COALESCE(m.timestamp, m.created_at) < $${beforeIdx}`;
     }
   }
 
@@ -304,12 +304,12 @@ async function getMessagesByConversation(conversationId, options = {}) {
     const primaryValues = [companyId, resolvedConvId];
     let fastBeforeClause = '';
     if (before && !Number.isNaN(before.getTime())) {
-      primaryValues.push(before.toISOString());
+      primaryValues.push(before);
       if (beforeId) {
         primaryValues.push(beforeId);
-        fastBeforeClause = ` AND (m.created_at, m.id) < ($3::timestamp, $4::integer)`;
+        fastBeforeClause = ` AND (COALESCE(m.timestamp, m.created_at), m.id) < ($3, $4::integer)`;
       } else {
-        fastBeforeClause = ` AND m.created_at < ($3::timestamp)`;
+        fastBeforeClause = ` AND COALESCE(m.timestamp, m.created_at) < $3`;
       }
     }
     primaryValues.push(limit);
@@ -341,10 +341,10 @@ async function getMessagesByConversation(conversationId, options = {}) {
         WHERE m.company_id = $1
           AND m.conversation_id = $2
           ${fastBeforeClause}
-        ORDER BY m.created_at DESC, m.id DESC
+        ORDER BY COALESCE(m.timestamp, m.created_at) DESC, m.id DESC
         LIMIT $${fastLimitIdx}
       ) recent
-      ORDER BY recent.created_at ASC, recent.id ASC
+      ORDER BY COALESCE(recent.timestamp, recent.created_at) ASC, recent.id ASC
     `;
 
     try {
@@ -426,10 +426,10 @@ async function getMessagesByConversation(conversationId, options = {}) {
           AND m.conversation_id = $${convIdIdx}
           ${beforeClause}
         ${fallbackBranch}
-        ORDER BY created_at DESC, id DESC
+        ORDER BY COALESCE(timestamp, created_at) DESC, id DESC
         LIMIT $${limitIdx}
       ) recent
-      ORDER BY recent.created_at ASC, recent.id ASC
+      ORDER BY COALESCE(recent.timestamp, recent.created_at) ASC, recent.id ASC
     `;
   } else {
     const matchConditions = [];
@@ -469,10 +469,10 @@ async function getMessagesByConversation(conversationId, options = {}) {
         WHERE m.company_id = $1
           AND (${whereCond})
           ${beforeClause}
-        ORDER BY created_at DESC, id DESC
+        ORDER BY COALESCE(timestamp, created_at) DESC, id DESC
         LIMIT $${limitIdx}
       ) recent
-      ORDER BY recent.created_at ASC, recent.id ASC
+      ORDER BY COALESCE(recent.timestamp, recent.created_at) ASC, recent.id ASC
     `;
   }
 

@@ -23,6 +23,7 @@ const conversationRepository = require('../src/data/repositories/conversationRep
 const messageRepository = require('../src/data/repositories/messageRepository');
 const conversationRuntimeService = require('../src/messaging/inbox/inbox/services/ConversationRuntimeService');
 const { normalizePhone } = require('./whatsapp/shared/identifiers');
+const { isValidBrazilianCityCandidate } = require('./geo/brazilCepAndCityCoords');
 
 // Preços de referência padrão do catálogo oficial
 const DEFAULT_CATALOG_PRICES = {
@@ -200,12 +201,12 @@ async function extractSheetDataFromConversation(conversationId, companyId = 'def
     }
 
     // Cidade e UF (ex: Sorocaba/SP, Ipojuca - PE)
-    const cityUfMatch = text.match(/(?:cidade|munic[ií]pio|em|de)\s+([a-zA-ZÀ-ÿ\s]{3,25})\s*(?:[-/]|,\s*|\s+em\s+|\s+de\s+)?([A-Z]{2})\b/i);
+    const cityUfMatch = text.match(/(?:cidade|munic[ií]pio|em|de)\s+([a-zA-ZÀ-ÿ\s'-]{3,32})\s*(?:[-/]|,\s*)\s*([A-Z]{2})\b/i);
     if (cityUfMatch && cityUfMatch[1] && cityUfMatch[2]) {
       const candCity = cityUfMatch[1].trim();
       const candUf = cityUfMatch[2].toUpperCase();
       const validUfs = ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
-      if (validUfs.includes(candUf) && !PRODUCT_EXCLUDE_REGEX.test(candCity)) {
+      if (validUfs.includes(candUf) && !PRODUCT_EXCLUDE_REGEX.test(candCity) && isValidBrazilianCityCandidate(candCity)) {
         city = candCity;
         state = candUf;
       }
@@ -546,6 +547,17 @@ async function saveConversationSheet(sheetData, companyId = 'default') {
       },
     }).catch(() => {});
   } catch (_) {}
+
+  // Atualiza geolocalização progressiva do cliente de forma não-bloqueante ao salvar ficha
+  setImmediate(() => {
+    try {
+      const { resolveAndPersistConversationGeo } = require('./geo/customerGeoResolver');
+      resolveAndPersistConversationGeo(conversationId, cleanCompany, {
+        sheet: sheetRow,
+        allowNetwork: true,
+      }).catch(() => {});
+    } catch (_) {}
+  });
 
   return sheetRow;
 }
