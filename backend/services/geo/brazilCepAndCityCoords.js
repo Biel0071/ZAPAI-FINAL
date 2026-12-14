@@ -382,22 +382,80 @@ for (const item of BRAZIL_CITY_COORDS) {
 }
 
 const CITY_NOISE_PATTERNS = [
-  /\b(?:gratis|frete|entrega|informac(?:ao|oes|o)|saber|valor|valores|preco|quanto|orcamento|cotacao|churrasqueira|cimento|tijolo|betoneira|pix|cartao|parcela|boleto|garantia|catalogo|horario|obrigad[oa]|bom dia|boa tarde|boa noite|ola|oi|tudo bem|favor|queria|quero|gostaria|preciso|pode|manda|me dar|me passar|sobre|aqui|perto|longe|retirada|loja|balcao|endereco|numero|bairro|cep|rua|avenida|alameda)\b/i,
+  /\b(?:gratis|frete|entrega|informac(?:ao|oes|o)|saber|valor|valores|valorize|preco|quanto|orcamento|cotacao|churrasqueira|cimento|tijolo|betoneira|pix|cartao|parcela|boleto|garantia|catalogo|horario|obrigad[oa]|bom dia|boa tarde|boa noite|ola|oi|tudo bem|favor|queria|quero|gostaria|preciso|pode|manda|me dar|me passar|sobre|aqui|perto|longe|retirada|loja|balcao|endereco|numero|bairro|cep|rua|avenida|alameda|contato|vcs|voce|voces|respei|respeito|sonhando|gourmet|area|lazer|espaco|transformar|oportunidade|promocao|oferta|ofertas|chama|zap|whatsapp|atendimento|com|uma|uns|umas|para|pra|pelo|pela|meu|minha|seu|sua|seus|suas|nosso|nossa|esta|este|essa|isso|isto)\b/i,
 ];
 
 function isValidBrazilianCityCandidate(raw) {
   const clean = String(raw || '')
     .replace(/\s*[-/,]\s*[A-Za-z]{2}\s*$/i, '')
     .trim();
-  if (!clean || clean.length < 3 || clean.length > 40) return false;
+  if (!clean || clean.length < 3 || clean.length > 35) return false;
   if (/\d/.test(clean)) return false;
-  if (clean.split(/\s+/).length > 5) return false;
+  const words = clean.split(/\s+/);
+  if (words.length > 4) return false;
+  if (words.some((w) => w.length === 1 && !/^(e)$/i.test(w))) return false;
+  if (words.length >= 2 && clean === clean.toUpperCase()) return false;
   const normalized = normalizeCityKey(clean);
   if (!normalized || normalized.length < 3) return false;
   for (const rx of CITY_NOISE_PATTERNS) {
     if (rx.test(normalized)) return false;
   }
   return true;
+}
+
+const SORTED_KNOWN_CITIES = [...BRAZIL_CITY_COORDS]
+  .map((item) => ({
+    ...item,
+    key: normalizeCityKey(item.city),
+  }))
+  .sort((a, b) => b.key.length - a.key.length);
+
+const STATE_NAME_HINTS = [
+  { rx: /\bminas gerais\b/i, uf: 'MG' },
+  { rx: /\bsao paulo\b/i, uf: 'SP' },
+  { rx: /\brio de janeiro\b/i, uf: 'RJ' },
+  { rx: /\bespirito santo\b/i, uf: 'ES' },
+  { rx: /\bbahia\b/i, uf: 'BA' },
+  { rx: /\bmato grosso do sul\b/i, uf: 'MS' },
+  { rx: /\bmato grosso\b/i, uf: 'MT' },
+  { rx: /\bparana\b/i, uf: 'PR' },
+  { rx: /\bsanta catarina\b/i, uf: 'SC' },
+  { rx: /\brio grande do sul\b/i, uf: 'RS' },
+  { rx: /\bgoias\b/i, uf: 'GO' },
+  { rx: /\bpernambuco\b/i, uf: 'PE' },
+  { rx: /\bceara\b/i, uf: 'CE' },
+];
+
+function findKnownCityInText(rawText, stateCodeHint = null) {
+  const cleaned = String(rawText || '')
+    // Avoid street names like "Travessa Uberlandia" / "Av. Belo Horizonte" masquerading as the city
+    .replace(/\b(?:rua|r\.|avenida|av\.|travessa|alameda|rodovia|estrada|praca)\s+[A-Za-zÀ-ÿ0-9.'-]+(?:\s+[A-Za-zÀ-ÿ0-9.'-]+){0,2}/gi, ' ')
+    .trim();
+  const normalized = normalizeCityKey(cleaned);
+  if (!normalized || normalized.length < 4) return null;
+
+  let inferredUf = stateCodeHint ? String(stateCodeHint).trim().toUpperCase() : null;
+  if (!inferredUf) {
+    for (const hint of STATE_NAME_HINTS) {
+      if (hint.rx.test(normalized)) {
+        inferredUf = hint.uf;
+        break;
+      }
+    }
+  }
+
+  for (const item of SORTED_KNOWN_CITIES) {
+    if (inferredUf && item.state !== inferredUf) continue;
+    const rx = new RegExp(`(?:^|\\s)${item.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`);
+    if (rx.test(normalized)) {
+      return CITY_MAP_BY_KEY_AND_STATE.get(`${item.key}::${item.state}`) || CITY_MAP_BY_KEY.get(item.key);
+    }
+  }
+
+  if (inferredUf) {
+    return findKnownCityInText(cleaned, null);
+  }
+  return null;
 }
 
 function lookupCityOffline(cityName, stateCodeHint = null) {
@@ -463,6 +521,7 @@ module.exports = {
   BRAZIL_CITY_COORDS,
   normalizeCityKey,
   isValidBrazilianCityCandidate,
+  findKnownCityInText,
   inferStateFromCepDigits,
   lookupCityOffline,
   lookupCepOffline,

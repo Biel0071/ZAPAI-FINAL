@@ -5,6 +5,7 @@ const {
   STATE_BY_REGION,
   inferStateFromCepDigits,
   isValidBrazilianCityCandidate,
+  findKnownCityInText,
   lookupCityOffline,
   lookupCepOffline,
 } = require('./brazilCepAndCityCoords');
@@ -110,7 +111,7 @@ function extractAddressSignalsFromText(rawText) {
 
   let city = null;
   let state = null;
-  const cityUfRegex = /\b([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s'-]{2,35})\s*[-/,]\s*(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b/gi;
+  const cityUfRegex = /\b([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s'-]{2,32})\s*(?:[-/])\s*(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b/gi;
   let match;
   while ((match = cityUfRegex.exec(text)) !== null) {
     const candCity = match[1].replace(/^(?:em|de|para|na|no)\s+/i, '').trim();
@@ -128,7 +129,15 @@ function extractAddressSignalsFromText(rawText) {
   }
 
   if (!city) {
-    const explicitCityMatch = text.match(/\b(?:cidade|munic[ií]pio)\s*(?::|é|e|de)?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s'-]{2,35})/i);
+    const knownFromText = findKnownCityInText(text, state);
+    if (knownFromText) {
+      city = knownFromText.city;
+      state = knownFromText.stateCode;
+    }
+  }
+
+  if (!city) {
+    const explicitCityMatch = text.match(/\b(?:cidade|munic[ií]pio)\s*(?::|é|e)\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s'-]{2,32})/i);
     if (explicitCityMatch) {
       const candCity = explicitCityMatch[1].split(/[\n,;]/)[0].trim();
       const known = lookupCityOffline(candCity, state);
@@ -390,7 +399,7 @@ async function resolveCustomerGeo({
       };
 
   const textSignals = extractAddressSignalsFromText(
-    [order?.delivery_address, sheet?.delivery_address, notesGeo.address, messagesText].filter(Boolean).join('\n')
+    [order?.customer_notes, order?.delivery_address, sheet?.delivery_address, notesGeo.address, messagesText].filter(Boolean).join('\n')
   );
 
   const sheetCep = normalizeValidCep(sheet?.delivery_cep || sheet?.cep || sheet?.sheet_data?.delivery_cep);
@@ -416,6 +425,7 @@ async function resolveCustomerGeo({
     textSignals.city,
   ];
   let validCityHit = null;
+  // Pass 1: Prefer verified Brazilian cities from lookupCityOffline across all structured + extracted signals
   for (const rawCity of rawCityCandidates) {
     if (!rawCity) continue;
     const hit = lookupCityOffline(rawCity, dddMeta?.stateCode || null) || lookupCityOffline(rawCity, null);
@@ -423,7 +433,18 @@ async function resolveCustomerGeo({
       validCityHit = hit;
       break;
     }
-    if (!validCityHit && isValidBrazilianCityCandidate(rawCity)) {
+  }
+  // Pass 2: Scan address & notes for a known Brazilian municipality (fixes e.g. "fazenda do Benito nova Lima Minas Gerais")
+  if (!validCityHit) {
+    validCityHit = findKnownCityInText(
+      [candidateStreet, sheet?.delivery_city, notesGeo.address, messagesText].filter(Boolean).join('\n'),
+      dddMeta?.stateCode || textSignals.state || null
+    );
+  }
+  // Pass 3: Accept explicit structured city candidate only if it passes strict Brazilian city validation
+  if (!validCityHit) {
+    for (const rawCity of rawCityCandidates) {
+      if (!rawCity || !isValidBrazilianCityCandidate(rawCity)) continue;
       const ufMatch = String(rawCity).match(/\b(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b/i);
       const uf = ufMatch ? ufMatch[1].toUpperCase() : (textSignals.state || dddMeta?.stateCode || null);
       if (uf && STATE_BY_REGION[uf]) {
@@ -570,7 +591,7 @@ async function resolveAndPersistConversationGeo(conversationId, companyId = 'def
     if (!order) {
       try {
         const oRes = await dbQuery(
-          `SELECT delivery_address, delivery_city, delivery_cep
+          `SELECT customer_notes, order_title
            FROM customer_orders
            WHERE conversation_id = $1
            ORDER BY updated_at DESC NULLS LAST, id DESC LIMIT 1`,
@@ -703,7 +724,7 @@ async function backfillAllConversationsGeo({
   try {
     const ordersRes = await queryFn(
       `SELECT DISTINCT ON (conversation_id)
-         conversation_id, delivery_address, delivery_city, delivery_cep
+         conversation_id, customer_notes, order_title
        FROM customer_orders
        ORDER BY conversation_id, updated_at DESC NULLS LAST, id DESC`
     );

@@ -189,8 +189,27 @@ test('customerGeoResolver upgrades DDD -> City -> CEP -> Street and ignores [MET
   // 1. Noise validation
   assert.equal(isValidBrazilianCityCandidate('Grátis, Grátis'), false);
   assert.equal(isValidBrazilianCityCandidate('me dar mais informaçõ'), false);
+  assert.equal(isValidBrazilianCityCandidate('AÍ ESTÁ SONHANDO COM U'), false);
+  assert.equal(isValidBrazilianCityCandidate('contato com vcs a respei'), false);
   assert.equal(isValidBrazilianCityCandidate('Nova Lima'), true);
   assert.equal(isValidBrazilianCityCandidate('Ponta Porã'), true);
+
+  // Promo slogan should never match ", MA" as Maranhão city
+  const promoSignals = extractAddressSignalsFromText('AÍ ESTÁ SONHANDO COM U, MA área gourmet completa');
+  assert.equal(promoSignals.city, null);
+
+  // Dirty delivery_city + real city inside address resolves to Nova Lima instead of Travessa Uberlândia or noise
+  const realSheetGeo = await resolveCustomerGeo({
+    conversationId: 11106,
+    phone: '5531999990001',
+    sheet: {
+      delivery_city: 'contato com vcs a respei',
+      delivery_address: 'Travessa Uberlândia 15 fazenda do Benito nova Lima Minas Gerais',
+    },
+    allowNetwork: false,
+  });
+  assert.equal(realSheetGeo.city, 'Nova Lima');
+  assert.equal(realSheetGeo.stateCode, 'MG');
 
   // [META] filename timestamps should NEVER produce false CEP
   const metaText = 'Pode mandar o catalogo\n[META]{"fileName":"17972563-123-audio.ogg","mediaUrl":"/media/17972563.ogg"}';
