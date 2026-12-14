@@ -198,6 +198,10 @@ test('customerGeoResolver upgrades DDD -> City -> CEP -> Street and ignores [MET
   const promoSignals = extractAddressSignalsFromText('AÍ ESTÁ SONHANDO COM U, MA área gourmet completa');
   assert.equal(promoSignals.city, null);
 
+  // State hint without known municipality name must not infinite-loop
+  const stateOnlySignals = extractAddressSignalsFromText('Entrega em algum distrito rural de Minas Gerais sem cidade');
+  assert.equal(stateOnlySignals.city, null);
+
   // Dirty delivery_city + real city inside address resolves to Nova Lima instead of Travessa Uberlândia or noise
   const realSheetGeo = await resolveCustomerGeo({
     conversationId: 11106,

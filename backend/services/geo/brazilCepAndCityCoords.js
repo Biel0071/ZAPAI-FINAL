@@ -404,10 +404,14 @@ function isValidBrazilianCityCandidate(raw) {
 }
 
 const SORTED_KNOWN_CITIES = [...BRAZIL_CITY_COORDS]
-  .map((item) => ({
-    ...item,
-    key: normalizeCityKey(item.city),
-  }))
+  .map((item) => {
+    const key = normalizeCityKey(item.city);
+    return {
+      ...item,
+      key,
+      rx: new RegExp(`(?:^|\\s)${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`),
+    };
+  })
   .sort((a, b) => b.key.length - a.key.length);
 
 const STATE_NAME_HINTS = [
@@ -426,7 +430,7 @@ const STATE_NAME_HINTS = [
   { rx: /\bceara\b/i, uf: 'CE' },
 ];
 
-function findKnownCityInText(rawText, stateCodeHint = null) {
+function findKnownCityInText(rawText, stateCodeHint = null, skipStateHint = false) {
   const cleaned = String(rawText || '')
     // Avoid street names like "Travessa Uberlandia" / "Av. Belo Horizonte" masquerading as the city
     .replace(/\b(?:rua|r\.|avenida|av\.|travessa|alameda|rodovia|estrada|praca)\s+[A-Za-zÀ-ÿ0-9.'-]+(?:\s+[A-Za-zÀ-ÿ0-9.'-]+){0,2}/gi, ' ')
@@ -435,7 +439,7 @@ function findKnownCityInText(rawText, stateCodeHint = null) {
   if (!normalized || normalized.length < 4) return null;
 
   let inferredUf = stateCodeHint ? String(stateCodeHint).trim().toUpperCase() : null;
-  if (!inferredUf) {
+  if (!inferredUf && !skipStateHint) {
     for (const hint of STATE_NAME_HINTS) {
       if (hint.rx.test(normalized)) {
         inferredUf = hint.uf;
@@ -446,14 +450,13 @@ function findKnownCityInText(rawText, stateCodeHint = null) {
 
   for (const item of SORTED_KNOWN_CITIES) {
     if (inferredUf && item.state !== inferredUf) continue;
-    const rx = new RegExp(`(?:^|\\s)${item.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|\\s)`);
-    if (rx.test(normalized)) {
+    if (item.rx.test(normalized)) {
       return CITY_MAP_BY_KEY_AND_STATE.get(`${item.key}::${item.state}`) || CITY_MAP_BY_KEY.get(item.key);
     }
   }
 
-  if (inferredUf) {
-    return findKnownCityInText(cleaned, null);
+  if (inferredUf && !skipStateHint) {
+    return findKnownCityInText(cleaned, null, true);
   }
   return null;
 }
