@@ -1448,19 +1448,22 @@ async function legacyIncomingMessageFlow({ incomingMessage, sessionId, sock }) {
     };
   }
 
-  const automationEngine = require('./services/automationEngine');
+  const inboundBurstCoordinator = require('./services/inboundBurstCoordinator');
   if (!isGroup) {
     try {
-      result.automationResult = await automationEngine.processMessage({
+      result.automationScheduled = true;
+      void inboundBurstCoordinator.scheduleInboundMessage({
         payload: messagePayload,
         conversation: result?.conversation || { phone: payload.phone, company_id: payload.companyId },
         store: app.locals.store,
         sock,
-        sessionId
+        sessionId,
+        fireAndForget: true,
+      }).catch((err) => {
+        console.error('[AutomationEngine] Scheduled burst pipeline failed:', err);
       });
-      result.automationHandled = true;
     } catch (err) {
-      console.error('[AutomationEngine] Pipeline execution failed:', err);
+      console.error('[AutomationEngine] Pipeline scheduling failed:', err);
       result.automationHandled = false;
     }
   }

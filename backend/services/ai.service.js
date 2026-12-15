@@ -369,6 +369,9 @@ function compileSystemPrompt(agent, store, contact = null) {
   if (contact?.catalogPricingPrompt) {
     compiled += `${contact.catalogPricingPrompt}\n- OBRIGATÓRIO: informe os valores exatamente como calculados acima, mantenha os itens/quantidades anteriores do cliente e nunca misture a quantidade de um produto com outro.\n\n`;
   }
+  if (contact?.storePersonalityPrompt) {
+    compiled += `${contact.storePersonalityPrompt}\n\n`;
+  }
 
   // 6. FAQ & DÚVIDAS FREQUENTES
   if (agent?.faq && !contact?.compactMode && !isGreetingOnly) {
@@ -716,6 +719,41 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     catalog: catalogPricing?.catalog || [],
   });
 
+  const storePersonalityEngine = require('./storePersonalityEngine');
+  const continuityAnalysis = storePersonalityEngine.analyzeConversationContinuity({
+    message,
+    history: rawHistoryList,
+    catalogPricing,
+    contact: { sessionId, companyId: resolvedCompanyId },
+  });
+  const customerPersonalityProfile = storePersonalityEngine.analyzeCustomerProfile({
+    message,
+    history: rawHistoryList,
+  });
+  let storeDna = { scopeKey: 'default', interactionsCount: 0, lastGreetingIdx: null, summaryLine: '' };
+  if (!isTestProbe && !compactComparator) {
+    storeDna = await storePersonalityEngine.recallStorePersonalityDNA({
+      companyId: resolvedCompanyId,
+      storeId: resolvedStore?.id || null,
+      agentKey: finalAgent?.key || agentKey || 'default',
+    }).catch(() => storeDna);
+  }
+  const greetingVariation = storePersonalityEngine.selectGreetingVariation({
+    message,
+    alreadyGreeted: continuityAnalysis.alreadyGreeted,
+    scopeKey: `${resolvedCompanyId}:${resolvedStore?.id || finalAgent?.key || 'default'}`,
+    lastGreetingIdx: storeDna.lastGreetingIdx,
+  });
+  const storePersonalityPrompt = (!isTestProbe && !compactComparator)
+    ? storePersonalityEngine.buildStorePersonalityPromptBlock({
+        continuity: continuityAnalysis,
+        customerProfile: customerPersonalityProfile,
+        greetingVariation,
+        storeDna,
+        isGreetingOnly: !catalogPricing?.matchedItems?.length && !catalogPricing?.ambiguousMatches?.length && isSimpleGreetingMessage(message),
+      })
+    : '';
+
   const contactForCompile = {
     verifiedQuickReplies: bestQuickReplyMatch ? [bestQuickReplyMatch] : [],
     matchedCapability: bestQuickReplyMatch,
@@ -729,6 +767,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     evolutionaryLearnings: evolutionaryLearnings.slice(0, 3),
     dualMemoryPrompt: dualMemory.combinedPrompt,
     catalogPricingPrompt: catalogPricing?.promptBlock || '',
+    storePersonalityPrompt,
     compactMode: Boolean(compactComparator),
     isTest: true,
   };
@@ -838,6 +877,18 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       agentUsed: dualMemory.agentLearnings.length,
       compactedTurns: compactedHistory.compactedCount,
       memoryEvolved: Boolean(!dryRun && !isTestProbe),
+    },
+    continuity: {
+      stageId: continuityAnalysis.stageId,
+      stageLabel: continuityAnalysis.stageLabel,
+      burstLinesCount: continuityAnalysis.burstLinesCount,
+      alreadyGreeted: continuityAnalysis.alreadyGreeted,
+    },
+    storePersonality: {
+      customerStyle: customerPersonalityProfile.styleId,
+      customerStyleLabel: customerPersonalityProfile.styleLabel,
+      greetingStyle: greetingVariation.suggestedOpening || null,
+      interactionsLearned: storeDna.interactionsCount || 0,
     },
   };
 
@@ -1044,6 +1095,15 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
             message,
             reply: replySnapshot,
             catalogPricing,
+          }).catch(() => {}),
+          storePersonalityEngine.evolveStorePersonalityFromTurn({
+            companyId: resolvedCompanyId,
+            storeId: targetStoreId,
+            agentKey: targetAgentKey,
+            message,
+            customerProfile: customerPersonalityProfile,
+            continuity: continuityAnalysis,
+            greetingIdx: greetingVariation.chosenIndex,
           }).catch(() => {}),
         ]).catch(() => {});
       } catch (_) {}
@@ -1427,12 +1487,42 @@ async function processAI({ contact, history, message, store, agentName, companyI
     if (agentLevelTitle) resolvedAgent.levelTitle = agentLevelTitle;
   }
 
+  const storePersonalityEngine = require('./storePersonalityEngine');
+  const processContinuity = storePersonalityEngine.analyzeConversationContinuity({
+    message,
+    history: slicedHistory,
+    catalogPricing,
+    contact,
+  });
+  const processCustomerProfile = storePersonalityEngine.analyzeCustomerProfile({
+    message,
+    history: slicedHistory,
+  });
+  const processStoreDna = await storePersonalityEngine.recallStorePersonalityDNA({
+    companyId: resolvedCompanyId,
+    storeId: resolvedStore?.id || null,
+    agentKey: resolvedAgentKey || 'default',
+  }).catch(() => ({ scopeKey: 'default', interactionsCount: 0, lastGreetingIdx: null, summaryLine: '' }));
+  const processGreeting = storePersonalityEngine.selectGreetingVariation({
+    message,
+    alreadyGreeted: processContinuity.alreadyGreeted,
+    scopeKey: `${resolvedCompanyId}:${resolvedStore?.id || resolvedAgentKey || 'default'}`,
+    lastGreetingIdx: processStoreDna.lastGreetingIdx,
+  });
+  const processPersonalityPrompt = storePersonalityEngine.buildStorePersonalityPromptBlock({
+    continuity: processContinuity,
+    customerProfile: processCustomerProfile,
+    greetingVariation: processGreeting,
+    storeDna: processStoreDna,
+    isGreetingOnly: !catalogPricing?.matchedItems?.length && !catalogPricing?.ambiguousMatches?.length && isSimpleGreetingMessage(message),
+  });
+
   const storeForCompile = {
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
   const compactGraphPrompt = graphPromptToAdd ? trimContextBlock(graphPromptToAdd, 320) : '';
-  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: compactedProcessHistory.recentMessages, rollingConversationSummary: compactedProcessHistory.rollingSummary, dualMemoryPrompt: dualMemory.combinedPrompt, catalogPricingPrompt: catalogPricing?.promptBlock || '' })}${compactGraphPrompt}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
+  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: compactedProcessHistory.recentMessages, rollingConversationSummary: compactedProcessHistory.rollingSummary, dualMemoryPrompt: dualMemory.combinedPrompt, catalogPricingPrompt: catalogPricing?.promptBlock || '', storePersonalityPrompt: processPersonalityPrompt })}${compactGraphPrompt}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages
@@ -1745,6 +1835,20 @@ async function processAI({ contact, history, message, store, agentName, companyI
       } catch (_) {}
     }
 
+    setImmediate(() => {
+      try {
+        storePersonalityEngine.evolveStorePersonalityFromTurn({
+          companyId: resolvedCompanyId,
+          storeId: resolvedStore?.id || null,
+          agentKey: resolvedAgentKey || 'default',
+          message,
+          customerProfile: processCustomerProfile,
+          continuity: processContinuity,
+          greetingIdx: processGreeting.chosenIndex,
+        }).catch(() => {});
+      } catch (_) {}
+    });
+
     const finalResult = {
       intent: analysisResult?.intent || convMemory?.intent || 'information',
       leadScore: 0.5,
@@ -1755,6 +1859,13 @@ async function processAI({ contact, history, message, store, agentName, companyI
       needsHuman,
       missingCatalogItem,
       tagsToAdd,
+      continuity: processContinuity,
+      storePersonality: {
+        customerStyle: processCustomerProfile.styleId,
+        customerStyleLabel: processCustomerProfile.styleLabel,
+        greetingStyle: processGreeting.suggestedOpening || null,
+        interactionsLearned: processStoreDna.interactionsCount || 0,
+      },
       catalogPricing: catalogPricing ? {
         isUnknownCatalogRequest: catalogPricing.isUnknownCatalogRequest,
         missingItems: catalogPricing.missingItems,

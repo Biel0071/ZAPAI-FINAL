@@ -2177,9 +2177,16 @@ export const apiService = {
       body: { amount },
     }),
 
-  testAIMessage: (() => {
-    let activeTestController: AbortController | null = null;
-    return (payload: {
+  abortTestAIMessage: (() => {
+    return () => {
+      if ((apiService as any)._activeTestController) {
+        (apiService as any)._activeTestController.abort();
+        (apiService as any)._activeTestController = null;
+      }
+    };
+  })(),
+
+  testAIMessage: (payload: {
       message: string;
       prompt?: string;
       model?: string;
@@ -2201,11 +2208,11 @@ export const apiService = {
       targetMaxLatencyMs?: number;
       clientSessionId?: string;
     }) => {
-      if (activeTestController) {
-        activeTestController.abort();
+      if ((apiService as any)._activeTestController) {
+        (apiService as any)._activeTestController.abort();
       }
       const controller = new AbortController();
-      activeTestController = controller;
+      (apiService as any)._activeTestController = controller;
       return request<{ success?: boolean; result?: AIConnectionTestResult; error?: string }>({
         endpoint: "/ai/test",
         method: "POST",
@@ -2213,12 +2220,11 @@ export const apiService = {
         timeoutMs: Math.min(Math.max(Number(payload?.timeoutMs) || 55_000, 15_000), 65_000),
         signal: controller.signal,
       }).finally(() => {
-        if (activeTestController === controller) {
-          activeTestController = null;
+        if ((apiService as any)._activeTestController === controller) {
+          (apiService as any)._activeTestController = null;
         }
       });
-    };
-  })(),
+    },
 
   compareAgentBehaviors: (payload: {
     message: string;

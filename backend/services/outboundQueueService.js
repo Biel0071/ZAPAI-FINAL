@@ -343,6 +343,29 @@ async function persistSuccessfulSend(item) {
   };
 }
 
+const activeWaitWakers = new Map();
+
+function waitInterruptible(ms, item) {
+  const duration = Math.max(0, Number(ms) || 0);
+  if (!duration || item?.cancelRequested) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (item?.id && activeWaitWakers.get(item.id) === finish) {
+        activeWaitWakers.delete(item.id);
+      }
+      if (item && item._wakeWait === finish) item._wakeWait = null;
+      resolve();
+    };
+    const timer = setTimeout(finish, duration);
+    if (item?.id) activeWaitWakers.set(item.id, finish);
+    if (item) item._wakeWait = finish;
+  });
+}
+
 async function executeOutbound(item) {
   if (item.cancelRequested) return { cancelled: true, reason: 'user_cancelled' };
   if (!String(item.text || '').trim() && !item.mediaPath && !item.mediaType) {
@@ -422,11 +445,16 @@ async function executeOutbound(item) {
     message: 'Resposta pronta; aguardando o momento configurado para responder.',
   });
 
-  if (responseDelayMs > 0 && !isTestContext) {
-    await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
+  const honorDelay = !isTestContext || Boolean(item.testing?.honorDelayInTests);
+  if (responseDelayMs > 0 && honorDelay) {
+    await waitInterruptible(responseDelayMs, item);
+  }
+  if (item.cancelRequested) {
+    publishProgress('cancelled', { message: 'Mensagem agrupada com novo envio do cliente.' });
+    return { cancelled: true, reason: item.cancelReason || 'superseded_by_customer_burst' };
   }
 
-  if (typingDelayMs > 0 && !isTestContext) {
+  if (typingDelayMs > 0 && honorDelay) {
     publishProgress('typing', {
       estimatedMs: typingDelayMs,
       message: `${item.metadata?.agentName || 'Atendente'} está ${item.mediaType === 'audio' ? 'gravando áudio' : 'digitando'}...`,
@@ -435,12 +463,15 @@ async function executeOutbound(item) {
     const presenceType = item.mediaType === 'audio' ? 'recording' : 'composing';
     await sock.presenceSubscribe?.(jid).catch(() => {});
     await sock.sendPresenceUpdate?.(presenceType, jid).catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, typingDelayMs));
+    await waitInterruptible(typingDelayMs, item);
     await sock.sendPresenceUpdate?.('paused', jid).catch(() => {});
   }
 
   const aiPermission = await getAutomatedReplyPermission(item);
-  if (item.cancelRequested) return { cancelled: true, reason: 'user_cancelled' };
+  if (item.cancelRequested) {
+    publishProgress('cancelled', { message: 'Mensagem agrupada com novo envio do cliente.' });
+    return { cancelled: true, reason: item.cancelReason || 'superseded_by_customer_burst' };
+  }
   if (!aiPermission.allowed) {
     if (['session_disconnected', 'session_automation_paused'].includes(aiPermission.reason)) {
       throw Object.assign(new Error('WhatsApp session disconnected before message transport.'), {
@@ -524,6 +555,12 @@ async function executeOutbound(item) {
     whatsappMessageId,
     remoteJid,
   });
+
+  if (item.metadata?.ai_response && item.metadata?.burstKey) {
+    try {
+      require('./inboundBurstCoordinator').markBurstDispatched(item.metadata.burstKey, item.metadata.burstEpoch);
+    } catch (_) {}
+  }
 
   const statusIo = storeRef?.io || global.io;
   if (statusIo && item.metadata?.persistedMessageId) {
@@ -722,6 +759,51 @@ async function cancelContactItems({ companyId, sessionId, phone }) {
   }
   if (cancelled) await saveQueueState();
   return cancelled;
+}
+
+async function cancelPendingAiItems({
+  companyId,
+  sessionId,
+  phone,
+  conversationId,
+  reason = 'superseded_by_customer_burst',
+} = {}) {
+  const targetPhone = phone ? normalizePhone(phone) : '';
+  const targetConvId = conversationId ? String(conversationId) : '';
+  if (!targetPhone && !targetConvId) return { cancelledCount: 0 };
+
+  let cancelledCount = 0;
+  for (const item of queueState.items) {
+    if (item.metadata?.ai_response !== true) continue;
+    if (item.whatsappMessageId) continue;
+    if (item.state === STATES.SENT || item.state === STATES.CANCELLED) continue;
+    if (companyId && String(item.companyId) !== String(companyId)) continue;
+    if (sessionId && String(item.sessionId) !== String(sessionId)) continue;
+
+    const sameConversation = targetConvId && String(item.metadata?.conversationId || '') === targetConvId;
+    const samePhone = targetPhone && normalizePhone(item.phone) === targetPhone;
+    if (!sameConversation && !samePhone) continue;
+
+    item.cancelRequested = true;
+    item.cancelReason = reason;
+    if (item.state === STATES.QUEUED || item.state === STATES.FAILED) {
+      item.state = STATES.CANCELLED;
+      item.cancelledAt = nowIso();
+      item.nextAttemptAt = null;
+    }
+    item.updatedAt = nowIso();
+    cancelledCount++;
+
+    const waker = item._wakeWait || (item.id ? activeWaitWakers.get(item.id) : null);
+    if (typeof waker === 'function') {
+      try { waker(); } catch (_) {}
+    }
+  }
+
+  if (cancelledCount > 0) {
+    await saveQueueState().catch(() => {});
+  }
+  return { cancelledCount };
 }
 
 function listPending(limit = 100, companyId) {
@@ -1276,6 +1358,7 @@ module.exports = {
   listSessionPausedItems,
   resumeContactItems,
   cancelContactItems,
+  cancelPendingAiItems,
   resumeFlowItems,
   getActiveFlow,
   findById: (id, companyId) => { const item = queueState.items.find(entry => entry.id === id && entry.companyId === companyId); return item ? cloneItem(item) : null; },

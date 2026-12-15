@@ -696,9 +696,15 @@ export default function AttendantsPage() {
   const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const burstDebounceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const burstFirstSentAtRef = useRef<number | null>(null);
   const pendingDispatchFlushRef = useRef<(() => void) | null>(null);
 
   const clearCadenceTimers = useCallback(() => {
+    if (burstDebounceTimeoutRef.current) {
+      clearTimeout(burstDebounceTimeoutRef.current);
+      burstDebounceTimeoutRef.current = null;
+    }
     if (cadenceIntervalRef.current) {
       clearInterval(cadenceIntervalRef.current);
       cadenceIntervalRef.current = null;
@@ -716,6 +722,10 @@ export default function AttendantsPage() {
       if (testingTimerRef.current) {
         clearInterval(testingTimerRef.current);
         testingTimerRef.current = null;
+      }
+      if (burstDebounceTimeoutRef.current) {
+        clearTimeout(burstDebounceTimeoutRef.current);
+        burstDebounceTimeoutRef.current = null;
       }
       if (cadenceIntervalRef.current) {
         clearInterval(cadenceIntervalRef.current);
@@ -973,7 +983,9 @@ export default function AttendantsPage() {
 
   useEffect(() => {
     let cancelled = false;
+    apiService.abortTestAIMessage?.();
     clearCadenceTimers();
+    burstFirstSentAtRef.current = null;
     setSandboxMessages([]);
     setSandboxInput("");
     pendingSandboxTextsRef.current = [];
@@ -1983,13 +1995,17 @@ export default function AttendantsPage() {
     e.preventDefault();
     if (!sandboxInput.trim()) return;
 
-    // Cancel any scheduled cadence hold so accumulated messages can be recompiled together
+    // Cancel any scheduled debounce/cadence hold & in-flight test request so fragmented messages recompile into one unified reply
     clearCadenceTimers();
+    apiService.abortTestAIMessage?.();
 
     const userText = sandboxInput.trim();
     const testedAgentKey = previewAgent?.key;
     const version = ++testVersion.current;
-    const startTime = Date.now();
+    if (!burstFirstSentAtRef.current) {
+      burstFirstSentAtRef.current = Date.now();
+    }
+    const burstAnchorTime = burstFirstSentAtRef.current;
     setSandboxInput("");
     sandboxInputRef.current?.focus();
 
@@ -2013,29 +2029,49 @@ export default function AttendantsPage() {
 
     setSandboxMessages((prev) => [...prev, userMsg]);
     setIsTestingAgent(true);
-    setTestingElapsedMs(0);
+    setTestingElapsedMs(Date.now() - burstAnchorTime);
 
     if (testingTimerRef.current) {
       clearInterval(testingTimerRef.current);
       testingTimerRef.current = null;
     }
     testingTimerRef.current = setInterval(() => {
-      setTestingElapsedMs(Date.now() - startTime);
+      setTestingElapsedMs(Date.now() - burstAnchorTime);
     }, 100);
 
-    let scheduledCadenceHold = false;
-    try {
-      const historyPayload = sandboxHistoryBaseRef.current;
+    const configuredMaxDelay = Math.max(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0);
+    const burstDebounceMs = simulateCadenceInSandbox && configuredMaxDelay >= 3 ? 1200 : 350;
 
-      const response = await apiService.testAIMessage({
-        prompt: agentPrompt || previewAgent?.personality || undefined,
-        message: combinedUserText,
-        agentKey: previewAgent?.key,
-        agentName: previewAgent?.name,
-        agent: previewAgent ? {
-          ...previewAgent,
-          personality: agentPrompt || previewAgent.personality,
-          prompt: agentPrompt || previewAgent.prompt,
+    burstDebounceTimeoutRef.current = setTimeout(async () => {
+      burstDebounceTimeoutRef.current = null;
+      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+
+      const apiStartedAt = Date.now();
+      let scheduledCadenceHold = false;
+      try {
+        const historyPayload = sandboxHistoryBaseRef.current;
+
+        const response = await apiService.testAIMessage({
+          prompt: agentPrompt || previewAgent?.personality || undefined,
+          message: combinedUserText,
+          agentKey: previewAgent?.key,
+          agentName: previewAgent?.name,
+          agent: previewAgent ? {
+            ...previewAgent,
+            personality: agentPrompt || previewAgent.personality,
+            prompt: agentPrompt || previewAgent.prompt,
+            personalityPreset,
+            objective: selectedObjective,
+            tone: selectedTone,
+            responseStyle,
+            temperature,
+            maxTokens,
+            routingMode,
+            knowledgeConfiguration: {
+              inheritStoreKnowledge: previewAgent.inheritStoreProfile !== false,
+              sharedCompanyScopes,
+            },
+          } : undefined,
           personalityPreset,
           objective: selectedObjective,
           tone: selectedTone,
@@ -2043,171 +2079,163 @@ export default function AttendantsPage() {
           temperature,
           maxTokens,
           routingMode,
-          knowledgeConfiguration: {
-            inheritStoreKnowledge: previewAgent.inheritStoreProfile !== false,
-            sharedCompanyScopes,
-          },
-        } : undefined,
-        personalityPreset,
-        objective: selectedObjective,
-        tone: selectedTone,
-        responseStyle,
-        temperature,
-        maxTokens,
-        routingMode,
-        sessionId: previewAgent?.sessionIds?.[0],
-        providerId: "zai",
-        model: selectedModel,
-        history: historyPayload,
-        timeoutMs: 55000,
-        targetMaxLatencyMs: Number(responseDelayMaxSec) > 0 ? Number(responseDelayMaxSec) * 1000 : 25000,
-        clientSessionId: sandboxClientSessionIdRef.current,
-      });
-
-      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
-
-      if (testingTimerRef.current) {
-        clearInterval(testingTimerRef.current);
-        testingTimerRef.current = null;
-      }
-      const wallApiElapsedMs = Date.now() - startTime;
-      setTestingElapsedMs(wallApiElapsedMs);
-
-      if (response.result?.quotaInfo) {
-        setZaiUsage(response.result.quotaInfo as any);
-      }
-
-      const reply = response.result?.response;
-      const missingKeyErr = Boolean(response.result?.requiresApiKey || (response as any)?.requiresApiKey || (response as any)?.errorCode === "API_PLATFORM_KEY_REQUIRED" || response.result?.errorCode === "API_PLATFORM_KEY_REQUIRED");
-      if (response.success === false || !response.result?.ok || !reply) {
-        const errorMsg = response.result?.error || response.error || "Motor API Platform indisponível.";
-        const thrown: any = new Error(errorMsg);
-        thrown.requiresApiKey = missingKeyErr;
-        throw thrown;
-      }
-
-      const apiLatencyMs = response.result?.responseTimeMs ?? wallApiElapsedMs;
-      const safeMinSec = Math.max(0, Math.min(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0));
-      const safeMaxSec = Math.max(safeMinSec, Number(responseDelayMaxSec) || safeMinSec);
-      const minMs = safeMinSec * 1000;
-      const maxMs = safeMaxSec * 1000;
-      const targetTotalMs = maxMs > 0 ? Math.floor(minMs + Math.random() * (maxMs - minMs + 1)) : 0;
-      const remainingWaitMs = simulateCadenceInSandbox ? Math.max(0, targetTotalMs - apiLatencyMs) : 0;
-
-      const { cleanText, media, quickReplyTitle } = parseMediaFromResponse(reply, response.result);
-
-      const commitReply = (totalDispatchMs: number) => {
-        if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
-        clearCadenceTimers();
-        const agentMsg: SandboxChatMessage = {
-          id: generateUuid(),
-          sender: "agent",
-          text: reply,
-          cleanText: cleanText || reply,
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          media,
-          quickReplyTitle,
-          metrics: {
-            responseTimeMs: apiLatencyMs,
-            apiLatencyMs,
-            configuredMinSec: safeMinSec,
-            configuredMaxSec: safeMaxSec,
-            totalDispatchMs,
-            tokens: response.result?.totalTokens ?? 0,
-            provider: (response.result as any)?.telemetry?.providerDisplayName || "API Platform",
-            model: (response.result as any)?.telemetry?.model || response.result?.model || selectedModel,
-            isFastPath: false,
-            effectiveConfig: response.result?.effectiveConfig,
-            parameterWarnings: response.result?.parameterWarnings,
-            needsHuman: Boolean((response.result as any)?.needsHuman),
-            circuitBreakerTriggered: Boolean((response.result as any)?.circuitBreakerTriggered),
-            learningEventCreated: Boolean((response.result as any)?.learningEventCreated),
-            learningQuestion: (response.result as any)?.learningQuestion,
-            xpEarned: (response.result as any)?.xpEarned,
-            telemetry: (response.result as any)?.telemetry,
-          },
-        };
-
-        pendingSandboxTextsRef.current = [];
-        setPendingSandboxCount(0);
-        setSandboxMessages((prev) => [...prev, agentMsg]);
-        setIsTestingAgent(false);
-        if ((response.result as any)?.learningEventCreated) {
-          setEvolutionRefreshTick((t) => t + 1);
-        }
-        void fetchZaiUsage();
-      };
-
-      if (remainingWaitMs > 0) {
-        scheduledCadenceHold = true;
-        const holdStartedAt = Date.now();
-        pendingDispatchFlushRef.current = () => {
-          commitReply(apiLatencyMs + (Date.now() - holdStartedAt));
-        };
-        setCadenceHoldState({
-          apiElapsedMs: apiLatencyMs,
-          targetTotalMs,
-          remainingMs: remainingWaitMs,
-          minSec: safeMinSec,
-          maxSec: safeMaxSec,
+          sessionId: previewAgent?.sessionIds?.[0],
+          providerId: "zai",
+          model: selectedModel,
+          history: historyPayload,
+          timeoutMs: 55000,
+          targetMaxLatencyMs: Number(responseDelayMaxSec) > 0 ? Number(responseDelayMaxSec) * 1000 : 25000,
+          clientSessionId: sandboxClientSessionIdRef.current,
         });
-        cadenceIntervalRef.current = setInterval(() => {
-          const left = Math.max(0, remainingWaitMs - (Date.now() - holdStartedAt));
-          setCadenceHoldState((prev) => (prev ? { ...prev, remainingMs: left } : null));
-        }, 100);
-        cadenceTimeoutRef.current = setTimeout(() => {
-          pendingDispatchFlushRef.current?.();
-        }, remainingWaitMs);
-      } else {
-        commitReply(apiLatencyMs);
-      }
-    } catch (err: any) {
-      if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
-      const errCode = String(err?.code || "").toUpperCase();
-      if (errCode === "ERR_CANCELED" || err?.name === "CanceledError" || err?.name === "AbortError" || String(err?.message || "").toLowerCase().includes("aborted")) {
-        return;
-      }
 
-      clearCadenceTimers();
-      if (testingTimerRef.current) {
-        clearInterval(testingTimerRef.current);
-        testingTimerRef.current = null;
-      }
+        if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
-      const needsKey = Boolean(err?.requiresApiKey || err?.response?.data?.requiresApiKey || err?.response?.data?.errorCode === "API_PLATFORM_KEY_REQUIRED" || String(err?.message || "").toLowerCase().includes("api key") || String(err?.message || "").toLowerCase().includes("chave da api platform"));
-      const isQuotaExceeded = err?.response?.status === 402 || String(err?.message || "").includes("Limite diário gratuito");
-      const errorText = needsKey
-        ? `API Platform não ativada: ${err?.message || "insira sua API Key para ligar o motor de IA."}`
-        : isQuotaExceeded
-          ? "⚠️ Limite diário atingido. Verifique o saldo da sua conta API Platform."
-          : `Motor API Platform indisponível: ${err?.message || "conexão recusada"}`;
-
-      if (isQuotaExceeded) {
-        fetchZaiUsage();
-      }
-
-      pendingSandboxTextsRef.current = [];
-      setPendingSandboxCount(0);
-      setSandboxMessages((prev) => [
-        ...prev,
-        {
-          id: generateUuid(),
-          sender: "agent",
-          text: errorText,
-          cleanText: errorText,
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          requiresApiKey: needsKey,
-        },
-      ]);
-    } finally {
-      if (version === testVersion.current && !scheduledCadenceHold) {
         if (testingTimerRef.current) {
           clearInterval(testingTimerRef.current);
           testingTimerRef.current = null;
         }
-        setIsTestingAgent(false);
+        const totalElapsedSoFarMs = Date.now() - burstAnchorTime;
+        const wallApiElapsedMs = Date.now() - apiStartedAt;
+        setTestingElapsedMs(totalElapsedSoFarMs);
+
+        if (response.result?.quotaInfo) {
+          setZaiUsage(response.result.quotaInfo as any);
+        }
+
+        const reply = response.result?.response;
+        const missingKeyErr = Boolean(response.result?.requiresApiKey || (response as any)?.requiresApiKey || (response as any)?.errorCode === "API_PLATFORM_KEY_REQUIRED" || response.result?.errorCode === "API_PLATFORM_KEY_REQUIRED");
+        if (response.success === false || !response.result?.ok || !reply) {
+          const errorMsg = response.result?.error || response.error || "Motor API Platform indisponível.";
+          const thrown: any = new Error(errorMsg);
+          thrown.requiresApiKey = missingKeyErr;
+          throw thrown;
+        }
+
+        const apiLatencyMs = response.result?.responseTimeMs ?? wallApiElapsedMs;
+        const safeMinSec = Math.max(0, Math.min(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0));
+        const safeMaxSec = Math.max(safeMinSec, Number(responseDelayMaxSec) || safeMinSec);
+        const minMs = safeMinSec * 1000;
+        const maxMs = safeMaxSec * 1000;
+        const targetTotalMs = maxMs > 0 ? Math.floor(minMs + Math.random() * (maxMs - minMs + 1)) : 0;
+        const remainingWaitMs = simulateCadenceInSandbox ? Math.max(0, targetTotalMs - totalElapsedSoFarMs) : 0;
+
+        const { cleanText, media, quickReplyTitle } = parseMediaFromResponse(reply, response.result);
+
+        const commitReply = (totalDispatchMs: number) => {
+          if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+          clearCadenceTimers();
+          const agentMsg: SandboxChatMessage = {
+            id: generateUuid(),
+            sender: "agent",
+            text: reply,
+            cleanText: cleanText || reply,
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            media,
+            quickReplyTitle,
+            metrics: {
+              responseTimeMs: apiLatencyMs,
+              apiLatencyMs,
+              configuredMinSec: safeMinSec,
+              configuredMaxSec: safeMaxSec,
+              totalDispatchMs,
+              tokens: response.result?.totalTokens ?? 0,
+              provider: (response.result as any)?.telemetry?.providerDisplayName || "API Platform",
+              model: (response.result as any)?.telemetry?.model || response.result?.model || selectedModel,
+              isFastPath: false,
+              effectiveConfig: response.result?.effectiveConfig,
+              parameterWarnings: response.result?.parameterWarnings,
+              needsHuman: Boolean((response.result as any)?.needsHuman),
+              circuitBreakerTriggered: Boolean((response.result as any)?.circuitBreakerTriggered),
+              learningEventCreated: Boolean((response.result as any)?.learningEventCreated),
+              learningQuestion: (response.result as any)?.learningQuestion,
+              xpEarned: (response.result as any)?.xpEarned,
+              telemetry: (response.result as any)?.telemetry,
+            },
+          };
+
+          pendingSandboxTextsRef.current = [];
+          burstFirstSentAtRef.current = null;
+          setPendingSandboxCount(0);
+          setSandboxMessages((prev) => [...prev, agentMsg]);
+          setIsTestingAgent(false);
+          if ((response.result as any)?.learningEventCreated) {
+            setEvolutionRefreshTick((t) => t + 1);
+          }
+          void fetchZaiUsage();
+        };
+
+        if (remainingWaitMs > 0) {
+          scheduledCadenceHold = true;
+          const holdStartedAt = Date.now();
+          pendingDispatchFlushRef.current = () => {
+            commitReply(totalElapsedSoFarMs + (Date.now() - holdStartedAt));
+          };
+          setCadenceHoldState({
+            apiElapsedMs: apiLatencyMs,
+            targetTotalMs,
+            remainingMs: remainingWaitMs,
+            minSec: safeMinSec,
+            maxSec: safeMaxSec,
+          });
+          cadenceIntervalRef.current = setInterval(() => {
+            const left = Math.max(0, remainingWaitMs - (Date.now() - holdStartedAt));
+            setCadenceHoldState((prev) => (prev ? { ...prev, remainingMs: left } : null));
+          }, 100);
+          cadenceTimeoutRef.current = setTimeout(() => {
+            pendingDispatchFlushRef.current?.();
+          }, remainingWaitMs);
+        } else {
+          commitReply(totalElapsedSoFarMs);
+        }
+      } catch (err: any) {
+        if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
+        const errCode = String(err?.code || "").toUpperCase();
+        if (errCode === "ERR_CANCELED" || err?.name === "CanceledError" || err?.name === "AbortError" || String(err?.message || "").toLowerCase().includes("aborted")) {
+          return;
+        }
+
+        clearCadenceTimers();
+        if (testingTimerRef.current) {
+          clearInterval(testingTimerRef.current);
+          testingTimerRef.current = null;
+        }
+
+        const needsKey = Boolean(err?.requiresApiKey || err?.response?.data?.requiresApiKey || err?.response?.data?.errorCode === "API_PLATFORM_KEY_REQUIRED" || String(err?.message || "").toLowerCase().includes("api key") || String(err?.message || "").toLowerCase().includes("chave da api platform"));
+        const isQuotaExceeded = err?.response?.status === 402 || String(err?.message || "").includes("Limite diário gratuito");
+        const errorText = needsKey
+          ? `API Platform não ativada: ${err?.message || "insira sua API Key para ligar o motor de IA."}`
+          : isQuotaExceeded
+            ? "⚠️ Limite diário atingido. Verifique o saldo da sua conta API Platform."
+            : `Motor API Platform indisponível: ${err?.message || "conexão recusada"}`;
+
+        if (isQuotaExceeded) {
+          fetchZaiUsage();
+        }
+
+        pendingSandboxTextsRef.current = [];
+        burstFirstSentAtRef.current = null;
+        setPendingSandboxCount(0);
+        setSandboxMessages((prev) => [
+          ...prev,
+          {
+            id: generateUuid(),
+            sender: "agent",
+            text: errorText,
+            cleanText: errorText,
+            timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            requiresApiKey: needsKey,
+          },
+        ]);
+      } finally {
+        if (version === testVersion.current && !scheduledCadenceHold) {
+          if (testingTimerRef.current) {
+            clearInterval(testingTimerRef.current);
+            testingTimerRef.current = null;
+          }
+          setIsTestingAgent(false);
+        }
       }
-    }
+    }, burstDebounceMs);
   };
 
   const STEPS = [
@@ -4058,7 +4086,9 @@ export default function AttendantsPage() {
               variant="outline"
               data-testid="sandbox-reset-conversation"
               onClick={() => {
+                apiService.abortTestAIMessage?.();
                 clearCadenceTimers();
+                burstFirstSentAtRef.current = null;
                 setSandboxMessages([]);
                 pendingSandboxTextsRef.current = [];
                 sandboxHistoryBaseRef.current = [];
@@ -4341,6 +4371,20 @@ export default function AttendantsPage() {
                             : ""}
                         </span>
                       )}
+                      {msg.metrics.telemetry?.continuity && (
+                        <span
+                          title={`Etapa: ${msg.metrics.telemetry.continuity.stageLabel || "Atendimento"} • Perfil do cliente: ${msg.metrics.telemetry.storePersonality?.customerStyleLabel || "Padrão"} • DNA evolutivo: ${msg.metrics.telemetry.storePersonality?.interactionsLearned || 0} interações`}
+                          className="text-sky-300 bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 rounded-md hidden md:inline-flex"
+                        >
+                          🎯 {msg.metrics.telemetry.continuity.stageLabel || "Atendimento"}
+                          {msg.metrics.telemetry.storePersonality?.customerStyleLabel
+                            ? ` · ${msg.metrics.telemetry.storePersonality.customerStyleLabel}`
+                            : ""}
+                          {(msg.metrics.telemetry.continuity.burstLinesCount || 1) > 1
+                            ? ` · 📨 ${msg.metrics.telemetry.continuity.burstLinesCount} msgs agrupadas`
+                            : ""}
+                        </span>
+                      )}
                       {Array.isArray(msg.metrics.parameterWarnings) && msg.metrics.parameterWarnings.length > 0 && (
                         <span className="text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded-md">
                           ⚠ {msg.metrics.parameterWarnings[0]}
@@ -4407,7 +4451,9 @@ export default function AttendantsPage() {
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" style={{ animationDelay: "300ms" }} />
                   </div>
                   <span className="font-medium text-emerald-300">
-                    {previewAgent.name} está digitando{pendingSandboxCount > 1 ? ` (recompilando ${pendingSandboxCount} mensagens)` : ""}...
+                    {pendingSandboxCount > 1
+                      ? `${previewAgent.name} agrupando ${pendingSandboxCount} mensagens para resposta única`
+                      : `${previewAgent.name} está digitando`}...
                   </span>
                   <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/40 text-emerald-400 bg-emerald-500/10 px-1.5 py-0">
                     ⏱️ {(testingElapsedMs / 1000).toFixed(1)}s
