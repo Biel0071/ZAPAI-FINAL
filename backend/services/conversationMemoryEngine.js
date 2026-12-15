@@ -744,6 +744,381 @@ function compactConversationHistory(history = [], { maxRecentMessages = 6, maxSu
   };
 }
 
+const operationalStateCache = new Map();
+
+function buildOperationalCacheKey({ companyId = 'default', storeId = null, sessionId = 'main', contactId = '' }) {
+  return `${String(companyId || 'default').trim()}:${String(storeId || 'no_store').trim()}:${String(sessionId || 'main').trim()}:${String(contactId || '').trim()}`;
+}
+
+function clearOperationalStateCache() {
+  operationalStateCache.clear();
+}
+
+function buildEmptyOperationalState({
+  companyId = 'default',
+  storeId = null,
+  storeName = null,
+  sessionId = 'main',
+  contactId = '',
+  phone = '',
+  customerName = 'Cliente',
+  agentKey = null,
+  agentName = null,
+} = {}) {
+  return {
+    customer: {
+      contactId: String(contactId || phone || '').trim(),
+      phone: String(phone || contactId || '').trim(),
+      name: String(customerName || 'Cliente').trim() || 'Cliente',
+    },
+    companyId: String(companyId || 'default').trim(),
+    sessionId: String(sessionId || 'main').trim(),
+    storeId: storeId ? String(storeId).trim() : null,
+    storeName: storeName ? String(storeName).trim() : null,
+    agentKey: agentKey ? String(agentKey).trim() : null,
+    agentName: agentName ? String(agentName).trim() : null,
+    cartItems: [],
+    totals: {
+      productsSubtotalCents: 0,
+      discountCents: 0,
+      freightCents: 0,
+      orderTotalCents: 0,
+    },
+    delivery: { mode: null, city: null, neighborhood: null, cep: null, address: null },
+    payment: { method: null, installments: null },
+    pendingQuestions: [],
+    lastTargetItemName: null,
+    rollingSummary: '',
+    lastIntent: 'information',
+    decisions: [],
+    updatedAt: null,
+  };
+}
+
+async function loadOperationalConversationState({
+  companyId = 'default',
+  storeId = null,
+  storeName = null,
+  sessionId = 'main',
+  contactId = '',
+  phone = '',
+  bypassCache = false,
+} = {}) {
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const cleanSessionId = String(sessionId || 'main').trim() || 'main';
+  const cleanContactId = String(contactId || phone || '').trim();
+  const cleanPhone = String(phone || '').trim();
+  const normalizedStoreId = storeId ? String(storeId).trim() : null;
+
+  const fallback = buildEmptyOperationalState({
+    companyId: cleanCompany,
+    storeId: normalizedStoreId,
+    storeName,
+    sessionId: cleanSessionId,
+    contactId: cleanContactId,
+    phone: cleanPhone,
+  });
+  if (!cleanContactId) return fallback;
+
+  const cacheKey = buildOperationalCacheKey({
+    companyId: cleanCompany,
+    storeId: normalizedStoreId,
+    sessionId: cleanSessionId,
+    contactId: cleanContactId,
+  });
+  if (!bypassCache && operationalStateCache.has(cacheKey)) {
+    return operationalStateCache.get(cacheKey);
+  }
+
+  try {
+    const res = await query(
+      `SELECT contact_id, phone, name, intent, summary, metrics, messages, updated_at
+       FROM ai_conversation_memory
+       WHERE company_id = $1 AND session_id = $2
+         AND (contact_id = $3 OR ($4 <> '' AND phone = $4))
+       ORDER BY updated_at DESC NULLS LAST
+       LIMIT 1`,
+      [cleanCompany, cleanSessionId, cleanContactId, cleanPhone]
+    );
+    const row = res.rows[0];
+    if (!row) return fallback;
+
+    const metrics = typeof row.metrics === 'object' && row.metrics !== null ? row.metrics : {};
+    const storedOp = metrics.operationalState;
+    if (storedOp && typeof storedOp === 'object') {
+      // Strict multi-store isolation: never cross-contaminate operational state across stores
+      if (normalizedStoreId && storedOp.storeId && String(storedOp.storeId) !== normalizedStoreId) {
+        return fallback;
+      }
+      const hydrated = {
+        ...fallback,
+        ...storedOp,
+        storeId: normalizedStoreId || storedOp.storeId || null,
+        storeName: storeName || storedOp.storeName || null,
+        customer: {
+          ...fallback.customer,
+          ...(storedOp.customer || {}),
+          name: storedOp.customer?.name || row.name || fallback.customer.name,
+          phone: storedOp.customer?.phone || row.phone || fallback.customer.phone,
+        },
+        rollingSummary: storedOp.rollingSummary || row.summary || '',
+        lastIntent: storedOp.lastIntent || row.intent || 'information',
+        messages: Array.isArray(row.messages) ? row.messages : [],
+        updatedAt: storedOp.updatedAt || (row.updated_at ? new Date(row.updated_at).toISOString() : null),
+      };
+      operationalStateCache.set(cacheKey, hydrated);
+      return hydrated;
+    }
+
+    // Legacy fallback if row exists without operationalState yet
+    const commercial = metrics.commercial || {};
+    return {
+      ...fallback,
+      customer: {
+        contactId: row.contact_id || cleanContactId,
+        phone: row.phone || cleanPhone,
+        name: row.name || 'Cliente',
+      },
+      delivery: {
+        mode: null,
+        city: commercial.deliveryCity || null,
+        neighborhood: commercial.neighborhood || null,
+        cep: null,
+        address: null,
+      },
+      payment: { method: commercial.paymentPreference || null, installments: null },
+      pendingQuestions: Array.isArray(metrics.pendingQuestions) ? metrics.pendingQuestions : [],
+      rollingSummary: row.summary || '',
+      lastIntent: row.intent || 'information',
+      messages: Array.isArray(row.messages) ? row.messages : [],
+    };
+  } catch (err) {
+    console.warn('[ConversationMemory] loadOperationalConversationState error:', err.message);
+    return fallback;
+  }
+}
+
+async function saveOperationalConversationState({
+  companyId = 'default',
+  storeId = null,
+  storeName = null,
+  sessionId = 'main',
+  contactId = '',
+  phone = '',
+  customerName = 'Cliente',
+  agentKey = null,
+  agentName = null,
+  operationalState = null,
+  state = null,
+  messages = null,
+} = {}) {
+  const incomingState = operationalState || state || {};
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const cleanSessionId = String(sessionId || 'main').trim() || 'main';
+  const cleanContactId = String(contactId || phone || '').trim();
+  const cleanPhone = String(phone || contactId || '').trim();
+  const normalizedStoreId = storeId ? String(storeId).trim() : (incomingState?.storeId || null);
+  if (!cleanContactId) return null;
+
+  const nowIso = new Date().toISOString();
+  const mergedState = {
+    ...buildEmptyOperationalState({
+      companyId: cleanCompany,
+      storeId: normalizedStoreId,
+      storeName,
+      sessionId: cleanSessionId,
+      contactId: cleanContactId,
+      phone: cleanPhone,
+      customerName,
+      agentKey,
+      agentName,
+    }),
+    ...incomingState,
+    companyId: cleanCompany,
+    sessionId: cleanSessionId,
+    storeId: normalizedStoreId,
+    storeName: storeName || incomingState?.storeName || null,
+    agentKey: agentKey || incomingState?.agentKey || null,
+    agentName: agentName || incomingState?.agentName || null,
+    updatedAt: nowIso,
+  };
+
+  let existingMetrics = {};
+  let existingMessages = [];
+  try {
+    const existingRes = await query(
+      `SELECT metrics, messages FROM ai_conversation_memory
+       WHERE company_id = $1 AND session_id = $2 AND contact_id = $3
+       LIMIT 1`,
+      [cleanCompany, cleanSessionId, cleanContactId]
+    );
+    if (existingRes.rows[0]) {
+      existingMetrics = typeof existingRes.rows[0].metrics === 'object' && existingRes.rows[0].metrics !== null
+        ? existingRes.rows[0].metrics
+        : {};
+      existingMessages = Array.isArray(existingRes.rows[0].messages) ? existingRes.rows[0].messages : [];
+    }
+  } catch (_) {}
+
+  const nextMessages = Array.isArray(messages) ? messages.slice(-40) : existingMessages;
+  const nextMetrics = {
+    ...existingMetrics,
+    operationalState: mergedState,
+    pendingQuestions: Array.isArray(mergedState.pendingQuestions) ? mergedState.pendingQuestions : [],
+    commercial: {
+      ...(existingMetrics.commercial || {}),
+      activeProduct: mergedState.cartItems?.[0]?.name || existingMetrics.commercial?.activeProduct || null,
+      quantity: mergedState.cartItems?.[0]?.quantity || existingMetrics.commercial?.quantity || null,
+      deliveryCity: mergedState.delivery?.city || existingMetrics.commercial?.deliveryCity || null,
+      neighborhood: mergedState.delivery?.neighborhood || existingMetrics.commercial?.neighborhood || null,
+      paymentPreference: mergedState.payment?.method || existingMetrics.commercial?.paymentPreference || null,
+    },
+  };
+
+  await query(
+    `INSERT INTO ai_conversation_memory (
+       contact_id, company_id, phone, name, intent, sentiment, session_id,
+       tags, summary, metrics, messages, last_updated, created_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, 'neutral', $6, '{}', $7, $8::jsonb, $9::jsonb, NOW(), NOW(), NOW())
+     ON CONFLICT (company_id, session_id, contact_id) DO UPDATE SET
+       name = COALESCE(NULLIF(EXCLUDED.name, ''), ai_conversation_memory.name),
+       phone = COALESCE(NULLIF(EXCLUDED.phone, ''), ai_conversation_memory.phone),
+       intent = EXCLUDED.intent,
+       summary = EXCLUDED.summary,
+       metrics = EXCLUDED.metrics,
+       messages = EXCLUDED.messages,
+       last_updated = NOW(),
+       updated_at = NOW()`,
+    [
+      cleanContactId,
+      cleanCompany,
+      cleanPhone.slice(0, 50),
+      String(mergedState.customer?.name || customerName || 'Cliente').slice(0, 255),
+      String(mergedState.lastIntent || 'information').slice(0, 100),
+      cleanSessionId,
+      String(mergedState.rollingSummary || ''),
+      JSON.stringify(nextMetrics),
+      JSON.stringify(nextMessages),
+    ]
+  );
+
+  const cacheKey = buildOperationalCacheKey({
+    companyId: cleanCompany,
+    storeId: normalizedStoreId,
+    sessionId: cleanSessionId,
+    contactId: cleanContactId,
+  });
+  operationalStateCache.set(cacheKey, { ...mergedState, messages: nextMessages });
+  return mergedState;
+}
+
+async function resetOperationalConversationState({ companyId = 'default', sessionId = null, contactId = '' } = {}) {
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const cleanContactId = String(contactId || '').trim();
+  if (!cleanContactId) return false;
+
+  for (const k of Array.from(operationalStateCache.keys())) {
+    if (k.startsWith(`${cleanCompany}:`) && k.endsWith(`:${cleanContactId}`)) {
+      operationalStateCache.delete(k);
+    }
+  }
+
+  try {
+    if (sessionId) {
+      await query(
+        `DELETE FROM ai_conversation_memory WHERE company_id = $1 AND session_id = $2 AND contact_id = $3`,
+        [cleanCompany, String(sessionId).trim(), cleanContactId]
+      );
+    } else {
+      await query(
+        `DELETE FROM ai_conversation_memory WHERE company_id = $1 AND contact_id = $2 AND session_id LIKE 'sandbox:%'`,
+        [cleanCompany, cleanContactId]
+      );
+    }
+    return true;
+  } catch (err) {
+    console.warn('[ConversationMemory] resetOperationalConversationState error:', err.message);
+    return false;
+  }
+}
+
+async function listResumableConversationsForSandbox({
+  companyId = 'default',
+  storeId = null,
+  sessionId = null,
+  agentKey = null,
+  limit = 15,
+} = {}) {
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const safeLimit = Math.max(1, Math.min(30, Number(limit) || 15));
+  const sandboxScope = storeId ? `sandbox:${String(storeId).trim()}` : null;
+
+  const sandboxRes = await query(
+    `SELECT contact_id, session_id, summary, intent, metrics, messages, updated_at
+     FROM ai_conversation_memory
+     WHERE company_id = $1
+       AND (($2::text IS NULL AND session_id LIKE 'sandbox:%') OR session_id = $2)
+     ORDER BY updated_at DESC NULLS LAST
+     LIMIT $3`,
+    [cleanCompany, sandboxScope, safeLimit]
+  ).catch(() => ({ rows: [] }));
+
+  const sandboxSessions = (sandboxRes.rows || [])
+    .filter((r) => !agentKey || !r.metrics?.operationalState?.agentKey || String(r.metrics.operationalState.agentKey).toLowerCase() === String(agentKey).toLowerCase())
+    .map((r) => ({
+      kind: 'sandbox',
+      clientSessionId: r.contact_id,
+      sessionId: r.session_id,
+      storeId: r.metrics?.operationalState?.storeId || null,
+      storeName: r.metrics?.operationalState?.storeName || null,
+      agentKey: r.metrics?.operationalState?.agentKey || null,
+      cartItemsCount: Array.isArray(r.metrics?.operationalState?.cartItems) ? r.metrics.operationalState.cartItems.length : 0,
+      orderTotalCents: r.metrics?.operationalState?.totals?.orderTotalCents || 0,
+      messageCount: Array.isArray(r.messages) ? r.messages.length : 0,
+      summary: r.summary || r.metrics?.operationalState?.rollingSummary || '',
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null,
+    }));
+
+  // Resolve allowed store sessions if storeId is provided
+  let allowedSessionIds = sessionId ? [String(sessionId).trim()] : [];
+  if (storeId && allowedSessionIds.length === 0) {
+    const sessRows = await query(
+      `SELECT DISTINCT session_id FROM session_ai_profiles WHERE company_id = $1 AND store_id = $2
+       UNION
+       SELECT DISTINCT session_id FROM connection_attendant_assignments WHERE company_id = $1 AND store_id = $2`,
+      [cleanCompany, String(storeId).trim()]
+    ).catch(() => ({ rows: [] }));
+    allowedSessionIds = (sessRows.rows || []).map((r) => r.session_id).filter(Boolean);
+  }
+
+  let storeConversations = [];
+  if (allowedSessionIds.length > 0 || !storeId) {
+    const convRes = await query(
+      `SELECT c.id, c.session_id, c.last_message, c.funnel_stage, c.last_message_at, l.name, l.phone
+       FROM conversations c
+       LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
+       WHERE c.company_id = $1
+         AND COALESCE(c.remote_jid, '') NOT LIKE '%@g.us'
+         AND ($2::text[] IS NULL OR c.session_id = ANY($2::text[]))
+       ORDER BY c.last_message_at DESC NULLS LAST
+       LIMIT $3`,
+      [cleanCompany, allowedSessionIds.length > 0 ? allowedSessionIds : null, safeLimit]
+    ).catch(() => ({ rows: [] }));
+    storeConversations = (convRes.rows || []).map((c) => ({
+      kind: 'whatsapp_conversation',
+      conversationId: c.id,
+      sessionId: c.session_id,
+      name: c.name || c.phone || `Conversa #${c.id}`,
+      phone: c.phone || '',
+      funnelStage: c.funnel_stage || 'new_lead',
+      lastMessage: String(c.last_message || '').slice(0, 120),
+      updatedAt: c.last_message_at ? new Date(c.last_message_at).toISOString() : null,
+    }));
+  }
+
+  return { sandboxSessions, storeConversations };
+}
+
 module.exports = {
   MEMORY_CATEGORIES,
   getConversationMemory,
@@ -753,4 +1128,10 @@ module.exports = {
   persistConversationMemory,
   buildContextualPrompt,
   compactConversationHistory,
+  buildEmptyOperationalState,
+  clearOperationalStateCache,
+  loadOperationalConversationState,
+  saveOperationalConversationState,
+  resetOperationalConversationState,
+  listResumableConversationsForSandbox,
 };

@@ -257,6 +257,313 @@ function preReconcileVerifiedCatalogReply(replyClean = '', catalogPricing = null
   }
 }
 
+async function resolveIsolatedStoreContext({
+  companyId = 'default',
+  explicitStoreId = null,
+  sessionId = null,
+  agent = null,
+  agentKey = null,
+} = {}) {
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const cleanSessionId = sessionId ? String(sessionId).trim() : null;
+  const isSandboxSession = Boolean(cleanSessionId && cleanSessionId.startsWith('sandbox:'));
+  const aiAgentService = require('../src/ai/agents/services/aiAgentService');
+  let knowledge = '';
+  let resolvedStore = null;
+  let dbProducts = [];
+  let targetStoreId = explicitStoreId ? String(explicitStoreId).trim() : null;
+
+  if (cleanSessionId && !isSandboxSession) {
+    knowledge = await aiAgentService.sessionKnowledge(cleanCompany, cleanSessionId).catch(() => '');
+  }
+
+  try {
+    const { query: dbQuery } = require('../src/infrastructure/config/database');
+
+    if (!targetStoreId && cleanSessionId && !isSandboxSession) {
+      const prof = (await dbQuery(
+        'SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2 LIMIT 1',
+        [cleanCompany, cleanSessionId]
+      )).rows[0];
+      if (prof?.store_id) targetStoreId = String(prof.store_id).trim();
+    }
+    if (!targetStoreId && cleanSessionId && !isSandboxSession) {
+      const connAssign = (await dbQuery(
+        'SELECT store_id FROM connection_attendant_assignments WHERE company_id=$1 AND session_id=$2 AND store_id IS NOT NULL ORDER BY is_primary DESC, updated_at DESC LIMIT 1',
+        [cleanCompany, cleanSessionId]
+      )).rows[0];
+      if (connAssign?.store_id) targetStoreId = String(connAssign.store_id).trim();
+    }
+    if (!targetStoreId && agent?.storeId) {
+      targetStoreId = String(agent.storeId).trim();
+    }
+    if (!targetStoreId && agent?.id) {
+      const assign = (await dbQuery(
+        'SELECT store_id FROM store_attendant_assignments WHERE company_id=$1 AND attendant_id=$2 AND is_primary=true LIMIT 1',
+        [cleanCompany, agent.id]
+      )).rows[0];
+      if (assign?.store_id) targetStoreId = String(assign.store_id).trim();
+    }
+    if (!targetStoreId && (agent?.key || agentKey)) {
+      const keyToSearch = String(agent?.key || agentKey).trim().toLowerCase();
+      const assignByKey = (await dbQuery(
+        `SELECT sa.store_id
+         FROM store_attendant_assignments sa
+         JOIN digital_attendants da ON da.id = sa.attendant_id
+         WHERE da.company_id=$1 AND LOWER(da.key)=LOWER($2) AND sa.is_primary=true LIMIT 1`,
+        [cleanCompany, keyToSearch]
+      )).rows[0];
+      if (assignByKey?.store_id) targetStoreId = String(assignByKey.store_id).trim();
+    }
+
+    if (targetStoreId) {
+      resolvedStore = (await dbQuery(
+        'SELECT * FROM ai_stores WHERE company_id=$1 AND id=$2 LIMIT 1',
+        [cleanCompany, targetStoreId]
+      )).rows[0] || null;
+      if (resolvedStore) {
+        const storeKnowledge = await aiAgentService.getStoreKnowledge(cleanCompany, targetStoreId).catch(() => '');
+        if (storeKnowledge) knowledge = storeKnowledge;
+      }
+    } else {
+      // Multi-store isolation: only auto-bind a single store when the company owns <= 1 store.
+      const storesRes = await dbQuery(
+        'SELECT * FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 2',
+        [cleanCompany]
+      );
+      if (storesRes.rows.length === 1) {
+        resolvedStore = storesRes.rows[0];
+        targetStoreId = resolvedStore.id;
+      }
+    }
+
+    if (resolvedStore) {
+      const productBrain = require('./productBrain');
+      const prods = await productBrain.getStoreCatalog({ companyId: cleanCompany, storeId: resolvedStore.id, limit: 80 });
+      if (prods && prods.length > 0) {
+        dbProducts = prods;
+        const prodsText = prods.map((p) => {
+          const priceNum = Number(p.price || 0);
+          const priceTxt = priceNum > 0 ? `R$ ${priceNum.toFixed(2)}` : 'preço a confirmar';
+          return `• ${p.name} - ${priceTxt} [Estoque: ${p.stock} un]`;
+        }).join('\n');
+        resolvedStore.products = prodsText;
+        if (!resolvedStore.catalog_summary) {
+          resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
+        }
+      }
+    }
+  } catch (_) {}
+
+  return { resolvedStore, targetStoreId, knowledge, dbProducts };
+}
+
+function buildNextOperationalState({
+  priorState = null,
+  catalogPricing = null,
+  message = '',
+  replyText = '',
+  companyId = 'default',
+  sessionId = 'main',
+  store = null,
+  agent = null,
+  contact = null,
+  intent = null,
+} = {}) {
+  const customerMemoryEngine = require('../src/ai/evolutionary/customerMemoryEngine');
+  const extracted = customerMemoryEngine?.extractFactsLocally
+    ? customerMemoryEngine.extractFactsLocally(message || '')
+    : {};
+  const priorDelivery = priorState?.delivery || {};
+  const priorPayment = priorState?.payment || {};
+
+  const delivery = {
+    mode: /\b(retirar|retirada|buscar\s+na\s+loja)\b/i.test(message || '')
+      ? 'pickup'
+      : (/\b(entrega|entregar|frete)\b/i.test(message || '') ? 'delivery' : (priorDelivery.mode || null)),
+    city: extracted?.deliveryCity || priorDelivery.city || contact?.city || null,
+    neighborhood: extracted?.neighborhood || priorDelivery.neighborhood || contact?.neighborhood || null,
+    cep: (String(message || '').match(/\b\d{5}-?\d{3}\b/)?.[0]) || priorDelivery.cep || null,
+    address: extracted?.address || priorDelivery.address || null,
+  };
+
+  const payment = {
+    method: extracted?.paymentPreference || priorPayment.method || null,
+    installments: priorPayment.installments || null,
+  };
+
+  const cartItems = Array.isArray(catalogPricing?.activeCartItems)
+    ? catalogPricing.activeCartItems
+    : (Array.isArray(priorState?.cartItems) ? priorState.cartItems : []);
+
+  const totals = {
+    productsSubtotalCents: catalogPricing?.activeCartSubtotalCents ?? catalogPricing?.productsSubtotalCents ?? priorState?.totals?.productsSubtotalCents ?? 0,
+    discountCents: catalogPricing?.discountCents ?? 0,
+    freightCents: catalogPricing?.freightCents ?? priorState?.totals?.freightCents ?? 0,
+    orderTotalCents: catalogPricing?.orderTotalCents ?? catalogPricing?.activeCartSubtotalCents ?? priorState?.totals?.orderTotalCents ?? 0,
+  };
+
+  const cartSummary = cartItems.length > 0
+    ? cartItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')
+    : 'nenhum item confirmado ainda';
+  const rollingSummary = `Loja: ${store?.name || 'Padrão'} | Carrinho: ${cartSummary}` +
+    (delivery.city || delivery.neighborhood ? ` | Entrega: ${delivery.neighborhood || delivery.city}` : '') +
+    (payment.method ? ` | Pagamento: ${payment.method}` : '');
+
+  const priorDecisions = Array.isArray(priorState?.decisions) ? priorState.decisions : [];
+  const decisions = [
+    ...priorDecisions.slice(-14),
+    {
+      at: new Date().toISOString(),
+      operation: catalogPricing?.operation || 'question',
+      intent: intent || 'information',
+      replyPreview: String(replyText || '').slice(0, 120),
+    },
+  ];
+
+  return {
+    customer: {
+      contactId: priorState?.customer?.contactId || contact?.phone || '',
+      phone: priorState?.customer?.phone || contact?.phone || '',
+      name: contact?.name || priorState?.customer?.name || 'Cliente',
+    },
+    companyId,
+    sessionId,
+    storeId: store?.id || priorState?.storeId || null,
+    storeName: store?.name || priorState?.storeName || null,
+    agentKey: agent?.key || priorState?.agentKey || null,
+    agentName: agent?.name || priorState?.agentName || null,
+    cartItems,
+    totals,
+    delivery,
+    payment,
+    pendingQuestions: Array.isArray(catalogPricing?.pendingQuestions) ? catalogPricing.pendingQuestions : [],
+    lastTargetItemName: catalogPricing?.lastTargetItemName || priorState?.lastTargetItemName || null,
+    rollingSummary,
+    lastIntent: intent || priorState?.lastIntent || 'information',
+    decisions,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function buildOperationalReasoning({
+  customerMessage = '',
+  priorState = null,
+  nextState = null,
+  catalogPricing = null,
+  telemetry = null,
+  evaluation = {},
+  agent = null,
+  store = null,
+  intentAnalysis = null,
+  toolsCalled = [],
+} = {}) {
+  const matched = Array.isArray(catalogPricing?.matchedItems) ? catalogPricing.matchedItems : [];
+  const ambiguous = Array.isArray(catalogPricing?.ambiguousMatches) ? catalogPricing.ambiguousMatches : [];
+  const activeCart = Array.isArray(nextState?.cartItems) ? nextState.cartItems : [];
+  const formatCents = require('./catalogPricingEngine').formatCentsBrl;
+
+  const formatStateSummary = (st) => {
+    const items = Array.isArray(st?.cartItems) ? st.cartItems : [];
+    const totalC = st?.totals?.orderTotalCents || st?.totals?.productsSubtotalCents || 0;
+    return {
+      storeId: st?.storeId || null,
+      storeName: st?.storeName || null,
+      cartItems: items.map((i) => ({
+        name: i.name,
+        quantity: i.quantity,
+        unitLabel: i.unitLabel,
+        lineTotal: i.lineTotal,
+        lineTotalCents: i.lineTotalCents,
+      })),
+      subtotalCents: st?.totals?.productsSubtotalCents || 0,
+      freightCents: st?.totals?.freightCents || 0,
+      orderTotalCents: totalC,
+      orderTotalFormatted: formatCents(totalC),
+      delivery: st?.delivery || {},
+      payment: st?.payment || {},
+      pendingQuestions: st?.pendingQuestions || [],
+      lastIntent: st?.lastIntent || 'information',
+    };
+  };
+
+  const recognizedProducts = [
+    ...matched.map((m) => m.name),
+    ...ambiguous.map((a) => `${a.query} (opções: ${(a.variants || []).map((v) => v.name).join(', ')})`),
+  ];
+  const recognizedQuantities = [
+    ...matched.map((m) => ({ name: m.name, quantity: m.quantity, unitLabel: m.unitLabel, hasExplicitQuantity: m.hasExplicitQuantity })),
+    ...ambiguous.map((a) => ({ name: a.query, quantity: a.requestedQuantity, unitLabel: 'opções', hasExplicitQuantity: a.hasExplicitQuantity })),
+  ];
+
+  const escalationTriggered = Boolean(evaluation.circuitBreakerTriggered || evaluation.needsHuman);
+  const validationReason = escalationTriggered
+    ? `Escalação autorizada: ${evaluation.circuitBreakerReason || 'intervenção humana solicitada'}`
+    : (evaluation.loopSanitized
+      ? `Resposta deduplicada e autorizada sem escalar (${evaluation.loopReason})`
+      : (catalogPricing?.requiresPriceValidation
+        ? `Validação solicitada: preço ausente para ${catalogPricing.priceMissingItems.join(', ')}`
+        : 'Validado determinísticamente em centavos pelo Motor Comercial e Regras da Loja'));
+
+  return {
+    clientWrote: String(customerMessage || ''),
+    understood: {
+      operation: catalogPricing?.operation || 'question',
+      operationLabel: catalogPricing?.stateDiff?.operationLabel || 'Atendimento comercial',
+      intent: intentAnalysis?.intent || nextState?.lastIntent || 'information',
+      recognizedProducts,
+      recognizedQuantities,
+      explicitHumanRequest: Boolean(intentAnalysis?.explicitHumanRequest),
+    },
+    retrievedContext: {
+      storeId: store?.id || priorState?.storeId || null,
+      storeName: store?.name || priorState?.storeName || 'Loja padrão',
+      agentKey: agent?.key || priorState?.agentKey || null,
+      agentName: agent?.name || priorState?.agentName || 'Atendente',
+      priorCartItems: (priorState?.cartItems || []).map((i) => ({ name: i.name, quantity: i.quantity, lineTotal: i.lineTotal })),
+      delivery: priorState?.delivery || {},
+      payment: priorState?.payment || {},
+      pendingQuestions: priorState?.pendingQuestions || [],
+      rollingSummary: priorState?.rollingSummary || '',
+    },
+    stateDelta: {
+      previousState: formatStateSummary(priorState),
+      updatedState: formatStateSummary(nextState),
+      addedItems: catalogPricing?.stateDiff?.addedItems || [],
+      updatedItems: catalogPricing?.stateDiff?.updatedItems || [],
+      removedItems: catalogPricing?.stateDiff?.removedItems || [],
+      keptItems: catalogPricing?.stateDiff?.keptItems || [],
+      resolvedPendingQuestions: catalogPricing?.stateDiff?.resolvedPendingQuestions || [],
+    },
+    toolsCalled: Array.isArray(toolsCalled) ? toolsCalled : [],
+    executionTelemetry: {
+      provider: telemetry?.providerDisplayName || telemetry?.provider || 'API Platform',
+      model: telemetry?.model || 'auto',
+      modelsUsed: telemetry?.modelsUsed || [],
+      promptTokens: telemetry?.inputTokens || 0,
+      completionTokens: telemetry?.outputTokens || 0,
+      totalTokens: telemetry?.totalTokens || 0,
+      latencyMs: telemetry?.totalLatencyMs || telemetry?.inferenceTimeMs || 0,
+    },
+    validation: {
+      authorized: !escalationTriggered,
+      statusLabel: escalationTriggered ? 'Escalação Humana Acionada' : 'Resposta Validada e Autorizada',
+      reason: validationReason,
+      escalationTriggered,
+      escalationReason: escalationTriggered ? (evaluation.circuitBreakerReason || 'human_required') : null,
+      requiresPriceValidation: Boolean(catalogPricing?.requiresPriceValidation),
+      quoteDefinitive: Boolean(catalogPricing?.quoteDefinitive),
+      loopSanitized: Boolean(evaluation.loopSanitized),
+      rulesApplied: [
+        store?.id ? `Isolamento multi-loja (${store.name || store.id})` : 'Escopo sem loja específica',
+        'Cálculo comercial determinístico em centavos inteiros',
+        'Motor oficial API Platform (sem chamadas paralelas)',
+      ],
+    },
+    activeCartSummary: activeCart.map((i) => `${i.quantity}x ${i.name} (${i.lineTotal})`),
+  };
+}
+
 function buildCompactBehaviorHeader(compiledBehavior = {}) {
   return [
     `Personalidade: ${compiledBehavior.personalityLabel || compiledBehavior.personalityId || 'Consultivo'} | Objetivo: ${compiledBehavior.objectiveLabel || compiledBehavior.objectiveId || 'Fechamento'} | Tom: ${compiledBehavior.toneLabel || compiledBehavior.toneId || 'Acolhedor'}.`,
@@ -541,7 +848,7 @@ async function getAIIntegrationStatus(store, companyId = 'default') {
   };
 }
 
-async function testAIConnection({ store, providerId, model, message, prompt, personalityPreset, objective, tone, responseStyle, routingMode, maxTokens, agentKey, agentName, companyId, temperature, history, maxWords, sessionId, agent, timeoutMs, userId, role, dryRun = false, compactComparator = false, targetMaxLatencyMs = 0, clientSessionId = null, abortSignal = null }) {
+async function testAIConnection({ store, storeId = null, providerId, model, message, prompt, personalityPreset, objective, tone, responseStyle, routingMode, maxTokens, agentKey, agentName, companyId, temperature, history, maxWords, sessionId, agent, timeoutMs, userId, role, dryRun = false, compactComparator = false, targetMaxLatencyMs = 0, clientSessionId = null, abortSignal = null }) {
   const monotonicStartHr = process.hrtime.bigint();
   const executionId = `exec_${Date.now()}_${require('crypto').randomBytes(4).toString('hex')}`;
   const resolvedCompanyId = companyId || store?.activeCompanyId || 'default';
@@ -606,62 +913,31 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   let dualMemory = { companyShared: [], agentLearnings: [], combinedPrompt: '' };
   const explicitAgentPassed = Boolean(String(agentKey || agentName || '').trim());
 
+  let priorOperationalState = null;
+  let operationalSessionScope = sessionId || null;
+  let intentAnalysis = { intent: 'information', explicitHumanRequest: false };
+
   if (!compactComparator) {
-    if (sessionId) {
+    const isSandboxSessionId = Boolean(sessionId && String(sessionId).startsWith('sandbox:'));
+    if (sessionId && !isSandboxSessionId) {
       try {
         await require('./aiMemoryEngine').assertSession(resolvedCompanyId, sessionId);
       } catch (_) {}
     }
 
-    if (sessionId) {
-      knowledge = await aiAgentService.sessionKnowledge(resolvedCompanyId, sessionId).catch(() => '');
+    const storeCtx = await resolveIsolatedStoreContext({
+      companyId: resolvedCompanyId,
+      explicitStoreId: storeId || agent?.storeId || finalAgent?.storeId || null,
+      sessionId,
+      agent: finalAgent,
+      agentKey: finalAgent?.key || agentKey || null,
+    });
+    resolvedStore = storeCtx.resolvedStore;
+    dbProducts = storeCtx.dbProducts || [];
+    knowledge = storeCtx.knowledge || '';
+    if (!operationalSessionScope) {
+      operationalSessionScope = resolvedStore?.id ? `sandbox:${resolvedStore.id}` : 'sandbox:default';
     }
-
-    try {
-      const { query: dbQuery } = require('../src/infrastructure/config/database');
-      let targetStoreId = (explicitAgentPassed || agent?.storeId) ? (finalAgent?.storeId || null) : null;
-      if (!targetStoreId && finalAgent?.id) {
-        const assign = (await dbQuery('SELECT store_id FROM store_attendant_assignments WHERE company_id=$1 AND attendant_id=$2 AND is_primary=true LIMIT 1', [resolvedCompanyId, finalAgent.id])).rows[0];
-        if (assign?.store_id) targetStoreId = assign.store_id;
-      }
-      if (!targetStoreId && (finalAgent?.key || agentKey)) {
-        const keyToSearch = finalAgent?.key || agentKey;
-        const assignByKey = (await dbQuery(`
-          SELECT sa.store_id 
-          FROM store_attendant_assignments sa 
-          JOIN digital_attendants da ON da.id = sa.attendant_id 
-          WHERE da.company_id=$1 AND da.key=$2 AND sa.is_primary=true LIMIT 1
-        `, [resolvedCompanyId, keyToSearch])).rows[0];
-        if (assignByKey?.store_id) targetStoreId = assignByKey.store_id;
-      }
-      if (sessionId) {
-        const prof = (await dbQuery('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2', [resolvedCompanyId, sessionId])).rows[0];
-        if (!targetStoreId && prof?.store_id) targetStoreId = prof.store_id;
-      }
-      if (!targetStoreId && finalAgent?.storeId) {
-        targetStoreId = finalAgent.storeId;
-      }
-      if (targetStoreId) {
-        resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 AND id=$2', [resolvedCompanyId, targetStoreId])).rows[0] || null;
-        const storeKnowledge = await aiAgentService.getStoreKnowledge(resolvedCompanyId, targetStoreId).catch(() => '');
-        if (storeKnowledge) knowledge = storeKnowledge;
-      }
-      if (!resolvedStore) {
-        resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0] || null;
-      }
-      if (resolvedStore) {
-        const productBrain = require('./productBrain');
-        const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 60 });
-        if (prods && prods.length > 0) {
-          dbProducts = prods;
-          const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} [Estoque: ${p.stock} un]`).join('\n');
-          resolvedStore.products = prodsText;
-          if (!resolvedStore.catalog_summary) {
-            resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
-          }
-        }
-      }
-    } catch (_) {}
 
     try {
       const quickReplyService = require('./quickReplyService');
@@ -699,6 +975,30 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
   const hasPastBotMessages = rawHistoryList.some(m => m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me);
 
   const isTestProbe = /^(responda apenas|teste de conex|ping)/i.test(String(message || '').trim());
+  const sandboxContactKey = String(clientSessionId || sessionId || 'sandbox_live').trim();
+  if (!compactComparator && !isTestProbe) {
+    try {
+      priorOperationalState = await conversationMemoryEngine.loadOperationalConversationState({
+        companyId: resolvedCompanyId,
+        storeId: resolvedStore?.id || null,
+        storeName: resolvedStore?.name || null,
+        sessionId: operationalSessionScope || 'sandbox:default',
+        contactId: sandboxContactKey,
+        phone: sandboxContactKey,
+        customerName: 'Teste Ao Vivo',
+        agentKey: finalAgent?.key || agentKey || 'default',
+        agentName: finalAgent?.name || agentName || 'Atendente',
+      });
+    } catch (_) {}
+  }
+
+  if (message && !isTestProbe) {
+    try {
+      const leadAnalyzer = require('./leadAnalyzer');
+      intentAnalysis = leadAnalyzer.analyzeLeadIntent(message, slicedHistory);
+    } catch (_) {}
+  }
+
   let catalogPricing = null;
   if (!compactComparator && !isTestProbe && message) {
     try {
@@ -706,9 +1006,11 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       catalogPricing = catalogPricingEngine.analyzeMessagePricing({
         message,
         history: slicedHistory,
+        priorState: priorOperationalState,
         dbProducts,
         agent: finalAgent,
         store: resolvedStore,
+        strictStoreIsolation: Boolean(resolvedStore?.id),
       });
     } catch (_) {}
   }
@@ -754,6 +1056,9 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
       })
     : '';
 
+  const operationalPromptSuffix = (!compactComparator && !isTestProbe && priorOperationalState?.cartItems?.length && !catalogPricing?.promptBlock)
+    ? `\n[ESTADO DO CARRINHO: ${priorOperationalState.cartItems.map(i => `${i.quantity}x ${i.name}`).join(', ')}]`
+    : '';
   const contactForCompile = {
     verifiedQuickReplies: bestQuickReplyMatch ? [bestQuickReplyMatch] : [],
     matchedCapability: bestQuickReplyMatch,
@@ -766,7 +1071,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     recentBotReplies,
     evolutionaryLearnings: evolutionaryLearnings.slice(0, 3),
     dualMemoryPrompt: dualMemory.combinedPrompt,
-    catalogPricingPrompt: catalogPricing?.promptBlock || '',
+    catalogPricingPrompt: `${catalogPricing?.promptBlock || ''}${operationalPromptSuffix}`,
     storePersonalityPrompt,
     compactMode: Boolean(compactComparator),
     isTest: true,
@@ -951,6 +1256,8 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     let testMissingCatalogItem = catalogPricing?.missingItems?.[0] || null;
     let learningEventCreated = false;
     let learningEventId = null;
+    let testLoopSanitized = false;
+    let testLoopReason = null;
 
     if (!isTestProbe && !compactComparator) {
       replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing);
@@ -961,7 +1268,11 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
           customerMessage: message,
           history: slicedHistory,
           catalogAnalysis: catalogPricing,
+          explicitHumanRequest: Boolean(intentAnalysis?.explicitHumanRequest),
+          allowLoopRecovery: true,
         });
+        testLoopSanitized = Boolean(evalResult.loopSanitized);
+        testLoopReason = evalResult.loopReason || null;
         if (evalResult.circuitBreakerTriggered) {
           if (
             hasCompleteCatalogMatch(catalogPricing) &&
@@ -1019,6 +1330,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
     result.missingCatalogItem = testMissingCatalogItem;
     result.learningEventCreated = learningEventCreated;
     result.learningEventId = learningEventId;
+    result.storeId = resolvedStore?.id || null;
     if (catalogPricing) {
       result.catalogPricing = {
         matchedItems: catalogPricing.matchedItems,
@@ -1027,7 +1339,76 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
         productsSubtotal: catalogPricing.productsSubtotal,
         freight: catalogPricing.freight,
         orderTotal: catalogPricing.orderTotal,
+        operation: catalogPricing.operation,
+        activeCartItems: catalogPricing.activeCartItems,
+        requiresPriceValidation: catalogPricing.requiresPriceValidation,
+        quoteDefinitive: catalogPricing.quoteDefinitive,
+        isInformationalQuery: catalogPricing.isInformationalQuery,
       };
+    }
+
+    if (!isTestProbe && !compactComparator) {
+      const nextOperationalState = buildNextOperationalState({
+        priorState: priorOperationalState,
+        catalogPricing,
+        message,
+        replyText: result.response,
+        companyId: resolvedCompanyId,
+        sessionId: operationalSessionScope || 'sandbox:default',
+        store: resolvedStore,
+        agent: finalAgent,
+        contact: { id: sandboxContactKey, phone: sandboxContactKey, name: 'Teste Ao Vivo' },
+        intent: analysisResult?.intent || intentAnalysis?.intent || 'information',
+      });
+      const toolsCalled = [
+        resolvedStore?.id ? 'resolveIsolatedStoreContext' : null,
+        catalogPricing ? 'catalogPricingEngine.analyzeMessagePricing' : null,
+        'aiModelRouter.executeChatCompletion',
+        catalogPricing ? 'catalogPricingEngine.reconcilePricingReply' : null,
+        'aiAntiRepetitionService.evaluateCandidateReply',
+      ].filter(Boolean);
+      const operationalReasoning = buildOperationalReasoning({
+        customerMessage: message,
+        priorState: priorOperationalState,
+        nextState: nextOperationalState,
+        catalogPricing,
+        telemetry,
+        evaluation: {
+          circuitBreakerTriggered: testCircuitBreakerTriggered,
+          circuitBreakerReason: testCircuitBreakerReason,
+          needsHuman: testNeedsHuman,
+          loopSanitized: testLoopSanitized,
+          loopReason: testLoopReason,
+        },
+        agent: finalAgent,
+        store: resolvedStore,
+        intentAnalysis,
+        toolsCalled,
+      });
+      result.operationalState = nextOperationalState;
+      result.operationalReasoning = operationalReasoning;
+
+      if (!dryRun) {
+        try {
+          const updatedSandboxMessages = [
+            ...rawHistoryList.map((m) => ({
+              role: m.role === 'assistant' || m.role === 'bot' || m.from === 'agent' || m.fromMe || m.from_me ? 'assistant' : 'user',
+              content: m.content || m.text || '',
+              timestamp: m.timestamp || null,
+            })),
+            { role: 'user', content: String(message || ''), timestamp: new Date().toISOString() },
+            { role: 'assistant', content: String(result.response || ''), timestamp: new Date().toISOString(), operationalReasoning },
+          ].slice(-30);
+          await conversationMemoryEngine.saveOperationalConversationState({
+            companyId: resolvedCompanyId,
+            storeId: resolvedStore?.id || null,
+            sessionId: operationalSessionScope || 'sandbox:default',
+            contactId: sandboxContactKey,
+            state: nextOperationalState,
+            messages: updatedSandboxMessages,
+          });
+        } catch (_) {}
+      }
     }
 
     // Auto-preenchimento e formatação de mídia/resposta rápida para visualização no sandbox
@@ -1423,39 +1804,33 @@ async function processAI({ contact, history, message, store, agentName, companyI
   const graphPromptToAdd = (evoPrompt.includes('MEMÓRIA EVOLUTIVA EM GRAFO') || evoPrompt.includes('PERFIL DO CLIENTE EM GRAFO')) ? '' : graphMemory.prompt;
   const officialKnowledge = memorySessionId ? await aiAgentService.sessionKnowledge(resolvedCompanyId, memorySessionId) : '';
 
-  let resolvedStore = null;
-  let dbProducts = [];
+  const storeCtx = await resolveIsolatedStoreContext({
+    companyId: resolvedCompanyId,
+    explicitStoreId: store?.storeId || resolvedAgent?.storeId || null,
+    sessionId: memorySessionId || null,
+    agent: resolvedAgent,
+    agentKey: resolvedAgentKey,
+  });
+  const resolvedStore = storeCtx.resolvedStore;
+  const dbProducts = storeCtx.dbProducts || [];
+
+  const operationalContactKey = String(contact?.id || contact?.phone || contact?.conversationId || 'unknown').trim();
+  const priorOperationalState = await conversationMemoryEngine.loadOperationalConversationState({
+    companyId: resolvedCompanyId,
+    storeId: resolvedStore?.id || null,
+    storeName: resolvedStore?.name || null,
+    sessionId: memorySessionId || (resolvedStore?.id ? `store:${resolvedStore.id}` : 'main'),
+    contactId: operationalContactKey,
+    phone: contact?.phone || operationalContactKey,
+    customerName: contact?.name || 'Cliente',
+    agentKey: resolvedAgentKey,
+    agentName: resolvedAgent?.name || agentName || 'Atendente',
+  }).catch(() => null);
+
+  let processIntentAnalysis = { intent: contact?.leadAnalysis?.intent || 'information', explicitHumanRequest: false };
   try {
-    const { query: dbQuery } = require('../src/infrastructure/config/database');
-    let targetStoreId = null;
-    if (memorySessionId) {
-      const profile = (await dbQuery('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2', [resolvedCompanyId, memorySessionId])).rows[0];
-      targetStoreId = profile?.store_id || null;
-    }
-    if (!targetStoreId && resolvedAgent?.storeId) {
-      targetStoreId = resolvedAgent.storeId;
-    }
-    if (targetStoreId) {
-      resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 AND id = $2', [resolvedCompanyId, targetStoreId])).rows[0];
-    }
-    if (!resolvedStore) {
-      resolvedStore = (await dbQuery('SELECT * FROM ai_stores WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [resolvedCompanyId])).rows[0];
-    }
-    if (resolvedStore) {
-      const productBrain = require('./productBrain');
-      const prods = await productBrain.getStoreCatalog({ companyId: resolvedCompanyId, storeId: resolvedStore.id, limit: 60 });
-      if (prods && prods.length > 0) {
-        dbProducts = prods;
-        const prodsText = prods.map(p => `• ${p.name} - R$ ${p.price.toFixed(2)} [Estoque: ${p.stock} un]`).join('\n');
-        resolvedStore.products = prodsText;
-        if (!resolvedStore.catalog_summary) {
-          resolvedStore.catalog_summary = prods.map(p => `${p.name} (${p.category})`).join(', ');
-        }
-      }
-    }
-  } catch (_stErr) {
-    // Non-blocking fallback
-  }
+    processIntentAnalysis = require('./leadAnalyzer').analyzeLeadIntent(message, slicedHistory);
+  } catch (_) {}
 
   let catalogPricing = null;
   try {
@@ -1463,9 +1838,11 @@ async function processAI({ contact, history, message, store, agentName, companyI
     catalogPricing = catalogPricingEngine.analyzeMessagePricing({
       message,
       history: slicedHistory,
+      priorState: priorOperationalState,
       dbProducts,
       agent: resolvedAgent,
       store: resolvedStore,
+      strictStoreIsolation: Boolean(resolvedStore?.id),
     });
   } catch (_) {}
 
@@ -1530,9 +1907,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages
 
-  // Response Caching (60s TTL)
+  // Response Caching (60s TTL) - strictly isolated by company, store, session, and contact
   const historyHashString = slicedHistory.map(h => `${h.role || h.from || 'user'}:${h.content || h.text || ''}`).join('|');
-  const cacheKeySource = `${resolvedCompanyId}:${memorySessionId || 'stateless'}:${contact?.phone || 'unknown'}:${message || ''}:${historyHashString}:${systemPrompt}`;
+  const cacheKeySource = `${resolvedCompanyId}:${resolvedStore?.id || 'no_store'}:${memorySessionId || 'stateless'}:${contact?.phone || 'unknown'}:${message || ''}:${historyHashString}:${systemPrompt}`;
   const cacheKey = crypto.createHash('md5').update(cacheKeySource).digest('hex');
 
   // Clean up expired cache items
@@ -1689,6 +2066,8 @@ async function processAI({ contact, history, message, store, agentName, companyI
     let needsHuman = false;
     let missingCatalogItem = catalogPricing?.missingItems?.[0] || null;
     let tagsToAdd = [];
+    let processLoopSanitized = false;
+    let processLoopReason = null;
 
     try {
       replyClean = preReconcileVerifiedCatalogReply(replyClean, catalogPricing);
@@ -1698,13 +2077,17 @@ async function processAI({ contact, history, message, store, agentName, companyI
         customerMessage: message,
         history: slicedHistory,
         knownPreferences: {
-          product: contact?.conversationMemory?.commercial?.activeProduct || contact?.leadAlgorithm?.primaryProductLabel,
+          product: priorOperationalState?.lastTargetItemName || contact?.conversationMemory?.commercial?.activeProduct || contact?.leadAlgorithm?.primaryProductLabel,
           capacity: contact?.conversationMemory?.commercial?.capacity,
-          neighborhood: contact?.neighborhood || contact?.conversationMemory?.commercial?.neighborhood,
-          paymentPreference: contact?.conversationMemory?.commercial?.paymentPreference,
+          neighborhood: priorOperationalState?.delivery?.neighborhood || contact?.neighborhood || contact?.conversationMemory?.commercial?.neighborhood,
+          paymentPreference: priorOperationalState?.payment?.method || contact?.conversationMemory?.commercial?.paymentPreference,
         },
         catalogAnalysis: catalogPricing,
+        explicitHumanRequest: Boolean(processIntentAnalysis?.explicitHumanRequest),
+        allowLoopRecovery: true,
       });
+      processLoopSanitized = Boolean(evalResult.loopSanitized);
+      processLoopReason = evalResult.loopReason || null;
 
       if (evalResult.circuitBreakerTriggered) {
         if (
@@ -1859,6 +2242,58 @@ async function processAI({ contact, history, message, store, agentName, companyI
       } catch (_) {}
     });
 
+    const nextProcessOperationalState = buildNextOperationalState({
+      priorState: priorOperationalState,
+      catalogPricing,
+      message,
+      replyText: replyClean,
+      companyId: resolvedCompanyId,
+      sessionId: memorySessionId || (resolvedStore?.id ? `store:${resolvedStore.id}` : 'main'),
+      store: resolvedStore,
+      agent: resolvedAgent,
+      contact,
+      intent: analysisResult?.intent || processIntentAnalysis?.intent || convMemory?.intent || 'information',
+    });
+    const processOperationalReasoning = buildOperationalReasoning({
+      customerMessage: message,
+      priorState: priorOperationalState,
+      nextState: nextProcessOperationalState,
+      catalogPricing,
+      telemetry: {
+        providerDisplayName: 'API Platform',
+        provider: usedProvider.id,
+        model: usedProvider.model || 'default',
+        inputTokens: promptTokens,
+        outputTokens: completionTokens,
+        totalTokens,
+        totalLatencyMs: Date.now() - startedAt,
+      },
+      evaluation: {
+        circuitBreakerTriggered,
+        circuitBreakerReason,
+        needsHuman,
+        loopSanitized: processLoopSanitized,
+        loopReason: processLoopReason,
+      },
+      agent: resolvedAgent,
+      store: resolvedStore,
+      intentAnalysis: processIntentAnalysis,
+      toolsCalled: [
+        resolvedStore?.id ? 'resolveIsolatedStoreContext' : null,
+        catalogPricing ? 'catalogPricingEngine.analyzeMessagePricing' : null,
+        'aiModelRouter.executeChatCompletion',
+        catalogPricing ? 'catalogPricingEngine.reconcilePricingReply' : null,
+        'aiAntiRepetitionService.evaluateCandidateReply',
+      ].filter(Boolean),
+    });
+    await conversationMemoryEngine.saveOperationalConversationState({
+      companyId: resolvedCompanyId,
+      storeId: resolvedStore?.id || null,
+      sessionId: memorySessionId || (resolvedStore?.id ? `store:${resolvedStore.id}` : 'main'),
+      contactId: operationalContactKey,
+      state: nextProcessOperationalState,
+    }).catch(() => {});
+
     const finalResult = {
       intent: analysisResult?.intent || convMemory?.intent || 'information',
       leadScore: 0.5,
@@ -1869,6 +2304,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
       needsHuman,
       missingCatalogItem,
       tagsToAdd,
+      storeId: resolvedStore?.id || null,
+      operationalState: nextProcessOperationalState,
+      operationalReasoning: processOperationalReasoning,
       continuity: processContinuity,
       storePersonality: {
         customerStyle: processCustomerProfile.styleId,
@@ -1880,6 +2318,9 @@ async function processAI({ contact, history, message, store, agentName, companyI
         isUnknownCatalogRequest: catalogPricing.isUnknownCatalogRequest,
         missingItems: catalogPricing.missingItems,
         matchedItems: catalogPricing.matchedItems,
+        activeCartItems: catalogPricing.activeCartItems,
+        orderTotalCents: catalogPricing.orderTotalCents,
+        quoteDefinitive: catalogPricing.quoteDefinitive,
       } : null,
       analysis: analysisResult,
       quickReplyTriggered: analysisResult?.trigger_quick_reply || null,

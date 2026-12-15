@@ -41,7 +41,7 @@ import {
   PencilSimple,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { apiService, API_ORIGIN, type AIMetricsDatePreset, type AIMetricsResponse, type AIStatusResponse } from "@/core/services/apiService";
+import { apiService, API_ORIGIN, type AIMetricsDatePreset, type AIMetricsResponse, type AIStatusResponse, type OperationalReasoningPayload } from "@/core/services/apiService";
 import { useAppStore } from "@/state/stores/appStore";
 import { notify } from "@/core/services/notifyService";
 import { cn, generateUuid } from "@/core/lib/utils";
@@ -208,6 +208,7 @@ export interface SandboxChatMessage {
   cleanText: string;
   timestamp: string;
   requiresApiKey?: boolean;
+  operationalReasoning?: OperationalReasoningPayload | null;
   media?: {
     type: string;
     url: string;
@@ -678,6 +679,14 @@ export default function AttendantsPage() {
   const [isTestingAgent, setIsTestingAgent] = useState(false);
   const [testingElapsedMs, setTestingElapsedMs] = useState(0);
   const [pendingSandboxCount, setPendingSandboxCount] = useState(0);
+  const [inspectedSandboxMsgId, setInspectedSandboxMsgId] = useState<string | null>(null);
+  const [activeOperationalState, setActiveOperationalState] = useState<any | null>(null);
+  const [isResumePanelOpen, setIsResumePanelOpen] = useState(false);
+  const [isLoadingResumable, setIsLoadingResumable] = useState(false);
+  const [resumableSessions, setResumableSessions] = useState<{ sandboxSessions: any[]; storeConversations: any[] }>({
+    sandboxSessions: [],
+    storeConversations: [],
+  });
   const [responseDelayMinSec, setResponseDelayMinSec] = useState<number>(0);
   const [responseDelayMaxSec, setResponseDelayMaxSec] = useState<number>(0);
   const [simulateCadenceInSandbox, setSimulateCadenceInSandbox] = useState<boolean>(true);
@@ -693,6 +702,7 @@ export default function AttendantsPage() {
   const pendingSandboxTextsRef = useRef<string[]>([]);
   const sandboxHistoryBaseRef = useRef<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const sandboxClientSessionIdRef = useRef<string>(`sandbox_${Date.now()}`);
+  const lastSandboxUserMsgIdRef = useRef<string | null>(null);
   const testingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cadenceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -988,6 +998,9 @@ export default function AttendantsPage() {
     burstFirstSentAtRef.current = null;
     setSandboxMessages([]);
     setSandboxInput("");
+    setActiveOperationalState(null);
+    setInspectedSandboxMsgId(null);
+    setIsResumePanelOpen(false);
     pendingSandboxTextsRef.current = [];
     sandboxHistoryBaseRef.current = [];
     sandboxClientSessionIdRef.current = `sandbox_${previewAgent?.key || "agent"}_${Date.now()}`;
@@ -1741,6 +1754,7 @@ export default function AttendantsPage() {
         prompt: agentPrompt || previewAgent?.personality || undefined,
         agentKey: previewAgent?.key,
         agentName: previewAgent?.name,
+        ...(previewAgent?.storeId ? { storeId: String(previewAgent.storeId) } : {}),
         agent: previewAgent ? {
           ...previewAgent,
           personality: agentPrompt || previewAgent.personality,
@@ -1774,8 +1788,12 @@ export default function AttendantsPage() {
         if (res.quotaInfo) {
           setZaiUsage(res.quotaInfo as any);
         }
+        if ((res as any)?.operationalState) {
+          setActiveOperationalState((res as any).operationalState);
+        }
         if (res.response) {
           const { cleanText, media, quickReplyTitle } = parseMediaFromResponse(res.response, res);
+          const reasoningPayload = (res as any)?.operationalReasoning || null;
           const agentMsg: SandboxChatMessage = {
             id: generateUuid(),
             sender: "agent",
@@ -1784,6 +1802,7 @@ export default function AttendantsPage() {
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             media,
             quickReplyTitle,
+            operationalReasoning: reasoningPayload,
             metrics: {
               responseTimeMs: res.responseTimeMs || 0,
               tokens: res.totalTokens || 0,
@@ -2026,6 +2045,7 @@ export default function AttendantsPage() {
       cleanText: userText,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
+    lastSandboxUserMsgIdRef.current = userMsg.id;
 
     setSandboxMessages((prev) => [...prev, userMsg]);
     setIsTestingAgent(true);
@@ -2039,10 +2059,7 @@ export default function AttendantsPage() {
       setTestingElapsedMs(Date.now() - burstAnchorTime);
     }, 100);
 
-    const configuredMaxDelay = Math.max(Number(responseDelayMinSec) || 0, Number(responseDelayMaxSec) || 0);
-    const burstDebounceMs = simulateCadenceInSandbox && configuredMaxDelay >= 3 ? 1200 : 350;
-
-    burstDebounceTimeoutRef.current = setTimeout(async () => {
+    await (async () => {
       burstDebounceTimeoutRef.current = null;
       if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
 
@@ -2086,6 +2103,7 @@ export default function AttendantsPage() {
           timeoutMs: 55000,
           targetMaxLatencyMs: Number(responseDelayMaxSec) > 0 ? Number(responseDelayMaxSec) * 1000 : 25000,
           clientSessionId: sandboxClientSessionIdRef.current,
+          ...(previewAgent?.storeId ? { storeId: String(previewAgent.storeId) } : {}),
         });
 
         if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
@@ -2124,6 +2142,11 @@ export default function AttendantsPage() {
         const commitReply = (totalDispatchMs: number) => {
           if (selectedAgentKey.current !== testedAgentKey || version !== testVersion.current) return;
           clearCadenceTimers();
+          const reasoningPayload = (response.result as any)?.operationalReasoning || null;
+          const nextOpState = (response.result as any)?.operationalState || null;
+          if (nextOpState) {
+            setActiveOperationalState(nextOpState);
+          }
           const agentMsg: SandboxChatMessage = {
             id: generateUuid(),
             sender: "agent",
@@ -2132,6 +2155,7 @@ export default function AttendantsPage() {
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
             media,
             quickReplyTitle,
+            operationalReasoning: reasoningPayload,
             metrics: {
               responseTimeMs: apiLatencyMs,
               apiLatencyMs,
@@ -2156,7 +2180,13 @@ export default function AttendantsPage() {
           pendingSandboxTextsRef.current = [];
           burstFirstSentAtRef.current = null;
           setPendingSandboxCount(0);
-          setSandboxMessages((prev) => [...prev, agentMsg]);
+          const pairedUserId = lastSandboxUserMsgIdRef.current;
+          setSandboxMessages((prev) => {
+            const updatedPrev = reasoningPayload && pairedUserId
+              ? prev.map((m) => (m.id === pairedUserId ? { ...m, operationalReasoning: reasoningPayload } : m))
+              : prev;
+            return [...updatedPrev, agentMsg];
+          });
           setIsTestingAgent(false);
           if ((response.result as any)?.learningEventCreated) {
             setEvolutionRefreshTick((t) => t + 1);
@@ -2235,7 +2265,7 @@ export default function AttendantsPage() {
           setIsTestingAgent(false);
         }
       }
-    }, burstDebounceMs);
+    })();
   };
 
   const STEPS = [
@@ -4084,12 +4114,47 @@ export default function AttendantsPage() {
               type="button"
               size="sm"
               variant="outline"
+              data-testid="sandbox-continue-conversation"
+              onClick={async () => {
+                const nextOpen = !isResumePanelOpen;
+                setIsResumePanelOpen(nextOpen);
+                if (nextOpen && typeof apiService.listSandboxSessions === "function") {
+                  setIsLoadingResumable(true);
+                  try {
+                    const res = await apiService.listSandboxSessions({
+                      storeId: previewAgent?.storeId ? String(previewAgent.storeId) : undefined,
+                      sessionId: previewAgent?.sessionIds?.[0],
+                      agentKey: previewAgent?.key,
+                    });
+                    setResumableSessions({
+                      sandboxSessions: Array.isArray(res?.sandboxSessions) ? res.sandboxSessions : [],
+                      storeConversations: Array.isArray(res?.storeConversations) ? res.storeConversations : [],
+                    });
+                  } catch {
+                    notify.error("Não foi possível listar conversas existentes.");
+                  } finally {
+                    setIsLoadingResumable(false);
+                  }
+                }
+              }}
+              className="h-6 px-2 text-[10px] rounded-lg border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 cursor-pointer"
+            >
+              Continuar conversa existente
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
               data-testid="sandbox-reset-conversation"
               onClick={() => {
+                const previousClientSessionId = sandboxClientSessionIdRef.current;
                 apiService.abortTestAIMessage?.();
                 clearCadenceTimers();
                 burstFirstSentAtRef.current = null;
                 setSandboxMessages([]);
+                setActiveOperationalState(null);
+                setInspectedSandboxMsgId(null);
+                setIsResumePanelOpen(false);
                 pendingSandboxTextsRef.current = [];
                 sandboxHistoryBaseRef.current = [];
                 sandboxClientSessionIdRef.current = `sandbox_${previewAgent?.key || "agent"}_${Date.now()}`;
@@ -4097,13 +4162,175 @@ export default function AttendantsPage() {
                 testVersion.current += 1;
                 setIsTestingAgent(false);
                 setTestingElapsedMs(0);
+                if (typeof apiService.resetSandboxSession === "function") {
+                  apiService.resetSandboxSession({
+                    clientSessionId: previousClientSessionId,
+                    storeId: previewAgent?.storeId ? String(previewAgent.storeId) : undefined,
+                  }).catch(() => {});
+                }
               }}
               className="h-6 px-2 text-[10px] rounded-lg border-border/70 text-muted-foreground hover:text-foreground cursor-pointer"
             >
-              Nova conversa
+              Reiniciar simulação
             </Button>
           </div>
         </div>
+
+        {/* Picker for Continuing an Existing Conversation or Saved Simulation */}
+        {isResumePanelOpen && (
+          <div
+            data-testid="sandbox-resume-panel"
+            className="p-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 space-y-2 text-[11px]"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-emerald-300">
+                Selecione uma simulação salva ou conversa da loja (clonagem segura no sandbox)
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsResumePanelOpen(false)}
+                className="text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {isLoadingResumable ? (
+              <div className="text-muted-foreground py-1">Carregando conversas...</div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                {resumableSessions.sandboxSessions.map((item) => (
+                  <button
+                    key={item.clientSessionId}
+                    type="button"
+                    data-testid={`resume-sandbox-${item.clientSessionId}`}
+                    onClick={async () => {
+                      if (typeof apiService.loadSandboxSession !== "function") return;
+                      try {
+                        const loaded = await apiService.loadSandboxSession({
+                          clientSessionId: item.clientSessionId,
+                          storeId: previewAgent?.storeId ? String(previewAgent.storeId) : undefined,
+                          agentKey: previewAgent?.key,
+                          agentName: previewAgent?.name,
+                        });
+                        sandboxClientSessionIdRef.current = loaded.clientSessionId;
+                        const mappedMsgs: SandboxChatMessage[] = (loaded.messages || []).map((m: any, idx: number) => ({
+                          id: String(m.id || `loaded_${idx}_${Date.now()}`),
+                          sender: m.role === "assistant" || m.sender === "agent" ? "agent" : "user",
+                          text: String(m.content || m.text || ""),
+                          cleanText: String(m.content || m.text || ""),
+                          timestamp: m.timestamp ? new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+                          operationalReasoning: m.operationalReasoning || null,
+                        }));
+                        setSandboxMessages(mappedMsgs);
+                        sandboxHistoryBaseRef.current = mappedMsgs.map((m) => ({
+                          role: m.sender === "user" ? "user" : "assistant",
+                          content: m.text,
+                        }));
+                        setActiveOperationalState(loaded.operationalState || null);
+                        setInspectedSandboxMsgId(null);
+                        setIsResumePanelOpen(false);
+                      } catch {
+                        notify.error("Falha ao carregar simulação selecionada.");
+                      }
+                    }}
+                    className="text-left p-2 rounded-lg border border-border/60 bg-background/60 hover:border-emerald-500/50 transition-colors cursor-pointer"
+                  >
+                    <div className="font-semibold text-foreground truncate">
+                      Simulação · {item.cartItemsCount || 0} item(ns) · {item.messageCount || 0} msgs
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate">
+                      {item.summary || item.clientSessionId}
+                    </div>
+                  </button>
+                ))}
+                {resumableSessions.storeConversations.map((conv) => (
+                  <button
+                    key={String(conv.conversationId)}
+                    type="button"
+                    data-testid={`resume-whatsapp-${conv.conversationId}`}
+                    onClick={async () => {
+                      if (typeof apiService.loadSandboxSession !== "function") return;
+                      try {
+                        const loaded = await apiService.loadSandboxSession({
+                          conversationId: conv.conversationId,
+                          storeId: previewAgent?.storeId ? String(previewAgent.storeId) : undefined,
+                          agentKey: previewAgent?.key,
+                          agentName: previewAgent?.name,
+                        });
+                        sandboxClientSessionIdRef.current = loaded.clientSessionId;
+                        const mappedMsgs: SandboxChatMessage[] = (loaded.messages || []).map((m: any, idx: number) => ({
+                          id: String(m.id || `conv_${idx}_${Date.now()}`),
+                          sender: m.role === "assistant" || m.sender === "agent" ? "agent" : "user",
+                          text: String(m.content || m.text || ""),
+                          cleanText: String(m.content || m.text || ""),
+                          timestamp: m.timestamp ? new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+                          operationalReasoning: m.operationalReasoning || null,
+                        }));
+                        setSandboxMessages(mappedMsgs);
+                        sandboxHistoryBaseRef.current = mappedMsgs.map((m) => ({
+                          role: m.sender === "user" ? "user" : "assistant",
+                          content: m.text,
+                        }));
+                        setActiveOperationalState(loaded.operationalState || null);
+                        setInspectedSandboxMsgId(null);
+                        setIsResumePanelOpen(false);
+                      } catch {
+                        notify.error("Falha ao clonar conversa para o sandbox.");
+                      }
+                    }}
+                    className="text-left p-2 rounded-lg border border-border/60 bg-background/60 hover:border-cyan-500/50 transition-colors cursor-pointer"
+                  >
+                    <div className="font-semibold text-foreground truncate">
+                      WhatsApp: {conv.name || conv.phone}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate">
+                      {conv.lastMessage || conv.funnelStage}
+                    </div>
+                  </button>
+                ))}
+                {resumableSessions.sandboxSessions.length === 0 && resumableSessions.storeConversations.length === 0 && (
+                  <div className="col-span-full text-muted-foreground py-1">
+                    Nenhuma simulação anterior ou conversa encontrada para esta loja.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Operational Memory Bar */}
+        {activeOperationalState && (
+          <div
+            data-testid="sandbox-operational-state-bar"
+            className="p-2 rounded-xl border border-cyan-500/30 bg-cyan-500/5 flex flex-wrap items-center gap-2 text-[10px] font-mono"
+          >
+            <span className="font-bold text-cyan-300">
+              🏪 {activeOperationalState.storeName || previewStore?.name || "Loja isolada"}
+            </span>
+            <span className="text-foreground bg-background/60 px-2 py-0.5 rounded-md border border-border/50">
+              🛒 Carrinho:{" "}
+              {Array.isArray(activeOperationalState.cartItems) && activeOperationalState.cartItems.length > 0
+                ? activeOperationalState.cartItems.map((i: any) => `${i.quantity}x ${i.name}`).join(" + ")
+                : "vazio"}
+            </span>
+            {Number(activeOperationalState.totals?.orderTotalCents || 0) > 0 && (
+              <span className="text-emerald-300 font-bold bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/30">
+                💰 Total: R$ {(Number(activeOperationalState.totals.orderTotalCents) / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            )}
+            {activeOperationalState.delivery?.mode && (
+              <span className="text-sky-300 bg-sky-500/10 px-2 py-0.5 rounded-md">
+                🚚 {activeOperationalState.delivery.mode === "pickup" ? "Retirada" : "Entrega"}
+                {activeOperationalState.delivery.cep ? ` (${activeOperationalState.delivery.cep})` : ""}
+              </span>
+            )}
+            {Array.isArray(activeOperationalState.pendingQuestions) && activeOperationalState.pendingQuestions.length > 0 && (
+              <span className="text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-md">
+                ⏳ Pendente: {activeOperationalState.pendingQuestions[0]?.topic || activeOperationalState.pendingQuestions[0]}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Missing API Platform Key Warning */}
         {!hasApiPlatformKey && (
@@ -4222,11 +4449,23 @@ export default function AttendantsPage() {
                   </p>
                 </div>
               )}
-              {sandboxMessages.map((msg) => (
+              {sandboxMessages.map((msg) => {
+                const isInspectable = Boolean(msg.operationalReasoning);
+                const isInspected = isInspectable && inspectedSandboxMsgId === msg.id;
+                const reasoning = msg.operationalReasoning;
+                return (
                 <div
                   key={msg.id}
+                  onClick={() => {
+                    if (isInspectable) {
+                      setInspectedSandboxMsgId((prev) => (prev === msg.id ? null : msg.id));
+                    }
+                  }}
+                  data-testid={msg.sender === "agent" ? "sandbox-agent-message" : "sandbox-user-message"}
                   className={cn(
                     "max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-xs transition-all",
+                    isInspectable && "cursor-pointer hover:ring-1 hover:ring-cyan-400/50",
+                    isInspected && "ring-2 ring-cyan-400/70",
                     msg.sender === "user"
                       ? "ml-auto bg-emerald-600 text-white rounded-br-xs"
                       : msg.requiresApiKey
@@ -4403,10 +4642,118 @@ export default function AttendantsPage() {
                           🎵 Resposta Rápida: {msg.quickReplyTitle}
                         </span>
                       )}
+                      {isInspectable && (
+                        <button
+                          type="button"
+                          data-testid="sandbox-inspect-toggle"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInspectedSandboxMsgId((prev) => (prev === msg.id ? null : msg.id));
+                          }}
+                          className="ml-auto text-cyan-300 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 px-2 py-0.5 rounded-md cursor-pointer"
+                        >
+                          {isInspected ? "Ocultar raciocínio" : "🔍 Inspecionar raciocínio"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {isInspected && reasoning && (
+                    <div
+                      data-testid="sandbox-reasoning-inspector"
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-2.5 rounded-xl border border-cyan-500/40 bg-slate-950/85 p-3 text-[11px] text-slate-200 space-y-2 font-sans"
+                    >
+                      <div className="flex items-center justify-between border-b border-cyan-500/25 pb-1.5">
+                        <span className="font-bold text-cyan-300">
+                          Modo de Inspeção do Raciocínio Operacional
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {reasoning.retrievedContext?.storeName || "Loja"} · {reasoning.executionTelemetry?.model || "auto"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5">
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">1. O que o cliente escreveu</div>
+                          <div className="text-slate-300 mt-0.5">{reasoning.clientWrote}</div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">2. O que a {previewAgent?.name || "Camila"} entendeu</div>
+                          <div className="text-slate-300 mt-0.5 space-y-0.5">
+                            <div>
+                              Operação: <strong>{reasoning.understood?.operationLabel}</strong> ({reasoning.understood?.intent})
+                            </div>
+                            <div>
+                              Produtos: {reasoning.understood?.recognizedProducts?.length ? reasoning.understood.recognizedProducts.join(", ") : "Nenhum item novo citado"}
+                            </div>
+                            <div>
+                              Quantidades:{" "}
+                              {reasoning.understood?.recognizedQuantities?.length
+                                ? reasoning.understood.recognizedQuantities.map((q) => `${q.quantity} ${q.unitLabel} de ${q.name}`).join("; ")
+                                : "Sem alteração numérica"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">3. Contexto anterior recuperado</div>
+                          <div className="text-slate-300 mt-0.5 space-y-0.5">
+                            <div>Loja vinculada: {reasoning.retrievedContext?.storeName || "Padrão"}</div>
+                            <div>
+                              Carrinho anterior:{" "}
+                              {reasoning.retrievedContext?.priorCartItems?.length
+                                ? reasoning.retrievedContext.priorCartItems.map((i) => `${i.quantity}x ${i.name} (${i.lineTotal})`).join(", ")
+                                : "Vazio"}
+                            </div>
+                            {reasoning.retrievedContext?.rollingSummary && (
+                              <div className="text-slate-400">{reasoning.retrievedContext.rollingSummary}</div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">4. Informação adicionada ou alterada</div>
+                          <div className="text-slate-300 mt-0.5 space-y-0.5">
+                            <div>
+                              Adicionados: {reasoning.stateDelta?.addedItems?.length ? reasoning.stateDelta.addedItems.join(", ") : "—"} | Alterados: {reasoning.stateDelta?.updatedItems?.length ? reasoning.stateDelta.updatedItems.join(", ") : "—"}
+                            </div>
+                            <div>
+                              Mantidos: {reasoning.stateDelta?.keptItems?.length ? reasoning.stateDelta.keptItems.join(", ") : "—"} | Removidos: {reasoning.stateDelta?.removedItems?.length ? reasoning.stateDelta.removedItems.join(", ") : "—"}
+                            </div>
+                            <div>
+                              Estado atualizado: {reasoning.stateDelta?.updatedState?.cartItems?.length ? reasoning.stateDelta.updatedState.cartItems.map((i: any) => `${i.quantity}x ${i.name} (${i.lineTotal})`).join(" + ") : "Vazio"} ({reasoning.stateDelta?.updatedState?.orderTotalFormatted || "R$ 0,00"})
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">5. Ferramenta chamada & Telemetria API Platform</div>
+                          <div className="text-slate-300 mt-0.5">
+                            Ferramentas: {reasoning.toolsCalled?.length ? reasoning.toolsCalled.join(" -> ") : "Pipeline padrão"}
+                          </div>
+                          <div className="text-slate-400 font-mono text-[10px] mt-0.5">
+                            Modelo: {reasoning.executionTelemetry?.model} · Tokens: {reasoning.executionTelemetry?.totalTokens ?? 0} · Latência: {reasoning.executionTelemetry?.latencyMs ?? 0}ms
+                          </div>
+                        </div>
+
+                        <div className="p-2 rounded-lg bg-slate-900/70 border border-slate-800">
+                          <div className="font-semibold text-cyan-200">6. Validação que autorizou ou impediu a resposta</div>
+                          <div className={cn("font-semibold mt-0.5", reasoning.validation?.authorized ? "text-emerald-300" : "text-red-300")}>
+                            {reasoning.validation?.statusLabel}
+                          </div>
+                          <div className="text-slate-300 mt-0.5">{reasoning.validation?.reason}</div>
+                          {reasoning.validation?.escalationReason && (
+                            <div className="text-red-300 mt-0.5">Motivo de escalação: {reasoning.validation.escalationReason}</div>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
               {isTestingAgent && cadenceHoldState ? (
                 <div
                   data-testid="sandbox-cadence-countdown"
@@ -4452,7 +4799,7 @@ export default function AttendantsPage() {
                   </div>
                   <span className="font-medium text-emerald-300">
                     {pendingSandboxCount > 1
-                      ? `${previewAgent.name} agrupando ${pendingSandboxCount} mensagens para resposta única`
+                      ? `${previewAgent.name} agrupando e recompilando ${pendingSandboxCount} mensagens para resposta única`
                       : `${previewAgent.name} está digitando`}...
                   </span>
                   <Badge variant="outline" className="text-[10px] font-mono border-emerald-500/40 text-emerald-400 bg-emerald-500/10 px-1.5 py-0">

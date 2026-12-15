@@ -423,6 +423,60 @@ export interface AIMetricsResponse {
   avgLatencyMs?: number | null;
 }
 
+export interface OperationalReasoningPayload {
+  clientWrote: string;
+  understood: {
+    operation: string;
+    operationLabel: string;
+    intent: string;
+    recognizedProducts: string[];
+    recognizedQuantities: Array<{ name: string; quantity: number; unitLabel: string; hasExplicitQuantity?: boolean }>;
+    explicitHumanRequest?: boolean;
+  };
+  retrievedContext: {
+    storeId: string | null;
+    storeName: string;
+    agentKey: string | null;
+    agentName: string;
+    priorCartItems: Array<{ name: string; quantity: number; lineTotal: string }>;
+    delivery: Record<string, any>;
+    payment: Record<string, any>;
+    pendingQuestions: any[];
+    rollingSummary: string;
+  };
+  stateDelta: {
+    previousState: any;
+    updatedState: any;
+    addedItems: string[];
+    updatedItems: string[];
+    removedItems: string[];
+    keptItems: string[];
+    resolvedPendingQuestions?: string[];
+  };
+  toolsCalled: string[];
+  executionTelemetry: {
+    provider: string;
+    model: string;
+    modelsUsed?: string[];
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+    latencyMs?: number;
+  };
+  validation: {
+    authorized: boolean;
+    statusLabel: string;
+    reason: string;
+    escalationTriggered: boolean;
+    escalationReason?: string | null;
+    requiresPriceValidation?: boolean;
+    quoteDefinitive?: boolean;
+    loopSanitized?: boolean;
+    rulesApplied?: string[];
+  };
+  activeCartSummary?: string[];
+}
+
 export interface AIConnectionTestResult {
   analysis?: { funnel_stage?: string; tags_to_add?: string[]; address?: string; phone?: string; coordinates?: { lat: number; lng: number }; [key: string]: unknown };
   ok: boolean;
@@ -453,6 +507,9 @@ export interface AIConnectionTestResult {
   estimatedCostUsd?: number;
   fallbackActivated?: boolean;
   parameterWarnings?: string[];
+  storeId?: string | null;
+  operationalState?: any;
+  operationalReasoning?: OperationalReasoningPayload | null;
   effectiveConfig?: {
     personalityId?: string;
     objectiveId?: string;
@@ -2207,6 +2264,7 @@ export const apiService = {
       timeoutMs?: number;
       targetMaxLatencyMs?: number;
       clientSessionId?: string;
+      storeId?: string;
     }) => {
       if ((apiService as any)._activeTestController) {
         (apiService as any)._activeTestController.abort();
@@ -2225,6 +2283,34 @@ export const apiService = {
         }
       });
     },
+
+  listSandboxSessions: (params?: { storeId?: string; sessionId?: string; agentKey?: string }) =>
+    request<{ success: boolean; sandboxSessions: any[]; storeConversations: any[] }>({
+      endpoint: "/ai/test/sessions",
+      method: "GET",
+      params,
+    }),
+
+  resetSandboxSession: (payload: { clientSessionId: string; storeId?: string; sessionId?: string }) =>
+    request<{ success: boolean; newClientSessionId: string }>({
+      endpoint: "/ai/test/sessions/reset",
+      method: "POST",
+      body: payload,
+    }),
+
+  loadSandboxSession: (payload: {
+    clientSessionId?: string;
+    conversationId?: string | number;
+    storeId?: string;
+    sessionId?: string;
+    agentKey?: string;
+    agentName?: string;
+  }) =>
+    request<{ success: boolean; clientSessionId: string; sessionId: string; messages: any[]; operationalState: any }>({
+      endpoint: "/ai/test/sessions/load",
+      method: "POST",
+      body: payload,
+    }),
 
   compareAgentBehaviors: (payload: {
     message: string;

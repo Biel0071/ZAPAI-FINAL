@@ -65,6 +65,12 @@ function getHistorySignals(conversationHistory = []) {
   );
 }
 
+function isExplicitHumanRequest(normalizedMessage = '') {
+  const clean = normalizeText(normalizedMessage);
+  if (!clean) return false;
+  return /\b(?:atendente\s+humano|falar\s+com\s+(?:um\s+)?(?:atendente|humano|vendedor|pessoa|gerente)|passa(?:r)?\s+p(?:ara|ro)\s+(?:um\s+)?(?:humano|atendente|vendedor)|quero\s+(?:atendimento\s+)?humano)\b/i.test(clean);
+}
+
 function isNonsenseOrOutOfContext(message) {
   if (!message || typeof message !== 'string') return true;
   const trimmed = message.trim();
@@ -77,20 +83,7 @@ function isNonsenseOrOutOfContext(message) {
   if (/(.)\1{4,}/.test(trimmed)) return true;
   if (/\b(asdf|qwer|zxcv|hjkl|poiuy|mnbvc)\w*/i.test(trimmed)) return true;
 
-  // Very short single token without common intent
-  const words = trimmed.split(/\s+/).filter(Boolean);
-  if (words.length === 1) {
-    const w = words[0].toLowerCase();
-    const commonValid = [
-      'oi', 'ola', 'olá', 'bom', 'boa', 'dia', 'tarde', 'noite',
-      'sim', 'nao', 'não', 'ok', 'blz', 'quanto', 'preco', 'preço',
-      'valor', 'tijolo', 'cimento', 'churrasqueira', 'areia', 'brita',
-      'telha', 'frete', 'entrega', 'pix', 'cartao', 'cartão', 'obrigado',
-      'obg', 'valeu', 'foto', 'fotos', 'catalogo', 'catálogo'
-    ];
-    if (w.length <= 2 && !commonValid.includes(w) && !/^\d+$/.test(w)) return true;
-  }
-
+  // Allow short valid tokens (sizes P/M/G/GG, numbers, short confirmations) — never mark them out of context
   return false;
 }
 
@@ -106,6 +99,15 @@ function analyzeLeadIntent(message, conversationHistory = []) {
   }
 
   const normalizedMessage = normalizeText(message);
+  if (isExplicitHumanRequest(normalizedMessage)) {
+    return {
+      confidence: 0.99,
+      intent: 'human_request',
+      lead_temperature: 'warm',
+      next_action: 'handover_human',
+      explicitHumanRequest: true,
+    };
+  }
   const historySignals = getHistorySignals(conversationHistory);
 
   const quantityIntent = /\b(quero|preciso|separa|reserve|manda)\s+(?:de\s+)?\d+\b/.test(normalizedMessage);

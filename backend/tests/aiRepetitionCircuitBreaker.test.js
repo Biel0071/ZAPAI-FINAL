@@ -271,7 +271,7 @@ test('aiReplyGuard: permits circuit breaker handoff even when conversation AI to
   const permission = await getAutomatedReplyPermission(handoffItem, {
     isAIEnabled: () => true,
     getAutomationScope: async () => ({ mode: 'all', sessionId: null, phones: [] }),
-    sessionManager: { getSession: () => null },
+    sessionManager: { getSession: () => ({ sock: {}, status: 'connected', companyId: 'default' }) },
     conversationRepository: {
       getConversationById: async () => ({ aiEnabled: false, companyId: 'default', sessionId: 'main' }),
       getConversationByPhone: async () => null,
@@ -296,7 +296,7 @@ test('aiReplyGuard: blocks regular AI reply when conversation AI toggle is off',
   const permission = await getAutomatedReplyPermission(regularAiItem, {
     isAIEnabled: () => true,
     getAutomationScope: async () => ({ mode: 'all', sessionId: null, phones: [] }),
-    sessionManager: { getSession: () => null },
+    sessionManager: { getSession: () => ({ sock: {}, status: 'connected', companyId: 'default' }) },
     conversationRepository: {
       getConversationById: async () => ({ aiEnabled: false, companyId: 'default', sessionId: 'main' }),
       getConversationByPhone: async () => null,

@@ -490,7 +490,7 @@ function calculateTextSimilarity(textA = '', textB = '') {
 /**
  * Checks if a candidate sentence is substantially similar to any sentence previously sent by the bot
  */
-function isSentenceRepeated(sentence = '', recentBotReplies = [], threshold = 0.88) {
+function isSentenceRepeated(sentence = '', recentBotReplies = [], threshold = 0.82) {
   if (!sentence || typeof sentence !== 'string') return false;
   const normS = normalizeTextForComparison(sentence);
   if (normS.length < 15) return false;
@@ -678,7 +678,17 @@ function detectDeliriumOrUnknownAnswer({
   customerMessage = '',
   validationIssues = [],
   catalogAnalysis = null,
+  explicitHumanRequest = false,
 } = {}) {
+  if (explicitHumanRequest) {
+    return {
+      isDelirium: false,
+      isUnknownAnswer: false,
+      shouldHandoff: true,
+      reason: 'customer_requested_human',
+      detail: 'Cliente solicitou explicitamente falar com um atendente humano.',
+    };
+  }
   if (!candidateReply || typeof candidateReply !== 'string') {
     return { isDelirium: false, isUnknownAnswer: false, shouldHandoff: false };
   }
@@ -747,6 +757,7 @@ function detectDeliriumOrUnknownAnswer({
   // 5. Uncataloged item quote protection (prevents AI from guessing prices for missing items)
   if (
     catalogAnalysis?.isUnknownCatalogRequest &&
+    !catalogAnalysis?.isInformationalQuery &&
     (!Array.isArray(catalogAnalysis.matchedItems) || catalogAnalysis.matchedItems.length === 0) &&
     (!Array.isArray(catalogAnalysis.ambiguousMatches) || catalogAnalysis.ambiguousMatches.length === 0)
   ) {
@@ -762,8 +773,9 @@ function detectDeliriumOrUnknownAnswer({
     };
   }
 
-  // 6. Unknown answer patterns (skip false pause when customer asked for site/instagram and official channel was provided)
-  if (!isChannelOrStoreInfoWithOfficialAnswer(customerMessage, clean)) {
+  // 6. Unknown answer patterns (skip false pause for store channel queries or clarifying customer questions)
+  const isAskingCustomerDetails = /\?/.test(clean) && /\b(cep|endere[cç]o|bairro|cidade|furos|medida|tamanho|modelo|op[cç][aã]o|quantidade|entrega|retirada)\b/i.test(clean);
+  if (!isChannelOrStoreInfoWithOfficialAnswer(customerMessage, clean) && !isAskingCustomerDetails) {
     for (const pattern of UNKNOWN_ANSWER_PATTERNS) {
       if (pattern.test(clean)) {
         return {
@@ -795,6 +807,8 @@ function evaluateCandidateReply({
   knownPreferences = {},
   validationIssues = [],
   catalogAnalysis = null,
+  explicitHumanRequest = false,
+  allowLoopRecovery = false,
 } = {}) {
   const isHandoffText = (txt) => {
     if (!txt || typeof txt !== 'string') return false;
@@ -827,6 +841,7 @@ function evaluateCandidateReply({
     customerMessage,
     validationIssues,
     catalogAnalysis,
+    explicitHumanRequest,
   });
 
   if (deliriumCheck.shouldHandoff) {
@@ -852,6 +867,20 @@ function evaluateCandidateReply({
   });
 
   if (loopCheck.loopDetected) {
+    if (allowLoopRecovery) {
+      const recovered = sanitizeAndVaryBotReply(candidateReply, [], { knownPreferences }) || candidateReply.trim();
+      return {
+        valid: true,
+        sanitizedReply: recovered,
+        circuitBreakerTriggered: false,
+        circuitBreakerReason: null,
+        loopSanitized: true,
+        loopReason: loopCheck.reason,
+        handoffReply: null,
+        tagsToAdd: [],
+        action: 'send',
+      };
+    }
     return {
       valid: false,
       sanitizedReply: '',
@@ -868,6 +897,20 @@ function evaluateCandidateReply({
 
   // If sanitized reply became empty or stripped down to nothing (< 8 chars)
   if (!sanitized || sanitized.length < 8) {
+    if (allowLoopRecovery) {
+      const fallbackClean = candidateReply.trim();
+      return {
+        valid: true,
+        sanitizedReply: fallbackClean,
+        circuitBreakerTriggered: false,
+        circuitBreakerReason: null,
+        loopSanitized: true,
+        loopReason: 'repetition_exhaustion',
+        handoffReply: null,
+        tagsToAdd: [],
+        action: 'send',
+      };
+    }
     return {
       valid: false,
       sanitizedReply: '',

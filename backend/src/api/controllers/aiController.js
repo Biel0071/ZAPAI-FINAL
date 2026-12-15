@@ -295,9 +295,10 @@ async function testReply(req, res) {
       }
     }
 
-    if (req.body?.sessionId) {
+    const rawSessionId = req.body?.sessionId ? String(req.body.sessionId).trim() : null;
+    if (rawSessionId && !rawSessionId.startsWith('sandbox:')) {
       try {
-        await require("../../../services/aiMemoryEngine").assertSession(req.authTenantId, req.body.sessionId);
+        await require("../../../services/aiMemoryEngine").assertSession(req.authTenantId, rawSessionId);
       } catch (_) {}
     }
     const store = getStore(req);
@@ -313,10 +314,11 @@ async function testReply(req, res) {
     try {
       result = await testAIConnection({
         store,
+        storeId: req.body?.storeId || req.body?.agent?.storeId || null,
         companyId: req.authTenantId,
         userId,
         role,
-        sessionId: req.body?.sessionId,
+        sessionId: rawSessionId,
         providerId: req.body?.providerId,
         model: req.body?.model,
         routingMode: req.body?.routingMode || req.body?.agent?.routingMode,
@@ -1598,6 +1600,173 @@ async function getExecutiveInsights(req, res) {
   }
 }
 
+async function listTestSessions(req, res) {
+  try {
+    const companyId = req.authTenantId || 'default';
+    const conversationMemoryEngine = require('../../../services/conversationMemoryEngine');
+    const data = await conversationMemoryEngine.listResumableConversationsForSandbox({
+      companyId,
+      storeId: req.query?.storeId || null,
+      sessionId: req.query?.sessionId || null,
+      agentKey: req.query?.agentKey || null,
+    });
+    return res.status(200).json({ success: true, ...data });
+  } catch (error) {
+    console.error('[AI_CTRL] listTestSessions error:', error);
+    return res.status(500).json({ success: false, error: error.message || 'Erro ao listar simulações e conversas' });
+  }
+}
+
+async function resetTestSession(req, res) {
+  try {
+    const companyId = req.authTenantId || 'default';
+    const clientSessionId = String(req.body?.clientSessionId || '').trim();
+    const storeId = req.body?.storeId ? String(req.body.storeId).trim() : null;
+    const sessionId = req.body?.sessionId || (storeId ? `sandbox:${storeId}` : null);
+
+    if (clientSessionId) {
+      const conversationMemoryEngine = require('../../../services/conversationMemoryEngine');
+      await conversationMemoryEngine.resetOperationalConversationState({
+        companyId,
+        sessionId,
+        contactId: clientSessionId,
+      });
+    }
+    try {
+      require('../../../services/ai.service').clearResponseCache();
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      newClientSessionId: `sandbox_${Date.now()}`,
+    });
+  } catch (error) {
+    console.error('[AI_CTRL] resetTestSession error:', error);
+    return res.status(500).json({ success: false, error: error.message || 'Erro ao reiniciar simulação' });
+  }
+}
+
+async function loadTestSession(req, res) {
+  try {
+    const companyId = req.authTenantId || 'default';
+    const { query } = require('../../infrastructure/config/database');
+    const conversationMemoryEngine = require('../../../services/conversationMemoryEngine');
+    const storeId = req.body?.storeId ? String(req.body.storeId).trim() : null;
+    const agentKey = req.body?.agentKey ? String(req.body.agentKey).trim() : null;
+    const agentName = req.body?.agentName ? String(req.body.agentName).trim() : null;
+    const requestedConversationId = req.body?.conversationId ? String(req.body.conversationId).trim() : null;
+    const requestedClientSessionId = req.body?.clientSessionId ? String(req.body.clientSessionId).trim() : null;
+
+    if (requestedConversationId) {
+      const convRes = await query(
+        `SELECT c.id, c.session_id, l.name, l.phone
+         FROM conversations c
+         LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
+         WHERE c.company_id = $1 AND c.id::text = $2
+         LIMIT 1`,
+        [companyId, requestedConversationId]
+      );
+      const conv = convRes.rows[0];
+      if (!conv) {
+        return res.status(404).json({ success: false, error: 'Conversa não encontrada para esta empresa.' });
+      }
+
+      const msgsRes = await query(
+        `SELECT id, text, from_me, type, media_url, timestamp, analysis_json
+         FROM messages
+         WHERE company_id = $1 AND conversation_id::text = $2
+         ORDER BY timestamp DESC
+         LIMIT 24`,
+        [companyId, requestedConversationId]
+      );
+      const chronMessages = (msgsRes.rows || [])
+        .reverse()
+        .map((m) => ({
+          id: String(m.id || `${Date.now()}_${Math.random()}`),
+          role: m.from_me ? 'assistant' : 'user',
+          sender: m.from_me ? 'agent' : 'user',
+          content: String(m.text || ''),
+          timestamp: m.timestamp ? new Date(m.timestamp).toISOString() : null,
+          operationalReasoning: m.analysis_json?.operationalReasoning || null,
+        }))
+        .filter((m) => m.content.trim().length > 0);
+
+      const priorState = await conversationMemoryEngine.loadOperationalConversationState({
+        companyId,
+        storeId,
+        sessionId: conv.session_id || (storeId ? `sandbox:${storeId}` : 'main'),
+        contactId: String(conv.phone || conv.id),
+        phone: conv.phone || '',
+        customerName: conv.name || 'Cliente',
+        agentKey,
+        agentName,
+      });
+
+      const targetClientSessionId = `sandbox_resume_${conv.id}_${Date.now()}`;
+      const targetSandboxSession = storeId ? `sandbox:${storeId}` : 'sandbox:default';
+      const clonedState = {
+        ...priorState,
+        companyId,
+        sessionId: targetSandboxSession,
+        storeId: storeId || priorState?.storeId || null,
+        agentKey: agentKey || priorState?.agentKey || null,
+        agentName: agentName || priorState?.agentName || null,
+        customer: {
+          contactId: targetClientSessionId,
+          phone: targetClientSessionId,
+          name: conv.name || priorState?.customer?.name || 'Cliente (Simulação)',
+        },
+      };
+      await conversationMemoryEngine.saveOperationalConversationState({
+        companyId,
+        storeId: storeId || priorState?.storeId || null,
+        sessionId: targetSandboxSession,
+        contactId: targetClientSessionId,
+        state: clonedState,
+        messages: chronMessages,
+      });
+
+      return res.status(200).json({
+        success: true,
+        clientSessionId: targetClientSessionId,
+        sessionId: targetSandboxSession,
+        messages: chronMessages,
+        operationalState: clonedState,
+      });
+    }
+
+    if (requestedClientSessionId) {
+      const targetScope = storeId ? `sandbox:${storeId}` : null;
+      const memRes = await query(
+        `SELECT session_id, messages, metrics
+         FROM ai_conversation_memory
+         WHERE company_id = $1 AND contact_id = $2 AND ($3::text IS NULL OR session_id = $3)
+         ORDER BY updated_at DESC NULLS LAST
+         LIMIT 1`,
+        [companyId, requestedClientSessionId, targetScope]
+      );
+      const row = memRes.rows[0];
+      if (!row) {
+        return res.status(404).json({ success: false, error: 'Simulação salva não encontrada.' });
+      }
+      const messages = Array.isArray(row.messages) ? row.messages : [];
+      const operationalState = row.metrics?.operationalState || null;
+      return res.status(200).json({
+        success: true,
+        clientSessionId: requestedClientSessionId,
+        sessionId: row.session_id,
+        messages,
+        operationalState,
+      });
+    }
+
+    return res.status(400).json({ success: false, error: 'Informe clientSessionId ou conversationId para carregar.' });
+  } catch (error) {
+    console.error('[AI_CTRL] loadTestSession error:', error);
+    return res.status(500).json({ success: false, error: error.message || 'Erro ao carregar conversa no sandbox' });
+  }
+}
+
 module.exports = {
   evolveAgent,
   getAgentLearning,
@@ -1655,6 +1824,9 @@ module.exports = {
   getZaiUsage,
   rechargeZaiUsage,
   testReply,
+  listTestSessions,
+  resetTestSession,
+  loadTestSession,
   compareBehaviorReplies,
   testProviders,
   getProviderModels,
