@@ -23,6 +23,54 @@ const messageAckPipeline = require('../../messageAckPipeline');
 if (!global.systemSentMessageIds) {
   global.systemSentMessageIds = new Set();
 }
+if (!global.inFlightSystemOutbounds) {
+  global.inFlightSystemOutbounds = new Map();
+}
+
+function pruneExpiredInFlightOutbounds(now = Date.now()) {
+  if (!global.inFlightSystemOutbounds) return;
+  for (const [k, exp] of global.inFlightSystemOutbounds.entries()) {
+    if (exp <= now) {
+      global.inFlightSystemOutbounds.delete(k);
+    }
+  }
+}
+
+function markPendingSystemOutbound(jid, phone = '', ttlMs = 25000) {
+  if (!global.inFlightSystemOutbounds) {
+    global.inFlightSystemOutbounds = new Map();
+  }
+  const now = Date.now();
+  pruneExpiredInFlightOutbounds(now);
+  const expiresAt = now + Math.max(2000, Number(ttlMs) || 25000);
+  const candidates = new Set();
+  const cleanJid = String(jid || '').trim();
+  if (cleanJid) {
+    candidates.add(cleanJid);
+    candidates.add(cleanJid.split('@')[0].split(':')[0]);
+  }
+  const cleanPhone = String(phone || '').trim();
+  if (cleanPhone) {
+    candidates.add(cleanPhone);
+    const digits = cleanPhone.split('@')[0].split(':')[0].replace(/\D/g, '');
+    if (digits) candidates.add(digits);
+  }
+  for (const key of candidates) {
+    if (key) {
+      global.inFlightSystemOutbounds.set(key, expiresAt);
+    }
+  }
+}
+
+function isPendingSystemOutbound(remoteJid = '') {
+  if (!global.inFlightSystemOutbounds || !remoteJid) return false;
+  const now = Date.now();
+  pruneExpiredInFlightOutbounds(now);
+  const raw = String(remoteJid || '').trim();
+  const bare = raw.split('@')[0].split(':')[0];
+  const exp = global.inFlightSystemOutbounds.get(raw) ?? global.inFlightSystemOutbounds.get(bare);
+  return typeof exp === 'number' && exp > now;
+}
 
 function registerSystemOutbound(sendResult, jid, phone) {
   if (!sendResult?.key?.id) return;
@@ -269,6 +317,7 @@ async function sendMessage(sock, phone, text, options = {}) {
   await checkBeforeSend(beforeSend);
 
   try {
+    markPendingSystemOutbound(jid, phone);
     console.log(`[WHATSAPP-SEND] transport_call kind=text jid=${jid}`);
     const result = await sendWithRetry(
       () => sock.sendMessage(jid, { text }, transportOptions),
@@ -299,6 +348,7 @@ async function sendImage(sock, phone, imagePath, caption = '', options = {}) {
   await checkBeforeSend(options.beforeSend);
 
   try {
+    markPendingSystemOutbound(jid, phone);
     const result = await sendWithRetry(
       () =>
         sock.sendMessage(jid, {
@@ -330,6 +380,7 @@ async function sendVideo(sock, phone, videoPath, caption = '', options = {}) {
   await checkBeforeSend(options.beforeSend);
 
   try {
+    markPendingSystemOutbound(jid, phone);
     const result = await sendWithRetry(
       () =>
         sock.sendMessage(jid, {
@@ -380,6 +431,7 @@ async function sendAudio(sock, phone, audioPath, ptt = true, mimetype, options =
   }
 
   try {
+    markPendingSystemOutbound(jid, phone);
     const result = await sendWithRetry(
       () => sock.sendMessage(jid, messagePayload),
       1
@@ -408,6 +460,7 @@ async function sendDocument(sock, phone, docPath, fileName, mimetype, options = 
   await checkBeforeSend(options.beforeSend);
 
   try {
+    markPendingSystemOutbound(jid, phone);
     const result = await sendWithRetry(
       () =>
         sock.sendMessage(jid, {
@@ -441,6 +494,7 @@ async function sendSticker(sock, phone, stickerPath, options = {}) {
   await checkBeforeSend(options.beforeSend);
 
   try {
+    markPendingSystemOutbound(jid, phone);
     const result = await sendWithRetry(
       () =>
         sock.sendMessage(jid, {
@@ -519,6 +573,7 @@ async function sendMediaMessage(
           code: options?.code || prodId,
         };
 
+        markPendingSystemOutbound(resolvedJid, phone);
         const nativeRes = await baileysCommerceAdapter.sendProduct(sock, resolvedJid, productData, {
           caption: caption || undefined,
         });
@@ -551,7 +606,9 @@ async function sendMediaMessage(
 
 module.exports = {
   ensureSocket,
+  isPendingSystemOutbound,
   isWhatsAppConnected,
+  markPendingSystemOutbound,
   resolveRegisteredJid,
   sendAudio,
   sendDocument,

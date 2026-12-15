@@ -269,3 +269,13 @@ test('sessionManager.disposeSession preserves automation_paused on reconnect and
     sessionRegistry.removeSession = origRemoveSession;
   }
 });
+
+test('senders.markPendingSystemOutbound matches @lid and phone echoes prior to sock.sendMessage completion', () => {
+  const { markPendingSystemOutbound, isPendingSystemOutbound } = require('../services/whatsapp/outbound/senders');
+  markPendingSystemOutbound('150491594006619@lid', '554191275414', 15000);
+
+  assert.equal(isPendingSystemOutbound('150491594006619@lid'), true);
+  assert.equal(isPendingSystemOutbound('150491594006619:2@lid'), true);
+  assert.equal(isPendingSystemOutbound('554191275414@s.whatsapp.net'), true);
+  assert.equal(isPendingSystemOutbound('999999999999@lid'), false);
+});

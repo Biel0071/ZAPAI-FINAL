@@ -1258,9 +1258,12 @@ async function compareAgentBehaviors({ store, companyId, userId, role, sessionId
 
 async function processAI({ contact, history, message, store, agentName, companyId }) {
   const startedAt = Date.now();
-  if (!store || !store.aiConfig) {
+  if (!store || store.aiConfig === false) {
     console.warn('[AI SERVICE] No store or aiConfig available');
     return null;
+  }
+  if (!store.aiConfig || typeof store.aiConfig !== 'object') {
+    store = { ...store, aiConfig: { memorySettings: { enabled: true } } };
   }
 
   const resolvedCompanyId = companyId || store?.activeCompanyId || 'default';
@@ -1576,7 +1579,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       { role: 'user', content: message },
     ];
 
-    const maxTokens = compiledAgentBehavior.maxTokens || Number(store.aiConfig.advancedAISettings?.maxTokens) || 600;
+    const maxTokens = compiledAgentBehavior.maxTokens || Number(store?.aiConfig?.advancedAISettings?.maxTokens) || 600;
     const temperature = compiledAgentBehavior.temperature !== null
       ? compiledAgentBehavior.temperature
       : (typeof resolvedAgent?.temperature === 'number' ? resolvedAgent.temperature : 0.7);

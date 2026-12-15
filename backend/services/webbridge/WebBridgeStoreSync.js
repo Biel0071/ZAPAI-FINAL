@@ -79,11 +79,26 @@ class WebBridgeStoreSync {
   async handleIncomingWebMessage(msg, sessionId, companyId) {
     if (!msg || !msg.remoteJid) return;
 
+    const { isPendingSystemOutbound } = require('../whatsapp/outbound/senders');
+    if (msg.fromMe && ((msg.id && global.systemSentMessageIds?.has(msg.id)) || isPendingSystemOutbound(msg.remoteJid))) {
+      return;
+    }
+
     const dedupeKey = `webbridge:${sessionId}:${msg.id}`;
     if (messageDedupeService.isDuplicate(dedupeKey)) return;
     messageDedupeService.markProcessed(dedupeKey);
 
-    const cleanPhone = msg.senderPhone || msg.remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
+    let cleanPhone = msg.senderPhone || msg.remoteJid.replace(/@.*$/, '').replace(/\D/g, '');
+    if (String(msg.remoteJid).endsWith('@lid') && !msg.senderPhone) {
+      const mapped = await require('../whatsapp/shared/lidMapper')
+        .getPhoneForLid(msg.remoteJid.split('@')[0])
+        .catch(() => null);
+      if (mapped) {
+        cleanPhone = String(mapped).replace(/\D/g, '');
+      } else if (msg.fromMe) {
+        return;
+      }
+    }
     if (!cleanPhone) return;
 
     // 1. Garante ou atualiza a conversa no PostgreSQL

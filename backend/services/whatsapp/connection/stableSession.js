@@ -83,7 +83,7 @@ const {
   safeUpdateSessionStatus,
 } = require('./persistence');
 const { logSessionEvent, pushConnectionLog } = require('./logger');
-const { sendMessage, sendAudio, sendMediaMessage } = require('../outbound/senders');
+const { isPendingSystemOutbound, sendMessage, sendAudio, sendMediaMessage } = require('../outbound/senders');
 const { shouldMarkWhatsappDevice } = require('../outbound/originPolicy');
 const quickReplyService = require('../../quickReplyService');
 const { saveMessage } = require('../chat/operations');
@@ -595,6 +595,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       store: {
         activeCompanyId: tenantId,
         activePrompt: session.activePrompt,
+        aiConfig: session?.aiConfig || { memorySettings: { enabled: true } },
         contact,
         isGroup: Boolean(chat?.isGroup),
         conversationSummary: fresh?.summary || chat?.summary || null,
@@ -901,12 +902,15 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
 
   const persisted = await enterpriseMessageService.persistInboundMessage({
     companyId,
+    externalMessageId: sent?.key?.id || null,
     fromMe: true,
     mediaPath,
     mediaType,
     mimeType,
     name: session?.phone || 'AI',
+    origin: 'ai',
     phone: normalizePhone(chatId),
+    sender: 'ai',
     sessionId: session?.sessionId || DEFAULT_SESSION,
     status: 'sent',
     text: responseText,
@@ -935,10 +939,6 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       });
       // Then register the DB mapping
       messageAckPipeline.registerDbMapping(sent.key.id, savedOutgoingMessage.id);
-      
-      // Update database asynchronously with the whatsapp ID so it's consistent
-      const messageRepository = require('../../../src/infrastructure/database/repositories/messageRepository');
-      messageRepository.update(savedOutgoingMessage.id, { whatsappMessageId: sent.key.id }).catch(() => {});
     } catch (err) {
       console.warn('[WHATSAPP_AI] Failed to register ACK mapping:', err?.message || err);
     }
@@ -2219,8 +2219,10 @@ async function createStableSession({
         // Transition state to SENT
         const existingAck = messageAckPipeline.getAckState(messageId);
         let dbId = existingAck?.dbMessageId;
+        const isInFlightSystem = typeof isPendingSystemOutbound === 'function' && isPendingSystemOutbound(remoteJid);
         const isSystemSent = Boolean(existingAck) || (global.systemSentMessageIds && global.systemSentMessageIds.has(messageId))
-          || require('../../outboundQueueService').wasSentBySystem?.(messageId) === true;
+          || require('../../outboundQueueService').wasSentBySystem?.(messageId) === true
+          || isInFlightSystem;
 
         if (!existingAck) {
           // Check if message was already created in DB by our API (e.g. before worker reload or concurrent thread)
@@ -2240,6 +2242,12 @@ async function createStableSession({
                 conversation: dbConversation,
               };
             } catch (_) {}
+          } else if (isSystemSent) {
+            // System outbound echo arrived (often on @lid JID) before persistInboundMessage/registerSystemOutbound completed.
+            if (messageId) {
+              global.systemSentMessageIds?.add(messageId);
+            }
+            isDuplicateOutgoing = true;
           } else {
             // If not in memory mapping and not in DB, save to DB
             try {
@@ -3447,6 +3455,8 @@ async function rewriteToSpokenTone(text, companyId) {
   }
 }
 
+const activeCatchupLocks = new Set();
+
 async function catchUpUnansweredConversations({
   companyId = 'default',
   sessionId = DEFAULT_SESSION,
@@ -3457,121 +3467,137 @@ async function catchUpUnansweredConversations({
 } = {}) {
   const cleanCompany = String(companyId || 'default').trim() || 'default';
   const cleanSessionId = normalizeSessionName(sessionId || DEFAULT_SESSION);
+  const lockKey = `${cleanCompany}:${cleanSessionId}`;
+  if (activeCatchupLocks.has(lockKey)) {
+    return { started: false, queued: 0, reason: 'catchup_already_running' };
+  }
+
   const session = activeSessions[cleanSessionId];
   if (!session || session.status !== 'connected' || !session.sock || session.automationPaused === true || session.systemConnected === false) {
     return { started: false, queued: 0, reason: session?.automationPaused ? 'session_automation_paused' : 'session_not_ready' };
   }
 
+  activeCatchupLocks.add(lockKey);
+  let candidates = [];
   const { pool } = require('../../../src/infrastructure/config/database');
   const safeHours = Math.max(1, Math.min(72, Number(maxAgeHours) || 14));
   const safeLimit = Math.max(1, Math.min(50, Number(limit) || 15));
   const safeStaggerMs = Math.max(5000, Number(staggerMs) || 14000);
 
-  const candidatesRes = await pool.query(
-    `SELECT c.id AS conversation_id,
-            COALESCE(c.remote_jid, CASE WHEN l.phone IS NOT NULL THEN l.phone || '@s.whatsapp.net' ELSE NULL END) AS chat_id,
-            l.phone,
-            l.name
-     FROM conversations c
-     LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
-     WHERE c.company_id = $1
-       AND c.session_id = $2
-       AND c.ai_enabled = true
-       AND c.status = 'open'
-       AND COALESCE(c.unread_count, 0) > 0
-       AND COALESCE(c.remote_jid, '') NOT LIKE '%@g.us'
-       AND c.last_message_at >= NOW() - ($3::text || ' hours')::interval
-       AND NOT EXISTS (
-         SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true
-       )
-       AND EXISTS (
-         SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = false
-       )
-     ORDER BY c.last_message_at ASC
-     LIMIT $4`,
-    [cleanCompany, cleanSessionId, String(safeHours), safeLimit]
-  );
+  try {
+    const candidatesRes = await pool.query(
+      `SELECT c.id AS conversation_id,
+              COALESCE(c.remote_jid, CASE WHEN l.phone IS NOT NULL THEN l.phone || '@s.whatsapp.net' ELSE NULL END) AS chat_id,
+              l.phone,
+              l.name
+       FROM conversations c
+       LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
+       WHERE c.company_id = $1
+         AND c.session_id = $2
+         AND c.ai_enabled = true
+         AND c.status = 'open'
+         AND COALESCE(c.remote_jid, '') NOT LIKE '%@g.us'
+         AND c.last_message_at >= NOW() - ($3::text || ' hours')::interval
+         AND NOT EXISTS (
+           SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true
+         )
+         AND EXISTS (
+           SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = false
+         )
+       ORDER BY c.last_message_at ASC
+       LIMIT $4`,
+      [cleanCompany, cleanSessionId, String(safeHours), safeLimit]
+    );
+    candidates = (candidatesRes.rows || []).filter((row) => Boolean(row.chat_id));
+  } catch (err) {
+    activeCatchupLocks.delete(lockKey);
+    throw err;
+  }
 
-  const candidates = (candidatesRes.rows || []).filter((row) => Boolean(row.chat_id));
   if (candidates.length === 0) {
+    activeCatchupLocks.delete(lockKey);
     return { started: true, queued: 0, conversationIds: [] };
   }
 
   const runWorker = async () => {
     const results = [];
-    for (let index = 0; index < candidates.length; index += 1) {
-      const candidate = candidates[index];
-      if (index > 0) {
-        await sleep(safeStaggerMs);
-      }
+    try {
+      for (let index = 0; index < candidates.length; index += 1) {
+        const candidate = candidates[index];
+        if (index > 0) {
+          await sleep(safeStaggerMs);
+        }
 
-      const liveSession = activeSessions[cleanSessionId];
-      if (!liveSession || liveSession.status !== 'connected' || !liveSession.sock || liveSession.automationPaused === true || liveSession.systemConnected === false) {
-        results.push({ conversationId: candidate.conversation_id, skipped: 'session_unavailable' });
-        continue;
-      }
+        const liveSession = activeSessions[cleanSessionId];
+        if (!liveSession || liveSession.status !== 'connected' || !liveSession.sock || liveSession.automationPaused === true || liveSession.systemConnected === false) {
+          results.push({ conversationId: candidate.conversation_id, skipped: 'session_unavailable' });
+          continue;
+        }
 
-      // Re-check before sending in case a human operator already answered while queue waited
-      const recheck = await pool.query(
-        `SELECT c.ai_enabled, c.status,
-                (SELECT COUNT(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true) AS outbound_count
-         FROM conversations c
-         WHERE c.id = $1 AND c.company_id = $2
-         LIMIT 1`,
-        [candidate.conversation_id, cleanCompany]
-      ).catch(() => ({ rows: [] }));
+        // Re-check before sending in case a human operator already answered while queue waited
+        const recheck = await pool.query(
+          `SELECT c.ai_enabled, c.status,
+                  (SELECT COUNT(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true) AS outbound_count
+           FROM conversations c
+           WHERE c.id = $1 AND c.company_id = $2
+           LIMIT 1`,
+          [candidate.conversation_id, cleanCompany]
+        ).catch(() => ({ rows: [] }));
 
-      const state = recheck.rows[0];
-      if (!state || state.ai_enabled === false || state.status !== 'open' || Number(state.outbound_count || 0) > 0) {
-        results.push({ conversationId: candidate.conversation_id, skipped: 'already_answered_or_disabled' });
-        continue;
-      }
+        const state = recheck.rows[0];
+        if (!state || state.ai_enabled === false || state.status !== 'open' || Number(state.outbound_count || 0) > 0) {
+          results.push({ conversationId: candidate.conversation_id, skipped: 'already_answered_or_disabled' });
+          continue;
+        }
 
-      const dbMessages = await messageRepository.findByConversationId(candidate.conversation_id, cleanCompany).catch(() => []);
-      const inboundTexts = [];
-      let lastInbound = null;
-      for (const msg of Array.isArray(dbMessages) ? dbMessages : []) {
-        if (msg.fromMe || msg.from_me) continue;
-        lastInbound = msg;
-        const body = String(msg.transcription || msg.content || msg.text || '').trim();
-        if (body && body !== '[image]' && body !== '[media]') {
-          inboundTexts.push(body);
-        } else if ((msg.mediaType || msg.type) === 'audio' && (msg.mediaPath || msg.mediaUrl)) {
-          try {
-            const { transcribeAudio } = require('../../ai.service');
-            const tx = await transcribeAudio({ mediaUrl: msg.mediaUrl || msg.mediaPath, companyId: cleanCompany });
-            if (tx && tx.trim()) inboundTexts.push(`[Áudio Transcrito]: "${tx.trim()}"`);
-          } catch (_) {}
+        const dbMessages = await messageRepository.findByConversationId(candidate.conversation_id, cleanCompany).catch(() => []);
+        const inboundTexts = [];
+        let lastInbound = null;
+        for (const msg of Array.isArray(dbMessages) ? dbMessages : []) {
+          if (msg.fromMe || msg.from_me) continue;
+          lastInbound = msg;
+          const body = String(msg.transcription || msg.content || msg.text || '').trim();
+          if (body && body !== '[image]' && body !== '[media]') {
+            inboundTexts.push(body);
+          } else if ((msg.mediaType || msg.type) === 'audio' && (msg.mediaPath || msg.mediaUrl)) {
+            try {
+              const { transcribeAudio } = require('../../ai.service');
+              const tx = await transcribeAudio({ mediaUrl: msg.mediaUrl || msg.mediaPath, companyId: cleanCompany });
+              if (tx && tx.trim()) inboundTexts.push(`[Áudio Transcrito]: "${tx.trim()}"`);
+            } catch (_) {}
+          }
+        }
+
+        const combinedText = inboundTexts.join('\n').trim();
+        if (!combinedText || !lastInbound) {
+          results.push({ conversationId: candidate.conversation_id, skipped: 'no_actionable_text' });
+          continue;
+        }
+
+        try {
+          const sentMsg = await runAIForChat({
+            chatId: candidate.chat_id,
+            incomingFormattedMessage: {
+              id: lastInbound.id,
+              chatId: candidate.chat_id,
+              conversationId: candidate.conversation_id,
+              fromMe: false,
+              text: combinedText,
+              timestamp: lastInbound.timestamp || lastInbound.createdAt || new Date().toISOString(),
+              type: 'text',
+            },
+            session: liveSession,
+            sock: liveSession.sock,
+          });
+          results.push({ conversationId: candidate.conversation_id, sent: Boolean(sentMsg?.id), messageId: sentMsg?.id || null });
+        } catch (err) {
+          results.push({ conversationId: candidate.conversation_id, error: err?.message || String(err) });
         }
       }
-
-      const combinedText = inboundTexts.join('\n').trim();
-      if (!combinedText || !lastInbound) {
-        results.push({ conversationId: candidate.conversation_id, skipped: 'no_actionable_text' });
-        continue;
-      }
-
-      try {
-        const sentMsg = await runAIForChat({
-          chatId: candidate.chat_id,
-          incomingFormattedMessage: {
-            id: lastInbound.id,
-            chatId: candidate.chat_id,
-            conversationId: candidate.conversation_id,
-            fromMe: false,
-            text: combinedText,
-            timestamp: lastInbound.timestamp || lastInbound.createdAt || new Date().toISOString(),
-            type: 'text',
-          },
-          session: liveSession,
-          sock: liveSession.sock,
-        });
-        results.push({ conversationId: candidate.conversation_id, sent: Boolean(sentMsg?.id), messageId: sentMsg?.id || null });
-      } catch (err) {
-        results.push({ conversationId: candidate.conversation_id, error: err?.message || String(err) });
-      }
+      return results;
+    } finally {
+      activeCatchupLocks.delete(lockKey);
     }
-    return results;
   };
 
   if (waitForCompletion) {

@@ -301,11 +301,16 @@ class EvolutionaryAgentOrchestrator {
         hasPastBotMessages: Boolean(evoData.recentBotReplies && evoData.recentBotReplies.length > 0),
       };
 
+      const effectiveStore =
+        store && store.aiConfig
+          ? store
+          : { ...(store || {}), aiConfig: { memorySettings: { enabled: true } } };
+
       const aiResult = await processAI({
         contact: enrichedContact,
         history: conversationHistory,
         message: customerMessage,
-        store,
+        store: effectiveStore,
         agentName: agent?.name || 'Camila',
         companyId: cleanCompany,
       });
