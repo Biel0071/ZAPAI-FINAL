@@ -337,7 +337,7 @@ class EvolutionaryAgentOrchestrator {
           completionTokens: aiResult.completionTokens || 0,
           totalTokens: aiResult.totalTokens || 0,
         };
-        triggerQuickReply = aiResult.quickReplyTriggered || aiResult.analysis?.trigger_quick_reply || null;
+        triggerQuickReply = aiResult.quickReplyTriggered || aiResult.matchedQuickReply?.id || aiResult.analysis?.trigger_quick_reply || null;
       }
     } catch (aiErr) {
       console.warn('[Orchestrator] processAI call encountered error:', aiErr.message);
@@ -371,9 +371,17 @@ class EvolutionaryAgentOrchestrator {
         lowerMsg.includes('envia foto') ||
         lowerMsg.includes('tem foto') ||
         lowerMsg.includes('fotos') ||
+        lowerMsg.includes('modelo') ||
+        lowerMsg.includes('modelos') ||
+        lowerMsg.includes('imagem') ||
+        lowerMsg.includes('imagens') ||
+        lowerMsg.includes('video') ||
+        lowerMsg.includes('vídeo') ||
+        lowerMsg.includes('qual e ela') ||
+        lowerMsg.includes('qual é ela') ||
         lowerMsg.includes('catalogo') ||
         lowerMsg.includes('catálogo');
-      if (!triggerQuickReply && matchedCapability && matchedCapability.score >= 85 && userAskedMedia) {
+      if (!triggerQuickReply && matchedCapability && matchedCapability.score >= 45 && userAskedMedia) {
         triggerQuickReply = matchedCapability.id;
       }
     } catch (qrErr) {

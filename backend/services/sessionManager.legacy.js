@@ -355,7 +355,9 @@ async function disposeSession(sessionName, options = {}) {
 
   if (session) {
     session.status = 'disconnected';
-    await pauseSessionAutomations(session);
+    if (options.logout === true || options.pauseAutomations === true) {
+      await pauseSessionAutomations(session);
+    }
     session.isDisposed = true;
     session.status = 'disconnected';
     await closeSocket(session, { logout: options.logout === true });

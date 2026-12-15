@@ -1277,15 +1277,22 @@ app.use((err, req, res, _next) => {
   });
 });
 
-async function legacyIncomingMessageFlow({ incomingMessage, sessionId, sock }) {
+async function legacyIncomingMessageFlow({ incomingMessage, session, sessionId, sock }) {
   if (incomingMessage?.key?.fromMe) {
     return null;
   }
 
   const remoteJid = incomingMessage?.key?.remoteJid || '';
   const isGroup = remoteJid.endsWith('@g.us');
+  const resolvedCompanyId =
+    session?.companyId ||
+    app.locals.store?.activeCompanyId ||
+    process.env.DEFAULT_COMPANY_ID ||
+    'default';
 
-  const payload = await messagesController.extractIncomingMessage(incomingMessage);
+  const payload = await messagesController.extractIncomingMessage(incomingMessage, {
+    companyId: resolvedCompanyId,
+  });
 
   if (!payload || !payload.phone || (!payload.text && !payload.mediaType)) {
     return;
@@ -1448,31 +1455,15 @@ async function legacyIncomingMessageFlow({ incomingMessage, sessionId, sock }) {
     };
   }
 
-  const inboundBurstCoordinator = require('./services/inboundBurstCoordinator');
-  if (!isGroup) {
-    try {
-      result.automationScheduled = true;
-      void inboundBurstCoordinator.scheduleInboundMessage({
-        payload: messagePayload,
-        conversation: result?.conversation || { phone: payload.phone, company_id: payload.companyId },
-        store: app.locals.store,
-        sock,
-        sessionId,
-        fireAndForget: true,
-      }).catch((err) => {
-        console.error('[AutomationEngine] Scheduled burst pipeline failed:', err);
-      });
-    } catch (err) {
-      console.error('[AutomationEngine] Pipeline scheduling failed:', err);
-      result.automationHandled = false;
-    }
+  if (result && !isGroup) {
+    result.automationHandled = false;
   }
 
   return result;
 }
 
-async function handleIncomingMessage({ incomingMessage, sessionId, sock }) {
-  return legacyIncomingMessageFlow({ incomingMessage, sessionId, sock });
+async function handleIncomingMessage({ incomingMessage, session, sessionId, sock }) {
+  return legacyIncomingMessageFlow({ incomingMessage, session, sessionId, sock });
 }
 
 function handleSessionConnected(session) {

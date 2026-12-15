@@ -100,7 +100,11 @@ async function updateSessionStatus(sessionId, status, phoneNumber = null, compan
 async function getAutomationPaused(sessionId, companyId) {
   try {
     const result = await query(
-      'SELECT automation_paused FROM sessions WHERE session_id = $1 AND company_id = $2 LIMIT 1',
+      `SELECT automation_paused
+       FROM sessions
+       WHERE (session_id = $1 OR session_name = $1) AND company_id = $2
+       ORDER BY (session_id = $1) DESC
+       LIMIT 1`,
       [sessionId, getCompanyId(companyId)]
     );
     return result.rows[0]?.automation_paused === true;
@@ -112,7 +116,7 @@ async function getAutomationPaused(sessionId, companyId) {
 async function setAutomationPaused(sessionId, companyId, paused) {
   try {
     const result = await query(
-      'UPDATE sessions SET automation_paused = $3 WHERE session_id = $1 AND company_id = $2 RETURNING session_id',
+      'UPDATE sessions SET automation_paused = $3 WHERE (session_id = $1 OR session_name = $1) AND company_id = $2 RETURNING session_id',
       [sessionId, getCompanyId(companyId), Boolean(paused)]
     );
     return result.rowCount > 0;

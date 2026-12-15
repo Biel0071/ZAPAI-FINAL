@@ -26,6 +26,7 @@ router.patch('/sessions/:id/name', sessionsController.rename);
 router.get('/connections', sessionsController.list);
 router.get('/connections/overview', sessionsController.getConnectionsOverview);
 router.patch('/connections/:id/ai-active', sessionsController.setConnectionAIActive);
+router.post('/connections/:id/catchup-unanswered', requireAdmin, sessionsController.catchupUnanswered);
 router.put('/connections/:id/store', requireAdmin, sessionsController.setConnectionStore);
 router.post('/connections/:id/apply-template', requireAdmin, sessionsController.applyTemplateToConnection);
 router.put('/connections/:id/owner', requireAdmin, sessionsController.setConnectionOwner);

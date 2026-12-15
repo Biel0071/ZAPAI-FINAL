@@ -427,7 +427,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
   }
 
   const store = ensureRealtimeStore(session);
-  const chat = store.chats?.[chatId];
+  let chat = store.chats?.[chatId];
 
   // (c) conversation AI is OFF (checking authoritative database value)
   let conversationAIEnabled = chat ? chat.aiEnabled !== false : true;
@@ -446,6 +446,31 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
     }
     if (fresh) {
       conversationAIEnabled = fresh.aiEnabled !== false && fresh.ai_enabled !== false;
+      if (!chat) {
+        chat = createRealtimeChatState({
+          chatId,
+          isGroup: String(chatId).endsWith('@g.us'),
+          name: fresh.name || fresh.contact_name || normalizedPhone,
+          archived: fresh.status === 'archived',
+        });
+        chat.conversationId = fresh.id;
+        chat.aiEnabled = conversationAIEnabled;
+        store.chats[chatId] = chat;
+      }
+    }
+    if (chat && (!Array.isArray(chat.messages) || chat.messages.length === 0) && fresh?.id) {
+      const dbMsgs = await messageRepository.findByConversationId(fresh.id, tenantId).catch(() => []);
+      if (Array.isArray(dbMsgs) && dbMsgs.length > 0) {
+        chat.messages = dbMsgs.slice(-15).map((m) => ({
+          id: m.id,
+          chatId,
+          conversationId: fresh.id,
+          fromMe: Boolean(m.fromMe ?? m.from_me),
+          text: m.transcription || m.content || m.text || '',
+          timestamp: m.timestamp || m.createdAt || m.created_at,
+          type: m.mediaType || m.type || 'text',
+        }));
+      }
     }
   } catch (err) {
     console.error('[WHATSAPP_AI] Failed to fetch authoritative chat AI setting from database:', err.message);
@@ -512,9 +537,24 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
     return null;
   }
 
+  // Opportunistic street/CEP/city geolocation upgrade from customer message (non-blocking)
+  require('../../geo/customerGeoResolver')
+    .maybeUpgradeFromInboundMessage({
+      companyId,
+      conversationId: fresh?.id || incomingFormattedMessage?.conversationId || null,
+      phone: normalizePhone(chatId),
+      text: messageText,
+    })
+    .catch(() => {});
+
   const contact = resolveContactForChat(store, chatId);
-  // Ensure the agents list cache is hydrated
-  let agent = getAgentByName(chat.assignedTo, tenantId);
+  // Resolve active DB attendant for this WhatsApp connection first so absorbed prompt & delays apply
+  let agent = await require('../../../src/ai/agents/services/aiAgentService')
+    .resolveActiveAgentForSession(tenantId, session?.sessionId || DEFAULT_SESSION)
+    .catch(() => null);
+  if (!agent) {
+    agent = getAgentByName(chat.assignedTo, tenantId);
+  }
   // Ensure the assigned attendant is NEVER ZAIBOT (which is exclusively the platform system assistant)
   if (!agent || agent.isPlatformAssistant || String(agent.key || '').toLowerCase() === 'zaibot' || String(agent.name || '').toLowerCase() === 'zaibot') {
     agent = pickRandomAgent(tenantId) || getAgentByName('Camila', tenantId) || {
@@ -553,6 +593,7 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
       conversationHistory: getRecentChatHistory(chat, 10),
       customerMessage: messageText,
       store: {
+        activeCompanyId: tenantId,
         activePrompt: session.activePrompt,
         contact,
         isGroup: Boolean(chat?.isGroup),
@@ -971,6 +1012,15 @@ async function runAIForChat({ chatId, incomingFormattedMessage, session, sock, i
     } catch (graphErr) {
       console.error('[WHATSAPP_AI] Graph Memory learn failed:', graphErr.message);
     }
+
+    require('../../storePersonalityEngine')
+      .evolveStorePersonalityFromTurn({
+        companyId,
+        sessionId: session?.sessionId || DEFAULT_SESSION,
+        customerMessage: messageText,
+        replyText: safeResponse,
+      })
+      .catch(() => {});
   }
 
   // Disparar resposta rápida associada (se a IA pediu)
@@ -3246,6 +3296,15 @@ async function runAIForChatDebounced({ chatId, incomingFormattedMessage, session
     }
   }
 
+  require('../../outboundQueueService')
+    .cancelPendingAiItems({
+      companyId: session?.companyId || process.env.DEFAULT_COMPANY_ID || 'default',
+      sessionId: session?.sessionId || DEFAULT_SESSION,
+      phone: normalizePhone(chatId),
+      conversationId: incomingFormattedMessage?.conversationId || null,
+    })
+    .catch(() => {});
+
   if (!aiDebounceMessages.has(key)) {
     aiDebounceMessages.set(key, []);
   }
@@ -3388,9 +3447,148 @@ async function rewriteToSpokenTone(text, companyId) {
   }
 }
 
+async function catchUpUnansweredConversations({
+  companyId = 'default',
+  sessionId = DEFAULT_SESSION,
+  maxAgeHours = 14,
+  staggerMs = 14000,
+  limit = 15,
+  waitForCompletion = false,
+} = {}) {
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+  const cleanSessionId = normalizeSessionName(sessionId || DEFAULT_SESSION);
+  const session = activeSessions[cleanSessionId];
+  if (!session || session.status !== 'connected' || !session.sock || session.automationPaused === true || session.systemConnected === false) {
+    return { started: false, queued: 0, reason: session?.automationPaused ? 'session_automation_paused' : 'session_not_ready' };
+  }
+
+  const { pool } = require('../../../src/infrastructure/config/database');
+  const safeHours = Math.max(1, Math.min(72, Number(maxAgeHours) || 14));
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 15));
+  const safeStaggerMs = Math.max(5000, Number(staggerMs) || 14000);
+
+  const candidatesRes = await pool.query(
+    `SELECT c.id AS conversation_id,
+            COALESCE(c.remote_jid, CASE WHEN l.phone IS NOT NULL THEN l.phone || '@s.whatsapp.net' ELSE NULL END) AS chat_id,
+            l.phone,
+            l.name
+     FROM conversations c
+     LEFT JOIN leads l ON l.id = c.lead_id AND l.company_id = c.company_id
+     WHERE c.company_id = $1
+       AND c.session_id = $2
+       AND c.ai_enabled = true
+       AND c.status = 'open'
+       AND COALESCE(c.unread_count, 0) > 0
+       AND COALESCE(c.remote_jid, '') NOT LIKE '%@g.us'
+       AND c.last_message_at >= NOW() - ($3::text || ' hours')::interval
+       AND NOT EXISTS (
+         SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true
+       )
+       AND EXISTS (
+         SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_me = false
+       )
+     ORDER BY c.last_message_at ASC
+     LIMIT $4`,
+    [cleanCompany, cleanSessionId, String(safeHours), safeLimit]
+  );
+
+  const candidates = (candidatesRes.rows || []).filter((row) => Boolean(row.chat_id));
+  if (candidates.length === 0) {
+    return { started: true, queued: 0, conversationIds: [] };
+  }
+
+  const runWorker = async () => {
+    const results = [];
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index];
+      if (index > 0) {
+        await sleep(safeStaggerMs);
+      }
+
+      const liveSession = activeSessions[cleanSessionId];
+      if (!liveSession || liveSession.status !== 'connected' || !liveSession.sock || liveSession.automationPaused === true || liveSession.systemConnected === false) {
+        results.push({ conversationId: candidate.conversation_id, skipped: 'session_unavailable' });
+        continue;
+      }
+
+      // Re-check before sending in case a human operator already answered while queue waited
+      const recheck = await pool.query(
+        `SELECT c.ai_enabled, c.status,
+                (SELECT COUNT(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.from_me = true) AS outbound_count
+         FROM conversations c
+         WHERE c.id = $1 AND c.company_id = $2
+         LIMIT 1`,
+        [candidate.conversation_id, cleanCompany]
+      ).catch(() => ({ rows: [] }));
+
+      const state = recheck.rows[0];
+      if (!state || state.ai_enabled === false || state.status !== 'open' || Number(state.outbound_count || 0) > 0) {
+        results.push({ conversationId: candidate.conversation_id, skipped: 'already_answered_or_disabled' });
+        continue;
+      }
+
+      const dbMessages = await messageRepository.findByConversationId(candidate.conversation_id, cleanCompany).catch(() => []);
+      const inboundTexts = [];
+      let lastInbound = null;
+      for (const msg of Array.isArray(dbMessages) ? dbMessages : []) {
+        if (msg.fromMe || msg.from_me) continue;
+        lastInbound = msg;
+        const body = String(msg.transcription || msg.content || msg.text || '').trim();
+        if (body && body !== '[image]' && body !== '[media]') {
+          inboundTexts.push(body);
+        } else if ((msg.mediaType || msg.type) === 'audio' && (msg.mediaPath || msg.mediaUrl)) {
+          try {
+            const { transcribeAudio } = require('../../ai.service');
+            const tx = await transcribeAudio({ mediaUrl: msg.mediaUrl || msg.mediaPath, companyId: cleanCompany });
+            if (tx && tx.trim()) inboundTexts.push(`[Áudio Transcrito]: "${tx.trim()}"`);
+          } catch (_) {}
+        }
+      }
+
+      const combinedText = inboundTexts.join('\n').trim();
+      if (!combinedText || !lastInbound) {
+        results.push({ conversationId: candidate.conversation_id, skipped: 'no_actionable_text' });
+        continue;
+      }
+
+      try {
+        const sentMsg = await runAIForChat({
+          chatId: candidate.chat_id,
+          incomingFormattedMessage: {
+            id: lastInbound.id,
+            chatId: candidate.chat_id,
+            conversationId: candidate.conversation_id,
+            fromMe: false,
+            text: combinedText,
+            timestamp: lastInbound.timestamp || lastInbound.createdAt || new Date().toISOString(),
+            type: 'text',
+          },
+          session: liveSession,
+          sock: liveSession.sock,
+        });
+        results.push({ conversationId: candidate.conversation_id, sent: Boolean(sentMsg?.id), messageId: sentMsg?.id || null });
+      } catch (err) {
+        results.push({ conversationId: candidate.conversation_id, error: err?.message || String(err) });
+      }
+    }
+    return results;
+  };
+
+  if (waitForCompletion) {
+    const results = await runWorker();
+    return { started: true, queued: candidates.length, conversationIds: candidates.map((c) => c.conversation_id), results };
+  }
+
+  void runWorker().catch((err) => {
+    console.error('[WHATSAPP_AI] catchUpUnansweredConversations error:', err?.message || err);
+  });
+  return { started: true, queued: candidates.length, conversationIds: candidates.map((c) => c.conversation_id) };
+}
+
 module.exports = {
   addMessageToRealtimeStore,
   buildMediaEventPayload,
+  catchUpUnansweredConversations,
   createStableSession,
   ensureEnterpriseQueues,
   ensureSessionPath,

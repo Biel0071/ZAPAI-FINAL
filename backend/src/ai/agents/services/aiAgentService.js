@@ -437,6 +437,83 @@ async function updateAgent(agentKey, payload = {}, tenantId, options = {}) {
     return next;
   }, options.reason || 'configuration', { actor: options.actor, actorName, changeScope: options.changeScope || 'configuration' });
 }
+async function syncSessionAutomationState(companyId, sessionId, isActive) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanSessionId) return;
+
+  const paused = !Boolean(isActive);
+  try {
+    const sessionRepository = require('../../../data/repositories/sessionRepository');
+    await sessionRepository.setAutomationPaused(cleanSessionId, normalizedTenantId, paused);
+  } catch (err) {
+    console.warn(`[aiAgentService] Failed to persist session automation_paused=${paused} for ${cleanSessionId}:`, err?.message || err);
+  }
+
+  try {
+    const sessionManager = require('../../../../services/sessionManager');
+    const liveSession = typeof sessionManager.getSession === 'function' ? sessionManager.getSession(cleanSessionId) : null;
+    if (liveSession) {
+      liveSession.automationPaused = paused;
+      if (isActive) {
+        liveSession.systemConnected = true;
+      }
+      if (typeof sessionManager.setSession === 'function') {
+        sessionManager.setSession(cleanSessionId, liveSession);
+      }
+    }
+    if (isActive && typeof sessionManager.setSessionSystemConnection === 'function') {
+      sessionManager.setSessionSystemConnection(cleanSessionId, true);
+    }
+  } catch (err) {
+    console.warn(`[aiAgentService] Failed to update live session ${cleanSessionId} automation state:`, err?.message || err);
+  }
+}
+
+async function resolveActiveAgentForSession(companyId, sessionId) {
+  const normalizedTenantId = normalizeTenantId(companyId);
+  const cleanSessionId = String(sessionId || 'main').trim() || 'main';
+  const agents = await listAgents(normalizedTenantId).catch(() => []);
+  const isHumanSalesAgent = (agent) =>
+    agent &&
+    !agent.isPlatformAssistant &&
+    String(agent.key || '').toLowerCase() !== 'zaibot' &&
+    String(agent.name || '').toLowerCase() !== 'zaibot';
+
+  try {
+    const { query } = require('../../../infrastructure/config/database');
+    const assignmentRes = await query(
+      `SELECT da.key AS attendant_key, ca.ai_active
+       FROM connection_attendant_assignments ca
+       JOIN digital_attendants da ON da.id = ca.attendant_id AND da.company_id = ca.company_id
+       WHERE ca.company_id = $1 AND ca.session_id = $2
+       ORDER BY ca.is_primary DESC, ca.updated_at DESC
+       LIMIT 1`,
+      [normalizedTenantId, cleanSessionId]
+    );
+    const assigned = assignmentRes.rows[0];
+    if (assigned?.attendant_key) {
+      const matched = agents.find((a) => String(a.key || '').toLowerCase() === String(assigned.attendant_key).toLowerCase());
+      if (isHumanSalesAgent(matched)) {
+        return {
+          ...matched,
+          active: assigned.ai_active !== false && matched.active !== false,
+        };
+      }
+    }
+  } catch (_) {}
+
+  const sessionScoped = agents.find(
+    (a) => isHumanSalesAgent(a) && a.active !== false && Array.isArray(a.sessionIds) && a.sessionIds.includes(cleanSessionId)
+  );
+  if (sessionScoped) return sessionScoped;
+
+  const camila = agents.find((a) => isHumanSalesAgent(a) && String(a.key || '').toLowerCase() === 'camila' && a.active !== false);
+  if (camila) return camila;
+
+  return agents.find((a) => isHumanSalesAgent(a) && a.active !== false) || null;
+}
+
 async function setAgentActive(agentKey, active, tenantId) {
   const isActive = Boolean(active);
   const normalizedTenantId = normalizeTenantId(tenantId);
@@ -471,6 +548,25 @@ async function setAgentActive(agentKey, active, tenantId) {
     if (!globalEnabled) {
       await setAIEnabled(true, normalizedTenantId).catch(() => {});
     }
+    try {
+      const { query } = require('../../../infrastructure/config/database');
+      const assignedRows = await query(
+        `SELECT DISTINCT ca.session_id
+         FROM connection_attendant_assignments ca
+         JOIN digital_attendants da ON da.id = ca.attendant_id AND da.company_id = ca.company_id
+         WHERE ca.company_id = $1 AND da.key = $2 AND ca.is_primary = true`,
+        [normalizedTenantId, agentKey]
+      );
+      const targetSessions = new Set([
+        ...(Array.isArray(updatedAgent?.sessionIds) ? updatedAgent.sessionIds : []),
+        ...(assignedRows.rows || []).map((r) => r.session_id),
+      ]);
+      for (const sid of targetSessions) {
+        if (sid) {
+          await syncSessionAutomationState(normalizedTenantId, sid, true);
+        }
+      }
+    } catch (_) {}
   }
 
   const io = global.io;
@@ -513,6 +609,7 @@ async function setAgentConnectionActive(companyId, sessionId, active) {
       await setAIEnabled(true, normalizedTenantId).catch(() => {});
     }
   }
+  await syncSessionAutomationState(normalizedTenantId, cleanSessionId, isActive);
 
   const io = global.io;
   if (io) {
@@ -688,6 +785,7 @@ async function applyAgentTemplateToSession(companyId, sourceKey, targetSessionId
   if (!globalEnabled) {
     await setAIEnabled(true, normalizedTenantId).catch(() => {});
   }
+  await syncSessionAutomationState(normalizedTenantId, cleanTargetSession, true);
 
   const io = global.io;
   if (io) {
@@ -1222,6 +1320,8 @@ const serviceExports = {
   updateAgent,
   listAgentVersions,
   restoreAgentVersion,
+  resolveActiveAgentForSession,
+  syncSessionAutomationState,
   wait,
 };
 serviceExports.aiAgentService = serviceExports;

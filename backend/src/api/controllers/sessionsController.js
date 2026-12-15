@@ -719,9 +719,37 @@ async function setConnectionOwner(req, res) {
   }
 }
 
+async function catchupUnanswered(req, res) {
+  if (!req.authTenantId) return res.status(401).json({ error: 'Autenticação da empresa obrigatória.' });
+  if (!isAdminUser(req)) return res.status(403).json({ error: 'Acesso administrativo obrigatório.' });
+
+  const companyId = req.authTenantId;
+  const sessionId = getTargetSessionId(req);
+  const maxAgeHours = Number(req.body?.maxAgeHours || 14);
+  const staggerMs = Number(req.body?.staggerMs || 14000);
+  const limit = Number(req.body?.limit || 15);
+  const waitForCompletion = req.body?.waitForCompletion === true;
+
+  try {
+    const { catchUpUnansweredConversations } = require('../../../services/whatsapp/connection/stableSession');
+    const summary = await catchUpUnansweredConversations({
+      companyId,
+      sessionId,
+      maxAgeHours,
+      staggerMs,
+      limit,
+      waitForCompletion,
+    });
+    return res.status(200).json(summary);
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Falha ao retomar conversas pendentes.' });
+  }
+}
+
 module.exports = {
   applyTemplateToConnection,
   assignAttendant,
+  catchupUnanswered,
   checkNumber,
   connectSystem,
   create,

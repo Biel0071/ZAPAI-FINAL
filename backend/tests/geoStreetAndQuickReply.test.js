@@ -220,3 +220,52 @@ test('automationEngine allows 24h attendance outside 07h-20h when business_hours
 
   assert.equal(aiCalled, 1, 'Camila must attend live at night when aiAttend24h=true in system_settings');
 });
+
+test('sessionManager.disposeSession preserves automation_paused on reconnect and only pauses on logout/explicit pause', async () => {
+  const sessionRepository = require('../src/data/repositories/sessionRepository');
+  const sessionRegistry = require('../services/sessionRegistry');
+  const sessionManager = require('../services/sessionManager');
+
+  const origSetPaused = sessionRepository.setAutomationPaused;
+  const origSetDisconnected = sessionRegistry.setDisconnected;
+  const origPersistSession = sessionRegistry.persistSession;
+  const origRemoveSession = sessionRegistry.removeSession;
+  const pauseCalls = [];
+
+  sessionRepository.setAutomationPaused = async (sid, cid, paused) => {
+    pauseCalls.push({ sid, cid, paused });
+    return true;
+  };
+  sessionRegistry.setDisconnected = () => {};
+  sessionRegistry.persistSession = async () => {};
+  sessionRegistry.removeSession = async () => {};
+
+  try {
+    sessionManager.setSession('reconnect_test_sess', {
+      sessionId: 'reconnect_test_sess',
+      id: 'reconnect_test_sess',
+      companyId: 'default',
+      status: 'connected',
+      automationPaused: false,
+    });
+
+    await sessionManager.disposeSession('reconnect_test_sess', { preserveReconnectAttempts: true });
+    assert.equal(pauseCalls.length, 0, 'Automatic reconnect dispose must NOT pause session automations');
+
+    sessionManager.setSession('logout_test_sess', {
+      sessionId: 'logout_test_sess',
+      id: 'logout_test_sess',
+      companyId: 'default',
+      status: 'connected',
+      automationPaused: false,
+    });
+
+    await sessionManager.disposeSession('logout_test_sess', { logout: true });
+    assert.deepEqual(pauseCalls, [{ sid: 'logout_test_sess', cid: 'default', paused: true }]);
+  } finally {
+    sessionRepository.setAutomationPaused = origSetPaused;
+    sessionRegistry.setDisconnected = origSetDisconnected;
+    sessionRegistry.persistSession = origPersistSession;
+    sessionRegistry.removeSession = origRemoveSession;
+  }
+});
