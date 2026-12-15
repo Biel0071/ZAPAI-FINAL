@@ -205,12 +205,24 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
 
         const jid = conv.phone.includes('@') ? conv.phone : `${conv.phone}@s.whatsapp.net`;
         const session = chatOperations.findSessionForChat(jid);
+        const { query: dbQuery } = require('../src/infrastructure/config/database');
+        const lblRows = session
+          ? (await dbQuery(
+              `SELECT id, name FROM whatsapp_labels WHERE company_id = $1 AND (session_id = $2 OR session_id = 'main') AND deleted = false`,
+              [conv.company_id || conv.companyId || 'default', conv.session_id || conv.sessionId || 'main']
+            ).catch(() => ({ rows: [] }))).rows
+          : [];
         for (const t of tagsToAdd) {
           chatOperations.addTag(jid, t);
-          if (session && session.sock && typeof session.sock.chatModify === 'function') {
-            await session.sock.chatModify({ addLabel: { labelId: t } }, jid).catch((err) => {
-              console.log(`[WHATSAPP_LABELS] addLabel skipped/failed for tag "${t}":`, err.message);
-            });
+          const matchedLbl = lblRows.find((l) => String(l.name).toLowerCase() === String(t).toLowerCase());
+          if (session?.sock && matchedLbl) {
+            if (typeof session.sock.addChatLabel === 'function') {
+              await session.sock.addChatLabel(jid, String(matchedLbl.id)).catch(() => {});
+            } else if (typeof session.sock.chatModify === 'function') {
+              await session.sock.chatModify({ addChatLabel: { labelId: String(matchedLbl.id) } }, jid).catch((err) => {
+                console.log(`[WHATSAPP_LABELS] addChatLabel skipped/failed for tag "${t}":`, err.message);
+              });
+            }
           }
         }
       }
@@ -241,10 +253,22 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
         const jid = conv.phone.includes('@') ? conv.phone : `${conv.phone}@s.whatsapp.net`;
         chatOperations.removeTag(jid, tag);
         const session = chatOperations.findSessionForChat(jid);
-        if (session && session.sock && typeof session.sock.chatModify === 'function') {
-          await session.sock.chatModify({ removeLabel: { labelId: tag } }, jid).catch((err) => {
-            console.log(`[WHATSAPP_LABELS] removeLabel skipped/failed for tag "${tag}":`, err.message);
-          });
+        if (session?.sock) {
+          const { query: dbQuery } = require('../src/infrastructure/config/database');
+          const lblRows = (await dbQuery(
+            `SELECT id, name FROM whatsapp_labels WHERE company_id = $1 AND (session_id = $2 OR session_id = 'main') AND deleted = false`,
+            [conv.company_id || conv.companyId || 'default', conv.session_id || conv.sessionId || 'main']
+          ).catch(() => ({ rows: [] }))).rows;
+          const matchedLbl = lblRows.find((l) => String(l.name).toLowerCase() === String(tag).toLowerCase());
+          if (matchedLbl) {
+            if (typeof session.sock.removeChatLabel === 'function') {
+              await session.sock.removeChatLabel(jid, String(matchedLbl.id)).catch(() => {});
+            } else if (typeof session.sock.chatModify === 'function') {
+              await session.sock.chatModify({ removeChatLabel: { labelId: String(matchedLbl.id) } }, jid).catch((err) => {
+                console.log(`[WHATSAPP_LABELS] removeChatLabel skipped/failed for tag "${tag}":`, err.message);
+              });
+            }
+          }
         }
       }
 

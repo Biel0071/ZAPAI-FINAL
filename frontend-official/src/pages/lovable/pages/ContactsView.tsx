@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { normalizeUiFunnelStage } from "@/components/contacts/LeadDrawer";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatGridSkeleton, ListSkeleton } from "@/components/ui/loading-skeleton";
 import { OperationalStatusBadge } from "@/components/enterprise/OperationalStatusBadge";
@@ -109,33 +110,32 @@ export function ContactsView({
   };
 
   const stages = useMemo(() => {
-    const list = Array.from(
+    const standard = ["new_lead", "interested", "price_sent", "negotiation", "ready_to_buy", "aguarda_pix", "pago", "lost"];
+    const extraStages = Array.from(
       new Set(
         viewModel.contacts
-          .map((c: any) => c.funnelStage || "")
-          .filter(Boolean)
+          .map((c: any) => normalizeUiFunnelStage(c.funnelStage))
+          .filter((s) => Boolean(s) && !standard.includes(s))
       )
     ) as string[];
-
-    const standard = ["new_lead", "interested", "price_sent", "negotiation", "ready_to_buy", "closed", "lost"];
-    standard.forEach(s => {
-      if (!list.includes(s)) list.push(s);
-    });
-    return list;
+    return [...standard, ...extraStages];
   }, [viewModel.contacts]);
 
   const navigate = useNavigate();
 
   const stageLabels: Record<string, string> = {
     new_lead: "Novo Lead",
-    interested: "Interessado",
-    price_sent: "Preço/Orçamento",
-    negotiation: "Negociação",
-    ready_to_buy: "Pronto para Comprar",
-    closed: "Venda Fechada",
-    lost: "Perdido",
-    suporte: "Suporte",
-    support: "Suporte",
+    interested: "Em Atendimento",
+    price_sent: "Orçamento Enviado",
+    negotiation: "Em Negociação",
+    ready_to_buy: "Dados / Fechamento",
+    aguarda_pix: "Aguardando Pagamento",
+    pago: "Pago / Fechado",
+    closed: "Pago / Fechado",
+    lost: "Cancelado / Perdido",
+    suporte: "Suporte / Pós-Venda",
+    support: "Suporte / Pós-Venda",
+    intervencao_humana: "Atenção Humana",
   };
 
   return (
@@ -639,7 +639,7 @@ export function ContactsView({
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 overflow-x-auto pb-4">
                   {stages.map((stage) => {
                     const stageContacts = viewModel.contacts.filter(
-                      (c: any) => (c.funnelStage || "new_lead") === stage
+                      (c: any) => normalizeUiFunnelStage(c.funnelStage) === stage
                     );
                     const limit = kanbanColumnLimits[stage] ?? KANBAN_INITIAL_LIMIT;
                     const visibleStageContacts = stageContacts.slice(0, limit);
@@ -725,6 +725,19 @@ export function ContactsView({
                                   <p className="text-[10px] text-muted-foreground line-clamp-2 italic">
                                     "{contact.lastMessage}"
                                   </p>
+                                )}
+                                {Array.isArray(contact.whatsappLabels) && contact.whatsappLabels.length > 0 && (
+                                  <div className="flex flex-wrap gap-1">
+                                    {contact.whatsappLabels.slice(0, 2).map((lbl: string) => (
+                                      <Badge
+                                        key={lbl}
+                                        variant="outline"
+                                        className="text-[9px] px-1.5 py-0 border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                      >
+                                        {lbl}
+                                      </Badge>
+                                    ))}
+                                  </div>
                                 )}
                                 <div className="flex items-center justify-between pt-1 border-t border-border/30">
                                   <TemperatureBadge temperature={contact.temperature} />

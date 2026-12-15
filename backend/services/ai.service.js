@@ -630,8 +630,18 @@ function compileSystemPrompt(agent, store, contact = null) {
     if (contact.orderStatus) compiled += `- Pedido: ${contact.orderStatus}\n`;
     if (contact.currentIssue) compiled += `- Alerta: ${contact.currentIssue}\n`;
     if (contact.tags?.length) compiled += `- Tags: ${Array.isArray(contact.tags) ? contact.tags.join(', ') : contact.tags}\n`;
+    if (contact.whatsappLabels?.length) compiled += `- Etiquetas WhatsApp: ${Array.isArray(contact.whatsappLabels) ? contact.whatsappLabels.join(', ') : contact.whatsappLabels}\n`;
     if (contact.notes) compiled += `- CRM: ${trimContextBlock(contact.notes, 180)}\n`;
-    if (contact.funnelStage) compiled += `- Funil: ${contact.funnelStage}\n`;
+    if (contact.funnelStage) {
+      try {
+        const salesFunnel = require('./salesFunnel');
+        const stageLabel = salesFunnel.getFunnelStageLabel(contact.funnelStage);
+        const stageHint = salesFunnel.getFunnelStagePromptHint(contact.funnelStage);
+        compiled += `- Funil: ${stageLabel}${stageHint ? ` (${stageHint})` : ''}\n`;
+      } catch (_) {
+        compiled += `- Funil: ${contact.funnelStage}\n`;
+      }
+    }
     if (contact.nextAction) compiled += `- Próxima ação: ${contact.nextAction}\n`;
     if (contact.leadAnalysis?.intent) compiled += `- Intenção: ${contact.leadAnalysis.intent}\n`;
     if (contact.leadAnalysis?.lead_temperature) compiled += `- Temperatura: ${contact.leadAnalysis.lead_temperature}\n`;
@@ -783,7 +793,7 @@ function compileSystemPrompt(agent, store, contact = null) {
     compiled += `Ao final da sua resposta, anexe OBRIGATORIAMENTE o bloco JSON abaixo:\n`;
     compiled += `:::analysis\n`;
     compiled += `{\n`;
-    compiled += `  "funnel_stage": "new_lead" | "interested" | "price_sent" | "negotiation" | "ready_to_buy" | "closed" | "lost",\n`;
+    compiled += `  "funnel_stage": "new_lead" | "interested" | "price_sent" | "negotiation" | "ready_to_buy" | "aguarda_pix" | "pago" | "lost",\n`;
     compiled += `  "tags_to_add": ["tag1"],\n`;
     compiled += `  "address": "endereço completo ou null",\n`;
     compiled += `  "phone": "telefone ou null",\n`;

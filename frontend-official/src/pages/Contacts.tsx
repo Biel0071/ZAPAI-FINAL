@@ -5,7 +5,7 @@ import ContactsView from "@/pages/lovable/pages/ContactsPageView";
 import { createContactsLovableViewModel } from "@/core/adapters/lovable/contactsAdapter";
 import { type ContactGridItem } from "@/components/contacts/ContactGrid";
 import { type ContactSegment } from "@/components/contacts/ContactSidebar";
-import { LeadDrawer } from "@/components/contacts/LeadDrawer";
+import { LeadDrawer, normalizeUiFunnelStage } from "@/components/contacts/LeadDrawer";
 import { apiService } from "@/core/services/apiService";
 import { useAppStore } from "@/state/stores/appStore";
 import { useToast } from "@/state/hooks/use-toast";
@@ -30,6 +30,7 @@ type ContactRow = {
   unread: number;
   isGroup: boolean;
   tags: string[];
+  whatsappLabels?: string[];
   conversationId?: string;
   sessionId?: string;
   archived?: boolean;
@@ -69,7 +70,7 @@ function isColdTemperature(value?: string): boolean {
 }
 
 function isLeadContact(contact: ContactRow): boolean {
-  const meaningfulStages = new Set(["interested", "price_sent", "negotiation", "ready_to_buy", "closed"]);
+  const meaningfulStages = new Set(["interested", "price_sent", "negotiation", "ready_to_buy", "aguarda_pix", "pago", "closed"]);
   const automaticTags = new Set([
     "information",
     "cold",
@@ -210,12 +211,17 @@ export default function Contacts() {
         unread: contact.unread ?? 0,
         isGroup: contact.isGroup === true || isGroupIdentifier(contact.remoteJid, contact.phone),
         tags: Array.isArray(contact.tags) ? contact.tags : [],
+        whatsappLabels: Array.isArray(contact.whatsappLabels)
+          ? contact.whatsappLabels
+          : Array.isArray(contact.whatsapp_labels)
+            ? contact.whatsapp_labels
+            : [],
         conversationId: contact.conversationId || undefined,
         sessionId: contact.sessionId,
         archived: Boolean(contact.archived === true || String(contact.status ?? "").toLowerCase() === "archived"),
         status: contact.archived === true ? "archived" : contact.status,
         temperature: contact.lead_temperature,
-        funnelStage: contact.funnel_stage,
+        funnelStage: normalizeUiFunnelStage(contact.funnel_stage || contact.funnelStage),
         avatarUrl: contact.profilePicUrl || contact.avatarUrl || contact.profilePictureUrl || contact.profile_picture_url || contact.avatar,
       } satisfies ContactRow));
 
@@ -464,6 +470,7 @@ export default function Contacts() {
       updatedAt: contact.updatedAt,
       isGroup: contact.isGroup,
       tags: contact.tags,
+      whatsappLabels: contact.whatsappLabels,
       temperature: contact.temperature,
       status: contact.status,
       unread: contact.unread,

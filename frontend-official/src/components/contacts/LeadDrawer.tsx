@@ -128,15 +128,68 @@ interface LeadDrawerProps {
   fromInbox?: boolean;
 }
 
+const FUNNEL_STAGE_ALIASES: Record<string, string> = {
+  new_lead: "new_lead",
+  lead: "new_lead",
+  novo_lead: "new_lead",
+  interested: "interested",
+  first_contact: "interested",
+  qualifying: "interested",
+  qualificacao: "interested",
+  atendimento: "interested",
+  em_atendimento: "interested",
+  price_sent: "price_sent",
+  orcamento: "price_sent",
+  negotiation: "negotiation",
+  negociacao: "negotiation",
+  em_negociacao: "negotiation",
+  agendado: "negotiation",
+  agendando: "negotiation",
+  ready_to_buy: "ready_to_buy",
+  fechamento: "ready_to_buy",
+  lead_quente: "ready_to_buy",
+  dados_entrega: "ready_to_buy",
+  ficha_gerada: "ready_to_buy",
+  aguarda_pix: "aguarda_pix",
+  aguardando_pix: "aguarda_pix",
+  aguardando_pagamento: "aguarda_pix",
+  payment_pending: "aguarda_pix",
+  pago: "pago",
+  paid: "pago",
+  closed: "pago",
+  closed_won: "pago",
+  won: "pago",
+  concluido: "pago",
+  finalizado: "pago",
+  suporte: "suporte",
+  support: "suporte",
+  intervencao_humana: "intervencao_humana",
+  precisa_humano: "intervencao_humana",
+  lost: "lost",
+  cancelado: "lost",
+  perdido: "lost",
+};
+
+export function normalizeUiFunnelStage(rawStage?: string | null): string {
+  const clean = String(rawStage || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, "_");
+  if (!clean) return "new_lead";
+  return FUNNEL_STAGE_ALIASES[clean] || clean;
+}
+
 const FUNNEL_STAGES = [
-  { value: "new_lead", label: "🟢 Lead Novo" },
-  { value: "first_contact", label: "💬 Primeiro Contato" },
-  { value: "price_sent", label: "🏷️ Preço Enviado" },
-  { value: "interested", label: "💡 Interessado" },
+  { value: "new_lead", label: "🌱 Novo Lead" },
+  { value: "interested", label: "💬 Em Atendimento" },
+  { value: "price_sent", label: "📑 Orçamento Enviado" },
   { value: "negotiation", label: "🤝 Em Negociação" },
-  { value: "ready_to_buy", label: "⚡ Pronto p/ Comprar" },
-  { value: "closed", label: "🏆 Venda Fechada" },
-  { value: "lost", label: "❌ Perdido" },
+  { value: "ready_to_buy", label: "📦 Dados / Fechamento" },
+  { value: "aguarda_pix", label: "💳 Aguardando Pagamento" },
+  { value: "pago", label: "🏆 Pago / Fechado" },
+  { value: "lost", label: "❌ Cancelado / Perdido" },
 ];
 
 // Cores Oficiais das Etiquetas do WhatsApp Business
@@ -151,11 +204,12 @@ const WPP_PALETTE = [
 
 export const FUNNEL_STAGES_PIPELINE = [
   { id: "new_lead", label: "Novo Lead", color: "border-sky-500/40 text-sky-400 bg-sky-500/10", icon: "🌱" },
-  { id: "qualifying", label: "Qualificação", color: "border-indigo-500/40 text-indigo-400 bg-indigo-500/10", icon: "🎯" },
+  { id: "interested", label: "Atendimento", color: "border-indigo-500/40 text-indigo-400 bg-indigo-500/10", icon: "💬" },
   { id: "price_sent", label: "Orçamento", color: "border-amber-500/40 text-amber-400 bg-amber-500/10", icon: "📑" },
   { id: "negotiation", label: "Negociação", color: "border-orange-500/40 text-orange-400 bg-orange-500/10", icon: "🤝" },
-  { id: "payment_pending", label: "Pagamento", color: "border-emerald-500/40 text-emerald-400 bg-emerald-500/10", icon: "💳" },
-  { id: "won", label: "Fechado", color: "border-green-500/50 text-green-300 bg-green-500/20", icon: "🏆" },
+  { id: "ready_to_buy", label: "Fechamento", color: "border-cyan-500/40 text-cyan-300 bg-cyan-500/10", icon: "📦" },
+  { id: "aguarda_pix", label: "Aguarda PIX", color: "border-purple-500/40 text-purple-300 bg-purple-500/10", icon: "💳" },
+  { id: "pago", label: "Pago", color: "border-green-500/50 text-green-300 bg-green-500/20", icon: "🏆" },
 ] as const;
 
 export const LEAD_TEMPERATURES = [
@@ -196,7 +250,7 @@ export function LeadDrawer({ lead, onClose, onUpdateLead, fromInbox = false }: L
   const [isEditingName, setIsEditingName] = useState(false);
   const [editName, setEditName] = useState(lead?.name || "");
   const [currentTemp, setCurrentTemp] = useState(lead?.temperature || "cold");
-  const [currentFunnel, setCurrentFunnel] = useState(lead?.funnelStage || "new_lead");
+  const [currentFunnel, setCurrentFunnel] = useState(normalizeUiFunnelStage(lead?.funnelStage));
   const [currentTags, setCurrentTags] = useState<string[]>(Array.isArray(lead?.tags) ? lead.tags : []);
   const [showAddLabelInline, setShowAddLabelInline] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState("");
@@ -224,7 +278,7 @@ export function LeadDrawer({ lead, onClose, onUpdateLead, fromInbox = false }: L
     if (lead) {
       setEditName(lead.name || "");
       setCurrentTemp(lead.temperature || "cold");
-      setCurrentFunnel(lead.funnelStage || "new_lead");
+      setCurrentFunnel(normalizeUiFunnelStage(lead.funnelStage));
       setCurrentTags(Array.isArray(lead.tags) ? lead.tags : []);
       setLeadNotes(lead.notes || "");
       setIsEditingName(false);

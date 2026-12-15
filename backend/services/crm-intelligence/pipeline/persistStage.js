@@ -19,6 +19,17 @@ class PersistStage {
         context.conversationId, 
         updatePayload
       );
+
+      if (context.funnelStage && context.funnelStage !== context.previousFunnelStage && context.contact?.phone) {
+        const labelsSync = require('../../whatsapp/labelsSync');
+        void labelsSync.syncFunnelStageToWhatsAppLabel({
+          companyId: context.conversation?.company_id || context.conversation?.companyId || 'default',
+          sessionId: context.sessionId || context.conversation?.session_id || 'main',
+          phone: context.contact.phone,
+          funnelStage: context.funnelStage,
+          io: context.store?.io,
+        }).catch(() => {});
+      }
       
       console.log(`[CRM_DB_UPDATED] Conversa ${context.conversationId} atualizada.`);
     } catch (err) {

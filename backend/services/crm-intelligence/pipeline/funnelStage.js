@@ -1,14 +1,16 @@
-const { getNextFunnelStage } = require('../../salesFunnel');
+const { getNextFunnelStage, normalizeFunnelStage } = require('../../salesFunnel');
 
 class FunnelStage {
   async execute(context) {
     const start = performance.now();
     try {
-      const currentStage = context.conversation?.funnel_stage || 'new_lead';
+      const currentStage = normalizeFunnelStage(context.conversation?.funnel_stage || 'new_lead');
+      context.previousFunnelStage = currentStage;
       context.funnelStage = getNextFunnelStage(
         currentStage,
         context.analysis,
-        context.message
+        context.message,
+        { direction: 'inbound' }
       );
     } catch (err) {
       console.error('[CRM:FunnelStage] Falha na extracao de funil', err);

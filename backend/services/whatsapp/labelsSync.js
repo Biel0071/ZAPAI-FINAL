@@ -113,8 +113,85 @@ async function handleLabelAssociation(evt, ctx, deps = defaultDeps()) {
 
   deps.conversationRepository.invalidateConversationCache?.(companyId);
   const updated = await deps.conversationRepository.getConversationById(conv.id, companyId);
+
+  // Bidirectional funnel sync: when a real WhatsApp Business label maps to a canonical funnel stage, update funnel_stage too (without touching tags)
+  if (action === 'add') {
+    try {
+      const salesFunnel = require('../salesFunnel');
+      const mappedStage = salesFunnel.mapWhatsAppLabelToFunnelStage(labelName);
+      if (mappedStage && salesFunnel.normalizeFunnelStage(conv.funnel_stage || conv.funnelStage) !== mappedStage) {
+        await deps.query(
+          'UPDATE conversations SET funnel_stage = $1, updated_at = updated_at WHERE id = $2 AND company_id = $3',
+          [mappedStage, conv.id, companyId]
+        );
+        deps.conversationRepository.invalidateConversationCache?.(companyId);
+        if (updated) {
+          updated.funnel_stage = mappedStage;
+          updated.funnelStage = mappedStage;
+        }
+        io?.emit('funnel_updated', { conversationId: conv.id, funnel_stage: mappedStage, phone: conv.phone });
+      }
+    } catch (_) {}
+  }
+
   emitConversation(io, updated);
   return updated;
+}
+
+/**
+ * Syncs a canonical funnel_stage change to the corresponding real WhatsApp Business label
+ * (only swaps funnel-mapped labels; never deletes human/custom labels).
+ */
+async function syncFunnelStageToWhatsAppLabel({ companyId = 'default', sessionId = 'main', phone = '', funnelStage = '', io = null } = {}, customDeps = null) {
+  if (!phone || !funnelStage) return { synced: false, reason: 'missing_params' };
+  const salesFunnel = require('../salesFunnel');
+  const queryFn = customDeps?.query || require('../../src/infrastructure/config/database').query;
+  const sessionMgr = customDeps?.sessionManager || require('../sessionManager');
+  const cleanSession = String(sessionId || 'main').trim() || 'main';
+  const cleanCompany = String(companyId || 'default').trim() || 'default';
+
+  const labelsRes = await queryFn(
+    `SELECT id, name, deleted FROM whatsapp_labels WHERE company_id = $1 AND (session_id = $2 OR session_id = 'main') AND deleted = false`,
+    [cleanCompany, cleanSession]
+  ).catch(() => ({ rows: [] }));
+  const availableLabels = labelsRes.rows || [];
+  if (!availableLabels.length) return { synced: false, reason: 'no_whatsapp_labels' };
+
+  const targetLabel = salesFunnel.resolveWhatsAppLabelForFunnelStage(funnelStage, availableLabels);
+  if (!targetLabel) return { synced: false, reason: 'no_matching_label' };
+
+  const sess = customDeps?.sock
+    ? { sock: customDeps.sock }
+    : (sessionMgr.getSession(cleanSession) || sessionMgr.getConnectedSessionOrNull?.());
+  const sock = sess?.sock;
+  if (!sock) return { synced: false, reason: 'session_offline', targetLabel: targetLabel.name };
+
+  const jid = String(phone).includes('@') ? String(phone) : `${String(phone).replace(/\D/g, '')}@s.whatsapp.net`;
+  const funnelLabelIds = salesFunnel.getAllFunnelMappedLabelIds(availableLabels);
+
+  for (const oldId of funnelLabelIds) {
+    if (String(oldId) === String(targetLabel.id)) continue;
+    try {
+      if (typeof sock.removeChatLabel === 'function') {
+        await sock.removeChatLabel(jid, String(oldId)).catch(() => {});
+      } else if (typeof sock.chatModify === 'function') {
+        await sock.chatModify({ removeChatLabel: { labelId: String(oldId) } }, jid).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  try {
+    if (typeof sock.addChatLabel === 'function') {
+      await sock.addChatLabel(jid, String(targetLabel.id)).catch(() => {});
+    } else if (typeof sock.chatModify === 'function') {
+      await sock.chatModify({ addChatLabel: { labelId: String(targetLabel.id) } }, jid).catch(() => {});
+    }
+  } catch (_) {}
+
+  if (io) {
+    io.emit('whatsapp:funnel_label_synced', { companyId: cleanCompany, sessionId: cleanSession, phone, funnelStage, labelId: targetLabel.id, labelName: targetLabel.name });
+  }
+  return { synced: true, targetLabel: targetLabel.name, labelId: String(targetLabel.id) };
 }
 
 /** Pure mapper for an app-state quick_reply action (shortcut + message + optional deleted flag). */
@@ -136,4 +213,4 @@ function mapQuickReplyAction(action = {}) {
   return mapped;
 }
 
-module.exports = { handleLabelEdit, handleLabelAssociation, mapQuickReplyAction, placeholderName, WPP_LABEL_COLORS };
+module.exports = { handleLabelEdit, handleLabelAssociation, syncFunnelStageToWhatsAppLabel, mapQuickReplyAction, placeholderName, WPP_LABEL_COLORS };

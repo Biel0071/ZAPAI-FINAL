@@ -603,7 +603,7 @@ async function dispatchSingleMessage(state, contact, io) {
           sessionId: state.sessionId || 'main',
           remoteJid: jid,
           aiEnabled: true,
-          funnelStage: 'Lead_Quente',
+          funnelStage: 'ready_to_buy',
           leadTemperature: 'hot',
           tags: ['robo_ativo', 'recuperacao'],
           lastMessage: textToSend,
@@ -664,6 +664,12 @@ async function dispatchSingleMessage(state, contact, io) {
           }
         }
 
+        const salesFunnel = require('./salesFunnel');
+        const cleanedCampaignTags = salesFunnel.mergeCanonicalLeadTags(currentTags, {
+          funnelStage: 'ready_to_buy',
+          temperature: 'hot',
+        });
+
         const nowIso = new Date().toISOString();
         await conversationRepository.updateConversationState(conversation.id, {
           lastMessage: textContent,
@@ -672,13 +678,21 @@ async function dispatchSingleMessage(state, contact, io) {
           last_message_at: nowIso,
           aiEnabled: true,
           ai_reactivate_at: null,
-          funnel_stage: 'Lead_Quente',
+          funnel_stage: 'ready_to_buy',
           lead_temperature: 'hot',
-          tags: currentTags,
+          tags: cleanedCampaignTags,
         });
 
         // Sincroniza etiquetas reais com WhatsApp Labels (Baileys) se conectado
         try {
+          const labelsSync = require('./whatsapp/labelsSync');
+          await labelsSync.syncFunnelStageToWhatsAppLabel({
+            companyId: state.companyId || 'default',
+            sessionId: state.sessionId || 'main',
+            phone: targetPhone,
+            funnelStage: 'ready_to_buy',
+            io: state.io || io || global.io,
+          }).catch(() => {});
           const preferredSession = sessionManager.getSession(state.sessionId || 'main');
           const sock = preferredSession?.sock;
           if (sock) {
@@ -689,7 +703,7 @@ async function dispatchSingleMessage(state, contact, io) {
             );
             const existingLabels = labelsRes.rows || [];
             for (const lbl of existingLabels) {
-              if (currentTags.some((t) => String(t).toLowerCase() === String(lbl.name).toLowerCase())) {
+              if (cleanedCampaignTags.some((t) => String(t).toLowerCase() === String(lbl.name).toLowerCase())) {
                 if (typeof sock.addChatLabel === 'function') {
                   await sock.addChatLabel(jid, String(lbl.id)).catch(() => {});
                 } else if (typeof sock.chatModify === 'function') {

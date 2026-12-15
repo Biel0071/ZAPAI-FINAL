@@ -1725,9 +1725,10 @@ export default function Campaigns() {
       const conversations = await apiService.getConversations(false);
       const matchingPhones = conversations
         .filter((conv) => {
-          const cTags = (conv.tags || []).map((t) => t.toLowerCase());
-          const wLabels = (conv.whatsappLabels || []).map((t) => t.toLowerCase());
-          const all = new Set([...cTags, ...wLabels]);
+          const cTags = (conv.tags || []).map((t) => String(t).toLowerCase());
+          const wLabels = (conv.whatsappLabels || []).map((t) => String(t).toLowerCase());
+          const fStage = String((conv as any).funnel_stage || (conv as any).funnelStage || "").toLowerCase();
+          const all = new Set([...cTags, ...wLabels, ...(fStage ? [fStage] : [])]);
           for (const t of tagsToFilter) {
             if (all.has(t)) return true;
           }
@@ -4016,6 +4017,45 @@ listSection={
                   })}
                 </div>
               )}
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-border/40">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                Etapas do Funil de Atendimento & Vendas
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: "new_lead", label: "Novo Lead" },
+                  { id: "interested", label: "Em Atendimento" },
+                  { id: "price_sent", label: "Orçamento Enviado" },
+                  { id: "negotiation", label: "Em Negociação" },
+                  { id: "ready_to_buy", label: "Dados / Fechamento" },
+                  { id: "aguarda_pix", label: "Aguardando Pagamento" },
+                  { id: "pago", label: "Pago / Fechado" },
+                ].map((stageItem) => {
+                  const isSelected = selectedTagNames.includes(stageItem.id);
+                  return (
+                    <button
+                      key={stageItem.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTagNames((prev) =>
+                          isSelected ? prev.filter((n) => n !== stageItem.id) : [...prev, stageItem.id]
+                        );
+                      }}
+                      className={cn(
+                        "flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer",
+                        isSelected
+                          ? "border-primary bg-primary/15 text-primary font-semibold"
+                          : "border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <span>{stageItem.label}</span>
+                      {isSelected && <Check className="h-3 w-3 stroke-[3]" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="space-y-1.5 pt-2 border-t border-border/40">

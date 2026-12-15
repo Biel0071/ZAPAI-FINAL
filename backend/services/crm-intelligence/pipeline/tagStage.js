@@ -1,4 +1,4 @@
-const { buildLeadTags } = require('../../salesFunnel');
+const { mergeCanonicalLeadTags } = require('../../salesFunnel');
 const aiIntelligenceService = require('../../aiIntelligenceService');
 
 class TagStage {
@@ -12,13 +12,10 @@ class TagStage {
       const memoryTags = Array.isArray(memoryContext?.tags) ? memoryContext.tags : [];
       const convTags = Array.isArray(context.conversation?.tags) ? context.conversation.tags : [];
       
-      const newTags = buildLeadTags(context.analysis, context.funnelStage);
-      
-      context.tags = Array.from(new Set([
-        ...convTags,
-        ...newTags,
-        ...memoryTags,
-      ]));
+      context.tags = mergeCanonicalLeadTags([...convTags, ...memoryTags], {
+        funnelStage: context.funnelStage || context.conversation?.funnel_stage || 'new_lead',
+        temperature: context.analysis?.lead_temperature || context.conversation?.lead_temperature || null,
+      });
       
       context.summary = memoryContext?.summary || context.conversation?.summary;
       

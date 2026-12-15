@@ -9,7 +9,7 @@ const messagesController = require('../src/api/controllers/messagesController');
 const contactRepository = require('../src/data/repositories/contactRepository');
 const aiIntelligenceService = require('./aiIntelligenceService');
 const { analyzeLeadIntent } = require('./leadAnalyzer');
-const { buildLeadTags, getNextFunnelStage } = require('./salesFunnel');
+const { buildLeadTags, getNextFunnelStage, mergeCanonicalLeadTags, normalizeFunnelStage } = require('./salesFunnel');
 const { generateSalesStrategy } = require('./salesStrategyEngine');
 const conversationRuntimeService = require('../src/messaging/inbox/inbox/services/ConversationRuntimeService');
 const { emitAIResponseProgress } = require('./aiResponseProgressService');
@@ -420,6 +420,7 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
         leadAlgorithm,
         salesStrategy,
         tags: crmContext.tags || conversation?.tags || [],
+        whatsappLabels: authoritativeConversation?.whatsappLabels || authoritativeConversation?.whatsapp_labels || conversation?.whatsappLabels || conversation?.whatsapp_labels || [],
         notes: crmContext.notes || conversation?.notes || '',
         orderStatus: crmContext.orderStatus || leadAnalysis.intent,
         currentIssue: crmContext.currentIssue,
@@ -590,27 +591,31 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
     return { success: false, reason: 'ai_empty_reply' };
   }
 
-  // 7. Process AI metadata (funnel stage and tags) if available (skip on circuit breaker to preserve intervention status)
-  if (ai.analysis && !ai.circuitBreakerTriggered) {
+  // 7. Process AI metadata (funnel stage, clean tags & WhatsApp Business label sync) if reply succeeded without circuit breaker
+  if (ai && ai.reply && !ai.circuitBreakerTriggered) {
     try {
-      let finalFunnelStage = ai.analysis.funnel_stage;
-      let tagsToAdd = Array.isArray(ai.analysis.tags_to_add) ? ai.analysis.tags_to_add : [];
-      
-      const FUNNEL_STAGES = ['new_lead', 'interested', 'price_sent', 'negotiation', 'ready_to_buy', 'closed', 'lost'];
-      if (finalFunnelStage && !FUNNEL_STAGES.includes(finalFunnelStage)) {
-        finalFunnelStage = undefined;
-      }
+      const currentCanonical = normalizeFunnelStage(crmContext.funnelStage || funnelStage || 'new_lead');
+      const suggestedStage = ai.analysis?.funnel_stage ? normalizeFunnelStage(ai.analysis.funnel_stage) : null;
+      const outboundStage = getNextFunnelStage(currentCanonical, leadAnalysis, ai.reply, {
+        direction: 'outbound',
+        catalogPricing: ai.catalogPricing || null,
+      });
+      const finalFunnelStage = suggestedStage && getNextFunnelStage(outboundStage, {}, '', { direction: 'outbound' }) !== suggestedStage
+        ? (require('./salesFunnel').getStageOrder(suggestedStage) > require('./salesFunnel').getStageOrder(outboundStage) ? suggestedStage : outboundStage)
+        : (suggestedStage || outboundStage);
 
-      const finalTags = Array.from(new Set([
-        ...tags,
-        ...tagsToAdd.map(t => String(t).trim().toLowerCase())
-      ])).filter(Boolean);
+      const tagsToAdd = Array.isArray(ai.analysis?.tags_to_add) ? ai.analysis.tags_to_add : [];
+      const finalTags = mergeCanonicalLeadTags(tags, {
+        funnelStage: finalFunnelStage,
+        temperature: leadAnalysis?.lead_temperature || null,
+        extraTags: tagsToAdd,
+      });
 
       const updatePayload = {};
       if (finalFunnelStage) updatePayload.funnel_stage = finalFunnelStage;
       updatePayload.tags = finalTags;
 
-      if (ai.analysis.address) {
+      if (ai.analysis?.address) {
         const address = ai.analysis.address;
         const contactPhone = ai.analysis.phone || '';
         let notesText = `Endereço de Entrega: ${address}`;
@@ -640,6 +645,16 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
       });
       if (finalFunnelStage) {
         io?.emit('funnel_updated', { conversationId, funnel_stage: finalFunnelStage, phone });
+        if (finalFunnelStage !== currentCanonical) {
+          const labelsSync = require('./whatsapp/labelsSync');
+          void labelsSync.syncFunnelStageToWhatsAppLabel({
+            companyId: conversation?.company_id || companyId || 'default',
+            sessionId: sessionId || conversation?.session_id || 'main',
+            phone,
+            funnelStage: finalFunnelStage,
+            io,
+          }).catch(() => {});
+        }
       }
 
       try {

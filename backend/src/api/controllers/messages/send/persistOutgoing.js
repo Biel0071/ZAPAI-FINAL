@@ -114,16 +114,30 @@ async function persistOutgoingMessageRecord(store, payload) {
     ))
   );
 
-  if (payload.source !== 'ai' && Array.isArray(conversation.tags)) {
-    const cleanedTags = conversation.tags.filter((t) => {
-      const l = String(t).toLowerCase();
-      return !['intervencao_humana', 'precisa_humano', 'delirio_evitado', 'atencao_humana', 'needs_human', 'intervenção', 'intervencao'].some((k) => l.includes(k));
+  let previousCanonicalStage = conversation.funnel_stage || conversation.funnelStage || 'new_lead';
+  let resolvedOutboundStage = null;
+  if (payload.source !== 'ai') {
+    const salesFunnel = require('../../../../../services/salesFunnel');
+    const normalizedBase = salesFunnel.normalizeFunnelStage(previousCanonicalStage);
+    previousCanonicalStage = normalizedBase;
+    const effectiveBase = normalizedBase === 'intervencao_humana' ? 'interested' : normalizedBase;
+    const nextStage = exactText
+      ? salesFunnel.getNextFunnelStage(effectiveBase, {}, exactText, { direction: 'outbound' })
+      : effectiveBase;
+    const cleanedNonHumanTags = Array.isArray(conversation.tags)
+      ? conversation.tags.filter((t) => {
+          const l = String(t).toLowerCase();
+          return !['intervencao_humana', 'precisa_humano', 'delirio_evitado', 'atencao_humana', 'needs_human', 'intervenção', 'intervencao'].some((k) => l.includes(k));
+        })
+      : [];
+    const nextTags = salesFunnel.mergeCanonicalLeadTags(cleanedNonHumanTags, {
+      funnelStage: nextStage,
+      temperature: conversation.lead_temperature || null,
     });
-    if (cleanedTags.length !== conversation.tags.length) {
-      updateFields.tags = cleanedTags;
-    }
-    if (conversation.funnel_stage === 'intervencao_humana' || conversation.funnel_stage === 'precisa_humano') {
-      updateFields.funnel_stage = 'em_atendimento';
+    updateFields.tags = nextTags;
+    if (nextStage !== normalizedBase || normalizedBase === 'intervencao_humana') {
+      updateFields.funnel_stage = nextStage;
+      resolvedOutboundStage = nextStage;
     }
   }
 
@@ -147,6 +161,26 @@ async function persistOutgoingMessageRecord(store, payload) {
     } else {
       store.conversations.push(updatedConversation);
     }
+  }
+
+  if (resolvedOutboundStage && resolvedOutboundStage !== previousCanonicalStage && !payload.deferDeliveryEffects) {
+    const effectiveCompanyId = payload.companyId || conversation.companyId || conversation.company_id || 'default';
+    const effectiveSessionId = payload.sessionId || conversation.sessionId || conversation.session_id || sessionManager.DEFAULT_SESSION;
+    setImmediate(() => {
+      try {
+        const ioRef = store?.io || global.io;
+        if (updatedConversation) ioRef?.emit('conversation_updated', updatedConversation);
+        ioRef?.emit('funnel_updated', { conversationId: conversation.id, funnel_stage: resolvedOutboundStage, phone: payload.phone });
+        const labelsSync = require('../../../../../services/whatsapp/labelsSync');
+        void labelsSync.syncFunnelStageToWhatsAppLabel({
+          companyId: effectiveCompanyId,
+          sessionId: effectiveSessionId,
+          phone: payload.phone,
+          funnelStage: resolvedOutboundStage,
+          io: ioRef,
+        }).catch(() => {});
+      } catch (_) {}
+    });
   }
 
   // Real-time continuous evolution from human Inbox replies (non-blocking)
