@@ -216,15 +216,27 @@ async function processMessage({ payload, conversation, store, sock, sessionId })
 
   // 3. Rules Engine: Business Hours Check
   const { businessHours: bhConfig } = require('../src/infrastructure/config/businessHours');
-  if (bhConfig.autoReplyOutsideHours !== false && !isBusinessOpen()) {
+  let storedBusinessHours = null;
+  try {
     const systemSettingsRepository = require('../src/data/repositories/systemSettingsRepository');
-    let businessHours = { absenceMessage: 'No momento estamos fechados. Retornaremos em breve!' };
-    try {
+    if (typeof systemSettingsRepository?.getSetting === 'function') {
       const raw = await systemSettingsRepository.getSetting('business_hours');
       if (raw && raw.value) {
-        businessHours = typeof raw.value === 'string' ? JSON.parse(raw.value) : raw.value;
+        storedBusinessHours = typeof raw.value === 'string' ? JSON.parse(raw.value) : raw.value;
       }
-    } catch {}
+    }
+  } catch {}
+
+  const effectiveAutoReplyOutsideHours =
+    storedBusinessHours && storedBusinessHours.autoReplyOutsideHours !== undefined
+      ? storedBusinessHours.autoReplyOutsideHours
+      : bhConfig.autoReplyOutsideHours;
+  const aiAttend24h = Boolean(storedBusinessHours && storedBusinessHours.aiAttend24h === true);
+
+  if (!aiAttend24h && effectiveAutoReplyOutsideHours !== false && !isBusinessOpen()) {
+    const businessHours = storedBusinessHours || {
+      absenceMessage: 'No momento estamos fechados. Retornaremos em breve!',
+    };
 
     const reactivationService = require('./reactivationService');
     await reactivationService.enqueueOutofHoursContact({
@@ -819,7 +831,7 @@ function splitLongMessage(text) {
       if (targetQR) {
         console.log(`[AutomationEngine] Triggering coupled quick reply "${targetQR.title}" (ID: ${targetQR.id}) for ${phone}`);
         const items = Array.isArray(targetQR.items) && targetQR.items.length > 0 ? targetQR.items : (targetQR.steps || []);
-        let cumulativeDelay = 2500;
+        let cumulativeDelay = plannedResponseDelayMs + 2000;
         const qrQueueItems = [];
         for (const item of items) {
           const itemType = item.type || 'text';
@@ -837,10 +849,13 @@ function splitLongMessage(text) {
                 text: val,
                 metadata: {
                   ai_response: true,
+                  conversationId,
                   source: 'ai',
                   agentName: matchedAgent?.name || 'Atendente',
                   quickReplyId: targetQR.id,
                   responseDelayMs: cumulativeDelay,
+                  burstKey: payload?.burstKey || null,
+                  burstEpoch: payload?.burstEpoch || null,
                 }
               });
             }
@@ -854,12 +869,15 @@ function splitLongMessage(text) {
               mediaPath: item.value,
               metadata: {
                 ai_response: true,
+                conversationId,
                 source: 'ai',
                 agentName: matchedAgent?.name || 'Atendente',
                 quickReplyId: targetQR.id,
                 ptt: itemType === 'audio',
                 responseDelayMs: cumulativeDelay,
                 typingDelayMs: itemType === 'audio' ? 2500 : 1200,
+                burstKey: payload?.burstKey || null,
+                burstEpoch: payload?.burstEpoch || null,
               }
             });
           }
@@ -884,11 +902,14 @@ function splitLongMessage(text) {
         mediaPath: m.value,
         metadata: {
           ai_response: true,
+          conversationId,
           source: 'ai',
           agentName: matchedAgent?.name || 'Atendente',
           ptt: m.type === 'audio',
-          responseDelayMs: m.delayMs || 2000,
+          responseDelayMs: plannedResponseDelayMs + (m.delayMs || 2000),
           typingDelayMs: m.type === 'audio' ? 2500 : 1200,
+          burstKey: payload?.burstKey || null,
+          burstEpoch: payload?.burstEpoch || null,
         }
       });
     }

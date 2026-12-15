@@ -13,10 +13,18 @@ const {
 const PRECISION_RANK = {
   none: 0,
   ddd: 1,
-  city: 2,
-  cep: 3,
-  street: 4,
+  ip: 2,
+  city: 3,
+  neighborhood: 4,
+  cep: 5,
+  street: 6,
 };
+
+const METRO_CITIES_BY_DDD = Object.freeze({
+  '31': ['Belo Horizonte', 'Ribeirão das Neves', 'Contagem', 'Betim', 'Santa Luzia', 'Vespasiano', 'Nova Lima'],
+  '11': ['São Paulo', 'Guarulhos', 'São Bernardo do Campo', 'Santo André', 'Osasco'],
+  '21': ['Rio de Janeiro', 'Duque de Caxias', 'São Gonçalo', 'Nova Iguaçu', 'Niterói'],
+});
 
 const inMemoryCepCache = new Map();
 
@@ -87,17 +95,34 @@ function extractAddressSignalsFromText(rawText) {
       cep = normalizeValidCep(`${dashedCepMatch[1]}${dashedCepMatch[2]}`);
     }
   }
-  if (!cep && /\b(?:entrega|entregar|frete|moro|endereco|endereço|rua|av\.?|avenida|bairro|cidade|enviar)\b/i.test(text)) {
-    const bareCepMatch = text.match(/\b(\d{8})\b/);
-    if (bareCepMatch) {
-      cep = normalizeValidCep(bareCepMatch[1]);
+  const hasMultilineSheetOrAddressCue =
+    /\b(?:entrega|entregar|frete|moro|endereco|endereço|rua|r\.|av\.?|avenida|alameda|travessa|estrada|rodovia|bairro|cidade|enviar|refer[eê]ncia|nome\s+completo|cpf)\b/i.test(text) ||
+    text.split(/\r?\n/).filter((l) => l.trim().length > 0).length >= 2;
+  if (!cep && hasMultilineSheetOrAddressCue) {
+    const spacedOrBareCep = text.match(/(?:^|[\s,;:])(\d{5})\s*(\d{3})(?=$|[\s,;.)])/);
+    if (spacedOrBareCep) {
+      cep = normalizeValidCep(`${spacedOrBareCep[1]}${spacedOrBareCep[2]}`);
     }
   }
 
   let street = null;
-  const streetMatch = text.match(/\b((?:Rua|R\.|Avenida|Av\.|Alameda|Travessa|Estrada|Rodovia|Pra[çc]a|Viela|Loteamento|Condom[ií]nio)\s+[^\n,;|]{3,80}(?:\s*(?:,|n[º°o\.]*|num(?:ero)?)\s*\d{1,6})?)/i);
+  let streetNumber = null;
+  const streetMatch = text.match(/\b((?:Rua|R\.|R:|Avenida|Av\.|Av|Alameda|Al\.|Travessa|Tv\.|Estrada|Est\.|Rodovia|Rod\.|Pra[çc]a|P[çc]\.|Beco|Viela|Loteamento|Condom[ií]nio|Cond\.|Fazenda|S[ií]tio|Ch[áa]cara)\s+[^\n;|]{3,90})/i);
   if (streetMatch) {
-    street = streetMatch[1].replace(/\s+/g, ' ').trim().slice(0, 200);
+    let rawStreet = streetMatch[1].replace(/\bcep\b.*$/i, '').replace(/\s+/g, ' ').trim();
+    // Keep street + number concise without swallowing trailing CPF/phone/city tails
+    const segs = rawStreet.split(/\s*,\s*/);
+    if (segs.length >= 2 && /^\d{1,6}[A-Za-z]?$/.test(segs[1].replace(/^(?:n[º°o\.]*|num(?:ero)?)\s*/i, '').trim())) {
+      streetNumber = segs[1].replace(/\D/g, '') || null;
+      rawStreet = `${segs[0]}, ${segs[1]}`;
+    } else {
+      rawStreet = segs[0];
+      const numMatch = rawStreet.match(/\b(?:n[º°o\.]*|num(?:ero)?)\s*(\d{1,6})\b|\s(\d{1,5})\s*$/i);
+      if (numMatch) {
+        streetNumber = numMatch[1] || numMatch[2] || null;
+      }
+    }
+    street = rawStreet.slice(0, 200).trim();
   }
 
   let neighborhood = null;
@@ -107,6 +132,20 @@ function extractAddressSignalsFromText(rawText) {
     if (cand.length >= 2 && cand.length <= 45) {
       neighborhood = cand;
     }
+  }
+  if (!neighborhood && streetMatch) {
+    const afterStreet = streetMatch[1].slice(street ? street.length : 0);
+    const commaParts = afterStreet.split(/\s*[,–-]\s*/).map((s) => s.trim()).filter(Boolean);
+    const candNeigh = commaParts.find(
+      (p) => p.length >= 3 && p.length <= 40 && !/^\d+$/.test(p) && !/^(?:brasil|mg|sp|rj|ba|es|pr|sc|rs|go|df|ce|pe)$/i.test(p) && !lookupCityOffline(p, null)
+    );
+    if (candNeigh) neighborhood = candNeigh;
+  }
+
+  let ip = null;
+  const ipMatch = text.match(/\b(?:ip|client_ip|endereco_ip|ip_address)\s*[:=]?\s*((?:\d{1,3}\.){3}\d{1,3})\b/i);
+  if (ipMatch) {
+    ip = ipMatch[1].trim();
   }
 
   let city = null;
@@ -150,22 +189,22 @@ function extractAddressSignalsFromText(rawText) {
     }
   }
 
-  return { cep, street, neighborhood, city, state };
+  return { cep, street, streetNumber, neighborhood, city, state, ip };
 }
 
 function hasAddressSignalFast(rawText) {
   const text = stripMessageMeta(rawText);
   if (!text) return false;
-  return /\b\d{5}-?\d{3}\b|\b(?:cep|rua|avenida|av\.|alameda|travessa|bairro|cidade|endere[çc]o)\b/i.test(text);
+  return /\b\d{5}\s*-?\s*\d{3}\b|\b(?:cep|rua|r\.|avenida|av\.|av\s+|alameda|al\.|travessa|tv\.|rodovia|rod\.|estrada|condom[ií]nio|loteamento|bairro|cidade|endere[çc]o|ponto\s+de\s+refer[eê]ncia)\b/i.test(text);
 }
 
-async function fetchJsonWithTimeout(url, timeoutMs = 2500) {
+async function fetchJsonWithTimeout(url, timeoutMs = 2500, headers = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...headers },
       signal: controller.signal,
     });
     if (!response.ok) return null;
@@ -175,6 +214,236 @@ async function fetchJsonWithTimeout(url, timeoutMs = 2500) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function isPublicIpv4(rawIp) {
+  const parts = String(rawIp || '').trim().split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (nums[0] === 0 || nums[0] === 10 || nums[0] === 127) return false;
+  if (nums[0] === 192 && nums[1] === 168) return false;
+  if (nums[0] === 169 && nums[1] === 254) return false;
+  if (nums[0] === 172 && nums[1] >= 16 && nums[1] <= 31) return false;
+  return true;
+}
+
+async function lookupIpWithCache(rawIp, { allowNetwork = true, dbQuery = null } = {}) {
+  const cleanIp = String(rawIp || '').trim();
+  if (!isPublicIpv4(cleanIp)) return null;
+
+  const cacheKey = `ip:${cleanIp}`;
+  if (inMemoryCepCache.has(cacheKey)) {
+    return inMemoryCepCache.get(cacheKey);
+  }
+
+  const dbHit = await readCacheFromDb(cacheKey, dbQuery);
+  if (dbHit && Number.isFinite(Number(dbHit.lat)) && Number.isFinite(Number(dbHit.lng))) {
+    const normalized = {
+      cacheKey,
+      city: dbHit.city || null,
+      stateCode: dbHit.state || null,
+      stateName: STATE_BY_REGION[dbHit.state]?.stateName || null,
+      region: STATE_BY_REGION[dbHit.state]?.region || null,
+      lat: Number(dbHit.lat),
+      lng: Number(dbHit.lng),
+      precision: 'ip',
+      source: dbHit.source || 'ip_cache',
+    };
+    inMemoryCepCache.set(cacheKey, normalized);
+    return normalized;
+  }
+
+  if (!allowNetwork) return null;
+
+  const ipData = await fetchJsonWithTimeout(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, 2000);
+  if (!ipData || ipData.success === false || String(ipData.country_code || '').toUpperCase() !== 'BR') {
+    return null;
+  }
+  const lat = Number(ipData.latitude);
+  const lng = Number(ipData.longitude);
+  const uf = String(ipData.region_code || '').toUpperCase();
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !STATE_BY_REGION[uf]) {
+    return null;
+  }
+
+  const stateMeta = STATE_BY_REGION[uf];
+  const resolved = {
+    cacheKey,
+    city: ipData.city || null,
+    stateCode: uf,
+    stateName: stateMeta.stateName,
+    region: stateMeta.region,
+    lat,
+    lng,
+    precision: 'ip',
+    source: 'ipwhois',
+  };
+  inMemoryCepCache.set(cacheKey, resolved);
+  await writeCacheToDb(resolved, dbQuery);
+  return resolved;
+}
+
+function normalizeSimpleGeoText(val = '') {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanStreetForSearch(street = '') {
+  let clean = String(street || '')
+    .replace(/\s*(?:,|n[º°o\.]*|num(?:ero)?)\s*\d{1,6}[a-z]?\b.*$/i, '')
+    .replace(/\s+\d{1,5}\s*$/i, '')
+    .replace(/\b(?:km\s*\d+|casa\s*\w*|ap(?:to)?\.?\s*\d+|bloco\s*\w+)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const withoutPrefix = clean
+    .replace(/^(?:Rua|R\.|R:|Avenida|Av\.|Av|Alameda|Al\.|Travessa|Tv\.|Estrada|Est\.|Rodovia|Rod\.|Pra[çc]a|P[çc]\.)\s+/i, '')
+    .trim();
+  return withoutPrefix.length >= 3 ? withoutPrefix : clean;
+}
+
+async function lookupStreetWithCache({
+  street = '',
+  streetNumber = null,
+  neighborhood = null,
+  city = null,
+  stateCode = null,
+  dddMeta = null,
+  allowNetwork = true,
+  dbQuery = null,
+} = {}) {
+  const streetCore = cleanStreetForSearch(street);
+  if (!streetCore || streetCore.length < 3) return null;
+
+  const targetUf = String(stateCode || dddMeta?.stateCode || '').toUpperCase();
+  if (!targetUf || !STATE_BY_REGION[targetUf]) return null;
+
+  const candCities = [];
+  if (city) candCities.push(String(city).trim());
+  if (dddMeta?.cityName && !candCities.some((c) => normalizeSimpleGeoText(c) === normalizeSimpleGeoText(dddMeta.cityName))) {
+    candCities.push(dddMeta.cityName);
+  }
+  for (const metroCity of (METRO_CITIES_BY_DDD[dddMeta?.ddd] || []).slice(0, 3)) {
+    if (!candCities.some((c) => normalizeSimpleGeoText(c) === normalizeSimpleGeoText(metroCity))) {
+      candCities.push(metroCity);
+    }
+  }
+  const searchCities = candCities.slice(0, 3);
+  if (searchCities.length === 0) return null;
+
+  const cacheKey = `street:${targetUf}:${normalizeSimpleGeoText(searchCities[0])}:${normalizeSimpleGeoText(streetCore)}:${streetNumber || ''}`;
+  if (inMemoryCepCache.has(cacheKey)) {
+    return inMemoryCepCache.get(cacheKey);
+  }
+
+  const dbHit = await readCacheFromDb(cacheKey, dbQuery);
+  if (dbHit && Number.isFinite(Number(dbHit.lat)) && Number.isFinite(Number(dbHit.lng))) {
+    const stateMeta = STATE_BY_REGION[dbHit.state || targetUf];
+    const normalized = {
+      cacheKey,
+      cep: dbHit.cep || null,
+      street: dbHit.street || street,
+      neighborhood: dbHit.neighborhood || neighborhood || null,
+      city: dbHit.city || searchCities[0],
+      stateCode: dbHit.state || targetUf,
+      stateName: stateMeta?.stateName || targetUf,
+      region: stateMeta?.region || null,
+      lat: Number(dbHit.lat),
+      lng: Number(dbHit.lng),
+      precision: 'street',
+      source: dbHit.source || 'street_cache',
+      hasExactCoords: true,
+    };
+    inMemoryCepCache.set(cacheKey, normalized);
+    return normalized;
+  }
+
+  if (!allowNetwork) return null;
+
+  let discoveredCep = null;
+  let viaCepEntry = null;
+  let matchedCity = city || null;
+
+  // 1. ViaCEP reverse lookup: discover official CEP + neighborhood + city from Street name
+  for (const candCity of searchCities) {
+    const viaUrl = `https://viacep.com.br/ws/${encodeURIComponent(targetUf)}/${encodeURIComponent(candCity)}/${encodeURIComponent(streetCore)}/json/`;
+    const list = await fetchJsonWithTimeout(viaUrl, 2500);
+    if (Array.isArray(list) && list.length > 0) {
+      const normNeigh = normalizeSimpleGeoText(neighborhood || '');
+      viaCepEntry =
+        (normNeigh && list.find((e) => normalizeSimpleGeoText(e?.bairro || '').includes(normNeigh))) ||
+        list.find((e) => normalizeValidCep(e?.cep));
+      if (viaCepEntry) {
+        discoveredCep = normalizeValidCep(viaCepEntry.cep);
+        matchedCity = viaCepEntry.localidade || candCity;
+        break;
+      }
+    }
+  }
+
+  let cepHit = null;
+  if (discoveredCep) {
+    cepHit = await lookupCepWithCache(discoveredCep, { allowNetwork: true, dbQuery });
+  }
+
+  let lat = cepHit?.hasExactCoords ? cepHit.lat : null;
+  let lng = cepHit?.hasExactCoords ? cepHit.lng : null;
+  let hasExactCoords = Boolean(cepHit?.hasExactCoords);
+  let source = cepHit?.source || (viaCepEntry ? 'viacep_street_to_cep' : null);
+
+  // 2. If CEP coordinates aren't street-exact yet, resolve street coordinates via Nominatim OSM
+  if (!hasExactCoords && (matchedCity || city)) {
+    const queryStr = [street, neighborhood || viaCepEntry?.bairro, matchedCity || city, targetUf, 'Brasil']
+      .filter(Boolean)
+      .join(', ');
+    const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&q=${encodeURIComponent(queryStr)}`;
+    const nomRes = await fetchJsonWithTimeout(nomUrl, 2500, { 'User-Agent': 'ZapFlowCRM-Geo/1.0' });
+    if (Array.isArray(nomRes) && nomRes[0]) {
+      const nLat = Number(nomRes[0].lat);
+      const nLng = Number(nomRes[0].lon);
+      if (Number.isFinite(nLat) && Number.isFinite(nLng)) {
+        lat = nLat;
+        lng = nLng;
+        hasExactCoords = true;
+        source = discoveredCep ? 'viacep_street_nominatim' : 'nominatim_street';
+      }
+    }
+  }
+
+  if (lat === null || lng === null) {
+    if (cepHit && cepHit.lat != null && cepHit.lng != null) {
+      lat = cepHit.lat;
+      lng = cepHit.lng;
+    } else {
+      return null;
+    }
+  }
+
+  const finalUf = cepHit?.stateCode || (viaCepEntry?.uf ? String(viaCepEntry.uf).toUpperCase() : targetUf);
+  const stateMeta = STATE_BY_REGION[finalUf] || STATE_BY_REGION[targetUf];
+  const resolved = {
+    cacheKey,
+    cep: cepHit?.cep || formatCep(discoveredCep) || null,
+    street: viaCepEntry?.logradouro ? (streetNumber ? `${viaCepEntry.logradouro}, ${streetNumber}` : street) : street,
+    neighborhood: neighborhood || cepHit?.neighborhood || viaCepEntry?.bairro || null,
+    city: cepHit?.city || viaCepEntry?.localidade || matchedCity || city || searchCities[0],
+    stateCode: finalUf,
+    stateName: stateMeta?.stateName || finalUf,
+    region: stateMeta?.region || null,
+    lat,
+    lng,
+    precision: 'street',
+    source: source || 'street_lookup',
+    hasExactCoords,
+  };
+
+  inMemoryCepCache.set(cacheKey, resolved);
+  await writeCacheToDb(resolved, dbQuery);
+  return resolved;
 }
 
 async function readCacheFromDb(cacheKey, dbQuery) {
@@ -361,11 +630,12 @@ async function resolveCustomerGeo({
   sheet = null,
   order = null,
   messagesText = null,
+  ip = null,
   allowNetwork = true,
   dbQuery = null,
 } = {}) {
   const ddd = normalizePhoneDdd(phone);
-  const dddMeta = ddd ? DDD_METADATA[ddd] : null;
+  const dddMeta = ddd ? { ...DDD_METADATA[ddd], ddd } : null;
   const notesGeo = parseNotesGeo(notes);
 
   let best = dddMeta
@@ -461,6 +731,8 @@ async function resolveCustomerGeo({
     }
   }
 
+  const candidateIp = ip || textSignals.ip || notesGeo.ip || null;
+
   if (notesGeo.hasExactCoords) {
     best = {
       lat: notesGeo.lat,
@@ -480,16 +752,36 @@ async function resolveCustomerGeo({
     const cepHit = await lookupCepWithCache(candidateCep, { allowNetwork, dbQuery });
     if (cepHit) {
       const finalStreet = candidateStreet || cepHit.street || null;
-      const finalPrecision = cepHit.hasExactCoords && finalStreet
-        ? 'street'
-        : finalStreet
-          ? 'street'
-          : 'cep';
+      let enrichedLat = cepHit.lat;
+      let enrichedLng = cepHit.lng;
+      let enrichedExact = cepHit.hasExactCoords;
+      let enrichedSource = cepHit.source || 'cep_lookup';
+
+      if (finalStreet && !enrichedExact && allowNetwork) {
+        const streetCoords = await lookupStreetWithCache({
+          street: finalStreet,
+          streetNumber: textSignals.streetNumber,
+          neighborhood: candidateNeighborhood || cepHit.neighborhood,
+          city: cepHit.city || validCityHit?.city,
+          stateCode: cepHit.stateCode || validCityHit?.stateCode,
+          dddMeta,
+          allowNetwork,
+          dbQuery,
+        });
+        if (streetCoords?.hasExactCoords && streetCoords.lat != null && streetCoords.lng != null) {
+          enrichedLat = streetCoords.lat;
+          enrichedLng = streetCoords.lng;
+          enrichedExact = true;
+          enrichedSource = streetCoords.source || enrichedSource;
+        }
+      }
+
+      const finalPrecision = finalStreet ? 'street' : 'cep';
       const spread = applyDeterministicSpread(
-        cepHit.lat,
-        cepHit.lng,
+        enrichedLat,
+        enrichedLng,
         conversationId || candidateCep,
-        cepHit.hasExactCoords ? 'street' : 'cep'
+        enrichedExact ? 'street' : 'cep'
       );
       best = {
         lat: spread.lat,
@@ -502,16 +794,77 @@ async function resolveCustomerGeo({
         cep: cepHit.cep || formatCep(candidateCep),
         neighborhood: candidateNeighborhood || cepHit.neighborhood || null,
         street: finalStreet,
-        source: cepHit.source || 'cep_lookup',
+        source: enrichedSource,
         ddd,
       };
     }
+  } else if (candidateStreet) {
+    // Customer sent street name without CEP: resolve official CEP + exact street coordinates when possible
+    const streetHit = await lookupStreetWithCache({
+      street: candidateStreet,
+      streetNumber: textSignals.streetNumber,
+      neighborhood: candidateNeighborhood,
+      city: validCityHit?.city || null,
+      stateCode: validCityHit?.stateCode || textSignals.state || dddMeta?.stateCode || null,
+      dddMeta,
+      allowNetwork,
+      dbQuery,
+    });
+    if (streetHit && streetHit.lat != null && streetHit.lng != null) {
+      const spread = applyDeterministicSpread(
+        streetHit.lat,
+        streetHit.lng,
+        conversationId || candidateStreet,
+        streetHit.hasExactCoords ? 'street' : 'city'
+      );
+      best = {
+        lat: spread.lat,
+        lng: spread.lng,
+        precision: 'street',
+        city: streetHit.city || validCityHit?.city || best.city,
+        stateCode: streetHit.stateCode || validCityHit?.stateCode || best.stateCode,
+        stateName: streetHit.stateName || validCityHit?.stateName || best.stateName,
+        region: streetHit.region || validCityHit?.region || best.region,
+        cep: streetHit.cep || null,
+        neighborhood: candidateNeighborhood || streetHit.neighborhood || null,
+        street: streetHit.street || candidateStreet,
+        source: streetHit.source || 'street_lookup',
+        ddd,
+      };
+    } else if (validCityHit) {
+      const spread = applyDeterministicSpread(validCityHit.lat, validCityHit.lng, conversationId || validCityHit.city, 'city');
+      best = {
+        lat: spread.lat,
+        lng: spread.lng,
+        precision: 'street',
+        city: validCityHit.city,
+        stateCode: validCityHit.stateCode,
+        stateName: validCityHit.stateName,
+        region: validCityHit.region,
+        cep: null,
+        neighborhood: candidateNeighborhood,
+        street: candidateStreet,
+        source: 'city_lookup',
+        ddd,
+      };
+    } else if (dddMeta) {
+      const spread = applyDeterministicSpread(dddMeta.lat, dddMeta.lng, conversationId || candidateStreet, 'city');
+      best = {
+        ...best,
+        lat: spread.lat,
+        lng: spread.lng,
+        precision: 'street',
+        neighborhood: candidateNeighborhood,
+        street: candidateStreet,
+        source: 'street_text_ddd',
+      };
+    }
   } else if (validCityHit) {
-    const finalPrecision = candidateStreet ? 'street' : 'city';
+    const finalPrecision = candidateNeighborhood ? 'neighborhood' : 'city';
     const spread = applyDeterministicSpread(
       validCityHit.lat,
       validCityHit.lng,
-      conversationId || validCityHit.city,
+      conversationId || candidateNeighborhood || validCityHit.city,
       'city'
     );
     best = {
@@ -524,21 +877,29 @@ async function resolveCustomerGeo({
       region: validCityHit.region,
       cep: null,
       neighborhood: candidateNeighborhood,
-      street: candidateStreet,
-      source: 'city_lookup',
+      street: null,
+      source: candidateNeighborhood ? 'neighborhood_city_lookup' : 'city_lookup',
       ddd,
     };
-  } else if (candidateStreet && dddMeta) {
-    const spread = applyDeterministicSpread(dddMeta.lat, dddMeta.lng, conversationId || candidateStreet, 'city');
-    best = {
-      ...best,
-      lat: spread.lat,
-      lng: spread.lng,
-      precision: 'street',
-      neighborhood: candidateNeighborhood,
-      street: candidateStreet,
-      source: 'street_text_ddd',
-    };
+  } else if (candidateIp) {
+    const ipHit = await lookupIpWithCache(candidateIp, { allowNetwork, dbQuery });
+    if (ipHit && ipHit.lat != null && ipHit.lng != null) {
+      const spread = applyDeterministicSpread(ipHit.lat, ipHit.lng, conversationId || candidateIp, 'city');
+      best = {
+        lat: spread.lat,
+        lng: spread.lng,
+        precision: 'ip',
+        city: ipHit.city || best.city,
+        stateCode: ipHit.stateCode || best.stateCode,
+        stateName: ipHit.stateName || best.stateName,
+        region: ipHit.region || best.region,
+        cep: null,
+        neighborhood: null,
+        street: null,
+        source: ipHit.source || 'ip_lookup',
+        ddd,
+      };
+    }
   }
 
   best.addressLabel = formatAddressLabel(best);
@@ -656,11 +1017,27 @@ async function resolveAndPersistConversationGeo(conversationId, companyId = 'def
   }
 }
 
-async function maybeUpgradeFromInboundMessage({ conversationId, companyId = 'default', text, phone = null } = {}) {
-  if (!conversationId || !hasAddressSignalFast(text)) return null;
+async function maybeUpgradeFromInboundMessage({ conversationId, companyId = 'default', text, phone = null, ip = null } = {}) {
+  if (!conversationId || (!hasAddressSignalFast(text) && !ip)) return null;
+  let combinedMessages = stripMessageMeta(text);
+  try {
+    const { query: dbQuery } = require('../../src/infrastructure/config/database');
+    const recentRes = await dbQuery(
+      `SELECT content FROM messages
+       WHERE conversation_id = $1 AND content IS NOT NULL
+       ORDER BY COALESCE(timestamp, created_at) DESC, id DESC
+       LIMIT 10`,
+      [Number(conversationId) || conversationId]
+    );
+    const prevTexts = (recentRes?.rows || []).map((r) => stripMessageMeta(r.content)).filter(Boolean);
+    if (prevTexts.length > 0) {
+      combinedMessages = [combinedMessages, ...prevTexts].filter(Boolean).join('\n');
+    }
+  } catch (_) {}
   return resolveAndPersistConversationGeo(conversationId, companyId, {
     phone,
-    messagesText: stripMessageMeta(text),
+    ip,
+    messagesText: combinedMessages,
     allowNetwork: true,
   });
 }
@@ -740,11 +1117,14 @@ async function backfillAllConversationsGeo({
        FROM messages m
        INNER JOIN conversations c ON c.id = m.conversation_id
        WHERE ${companyClause}${sessionFilter}
-         AND m.direction IN ('in', 'incoming', 'inbound')
          AND m.content IS NOT NULL
          AND (
-           m.content ~* '\\d{5}-?\\d{3}'
-           OR m.content ~* '\\m(cep|rua|avenida|av\\.|bairro|endere[cç]o|cidade)\\M'
+           COALESCE(m.from_me, false) = false
+           OR m.content ~* '(dados para entrega|ficha|cep|\\m(rua|avenida|av\\.|rodovia|estrada)\\M)'
+         )
+         AND (
+           m.content ~* '\\d{5}\\s*-?\\s*\\d{3}'
+           OR m.content ~* '\\m(cep|rua|avenida|av\\.|alameda|travessa|rodovia|estrada|bairro|endere[cç]o|cidade|refer[eê]ncia)\\M'
          )
        ORDER BY m.conversation_id, COALESCE(m.timestamp, m.created_at) DESC, m.id DESC`,
       params
@@ -759,12 +1139,13 @@ async function backfillAllConversationsGeo({
     }
   } catch (_) {}
 
-  const byPrecision = { street: 0, cep: 0, city: 0, ddd: 0, unmapped: 0 };
+  const byPrecision = { street: 0, cep: 0, neighborhood: 0, city: 0, ip: 0, ddd: 0, unmapped: 0 };
   let upgradedCount = 0;
 
-  for (const row of conversations) {
+  const processRow = async (row) => {
     const cid = Number(row.id);
     const messagesText = (msgsByConv.get(cid) || []).join('\n');
+    const hasRichText = Boolean(messagesText || sheetsByConv.get(cid) || ordersByConv.get(cid) || row.notes);
     const resolved = await resolveCustomerGeo({
       conversationId: cid,
       phone: row.resolved_phone,
@@ -772,13 +1153,15 @@ async function backfillAllConversationsGeo({
       sheet: sheetsByConv.get(cid) || null,
       order: ordersByConv.get(cid) || null,
       messagesText,
-      allowNetwork,
+      allowNetwork: allowNetwork && hasRichText,
       dbQuery: queryFn,
     });
 
     if (resolved.precision === 'street') byPrecision.street += 1;
     else if (resolved.precision === 'cep') byPrecision.cep += 1;
+    else if (resolved.precision === 'neighborhood') byPrecision.neighborhood += 1;
     else if (resolved.precision === 'city') byPrecision.city += 1;
+    else if (resolved.precision === 'ip') byPrecision.ip += 1;
     else if (resolved.precision === 'ddd') byPrecision.ddd += 1;
     else byPrecision.unmapped += 1;
 
@@ -813,6 +1196,11 @@ async function backfillAllConversationsGeo({
         upgradedCount += 1;
       }
     }
+  };
+
+  const batchSize = allowNetwork ? 8 : 50;
+  for (let idx = 0; idx < conversations.length; idx += batchSize) {
+    await Promise.all(conversations.slice(idx, idx + batchSize).map((row) => processRow(row)));
   }
 
   return {
@@ -831,6 +1219,8 @@ module.exports = {
   hasAddressSignalFast,
   extractAddressSignalsFromText,
   lookupCepWithCache,
+  lookupStreetWithCache,
+  lookupIpWithCache,
   resolveCustomerGeo,
   resolveAndPersistConversationGeo,
   maybeUpgradeFromInboundMessage,

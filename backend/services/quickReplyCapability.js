@@ -35,13 +35,16 @@ async function searchQuickReplies({ query = '', intent = '', product = '', media
   const scored = all.map((qr) => {
     let score = 0;
     const title = normalize(qr.title || qr.label || '');
-    const content = normalize(qr.content || qr.text || '');
+    const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
+    const itemsText = items
+      .map((i) => `${i?.type === 'text' ? (i.value || i.content || i.text || '') : ''} ${i?.caption || ''}`)
+      .join(' ');
+    const content = normalize(`${qr.content || qr.text || ''} ${itemsText}`);
     const category = normalize(qr.category || '');
     const tags = (qr.tags || []).map(normalize);
     const aiMemory = normalize(qr.aiMemory || '');
 
     // Verifica tipos de mídia disponíveis nos items ou steps
-    const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
     const availableTypes = new Set(items.map((i) => String(i.type || 'text').toLowerCase()));
     if (qr.mediaUrl || qr.fileUrl) {
       availableTypes.add(String(qr.mediaType || 'image').toLowerCase());
@@ -52,12 +55,25 @@ async function searchQuickReplies({ query = '', intent = '', product = '', media
       score += 40;
     }
 
-    // 1. Match de Produto (peso altíssimo)
+    // 1. Match de Produto (peso altíssimo, com suporte a abreviações como CHURRAS -> churrasqueira, CX -> caixa)
     if (normProduct) {
-      if (title.includes(normProduct)) score += 40;
+      const titleTokens = title.split(/[\s+/|-]+/).filter(Boolean);
+      const titleFirstWord = titleTokens[0] || '';
+      const hasStemMatch =
+        title.includes(normProduct) ||
+        (titleFirstWord.length >= 4 && normProduct.startsWith(titleFirstWord)) ||
+        (titleFirstWord === 'cx' && normProduct.includes('caixa'));
+      if (hasStemMatch) score += 40;
       if (tags.some((t) => t.includes(normProduct))) score += 35;
       if (content.includes(normProduct)) score += 20;
       if (aiMemory.includes(normProduct)) score += 25;
+
+      if (normProduct === 'churrasqueira') {
+        const isPureChurras = title === 'churras' || (titleFirstWord === 'churras' && !title.includes('dados'));
+        const isDadosChurras = title.includes('churras') && title.includes('dados');
+        if (normIntent !== 'fechamento' && isPureChurras) score += 12;
+        if (normIntent === 'fechamento' && isDadosChurras) score += 15;
+      }
 
       const prodWords = normProduct.split(/\s+/).filter((w) => w.length >= 3);
       for (const pw of prodWords) {

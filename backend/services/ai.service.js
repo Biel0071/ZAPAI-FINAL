@@ -1032,7 +1032,7 @@ async function testAIConnection({ store, providerId, model, message, prompt, per
 
     // Auto-preenchimento e formatação de mídia/resposta rápida para visualização no sandbox
     const normMsg = String(message || '').toLowerCase();
-    const wantsMedia = normMsg.includes('foto') || normMsg.includes('imagem') || normMsg.includes('áudio') || normMsg.includes('audio') || normMsg.includes('video') || normMsg.includes('vídeo');
+    const wantsMedia = /\b(foto|fotos|imagem|imagens|audio|áudio|video|vídeo|modelo|modelos|mostra|mostrar)\b/i.test(normMsg);
     const isClosureIntent = /fechar|comprar|levar|fazer pedido|dados para entrega|fechamento|pode agendar/i.test(normMsg);
 
     if (wantsMedia && bestQuickReplyMatch && (!analysisResult || (!analysisResult.trigger_quick_reply && !analysisResult.send_media))) {
@@ -1661,15 +1661,22 @@ async function processAI({ contact, history, message, store, agentName, companyI
       }
     }
 
-    // Auto-preenchimento de trigger_quick_reply se o cliente solicitou foto/mídia
+    // Auto-preenchimento de trigger_quick_reply se o cliente solicitou foto/mídia ou dados de fechamento
     const normMsg = String(message || '').toLowerCase();
-    const wantsMedia = normMsg.includes('foto') || normMsg.includes('imagem') || normMsg.includes('áudio') || normMsg.includes('audio') || normMsg.includes('video') || normMsg.includes('vídeo') || normMsg.includes('ver o produto') || normMsg.includes('mandar foto') || normMsg.includes('manda foto');
+    const wantsMedia = /\b(foto|fotos|imagem|imagens|audio|áudio|video|vídeo|modelo|modelos|mostra|mostrar|ver o produto|mandar foto|manda foto)\b/i.test(normMsg);
+    const isClosureIntent = /fechar|comprar|levar|fazer pedido|dados para entrega|fechamento|pode agendar/i.test(normMsg);
     if (wantsMedia && bestQuickReplyMatch && (!analysisResult || (!analysisResult.trigger_quick_reply && !analysisResult.send_media))) {
       if (!analysisResult) analysisResult = {};
       if (bestQuickReplyMatch.requestedMediaType === 'audio' && bestQuickReplyMatch.selectedMediaItem) {
         analysisResult.send_media = { type: 'audio', value: bestQuickReplyMatch.selectedMediaItem.value };
       } else {
         analysisResult.trigger_quick_reply = bestQuickReplyMatch.id;
+      }
+    } else if (isClosureIntent && (!analysisResult || !analysisResult.trigger_quick_reply)) {
+      const closureQR = (allQuickReplies || []).find((q) => q.id === '1549cbdc-9b7b-48b4-9dc9-c825dbeceb57' || /dados entrega/i.test(q.title || ''));
+      if (closureQR) {
+        if (!analysisResult) analysisResult = {};
+        analysisResult.trigger_quick_reply = closureQR.id;
       }
     }
 
