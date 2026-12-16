@@ -337,7 +337,18 @@ async function findBestMatchForContext(params = {}) {
 function extractCatalogEntriesFromQuickReplies(quickReplies = [], { storeId = null, sessionId = null, companyId = 'default' } = {}) {
   const scoped = filterQuickRepliesForStore(quickReplies, { companyId, storeId, sessionId });
   const entries = [];
-  const seenNames = new Set();
+  const byNormName = new Map();
+
+  const parseBrlNumber = (rawNum = '') => {
+    let clean = String(rawNum || '');
+    if (/^\d{1,3}(?:\.\d{3})+,\d{2}$/.test(clean)) {
+      clean = clean.replace(/\./g, '').replace(',', '.');
+    } else if (/^\d+,\d{1,2}$/.test(clean)) {
+      clean = clean.replace(',', '.');
+    }
+    const val = Number(clean);
+    return Number.isFinite(val) && val > 0 ? Number(val.toFixed(2)) : 0;
+  };
 
   for (const qr of scoped) {
     const title = String(qr.title || qr.label || '').trim();
@@ -351,35 +362,49 @@ function extractCatalogEntriesFromQuickReplies(quickReplies = [], { storeId = nu
       .join(' ');
     const fullText = `${qr.aiMemory || ''} ${qr.content || qr.text || ''} ${itemsText}`;
 
-    const priceMatch = fullText.match(/r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})|\d+(?:[.,]\d{2})?)/i);
-    if (!priceMatch) continue;
+    const matches = Array.from(fullText.matchAll(/r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})|\d+(?:[.,]\d{2})?)/gi));
+    const validPrices = matches
+      .map((m) => parseBrlNumber(m[1]))
+      .filter((p) => p > 0);
+    if (validPrices.length === 0) continue;
 
-    let rawNum = priceMatch[1];
-    if (/^\d{1,3}(?:\.\d{3})+,\d{2}$/.test(rawNum)) {
-      rawNum = rawNum.replace(/\./g, '').replace(',', '.');
-    } else if (/^\d+,\d{1,2}$/.test(rawNum)) {
-      rawNum = rawNum.replace(',', '.');
-    }
-    const price = Number(rawNum);
-    if (!Number.isFinite(price) || price <= 0) continue;
+    const highPrice = Math.max(...validPrices);
+    const lowPrice = Math.min(...validPrices);
+    const promoPrice = validPrices.length >= 2 && lowPrice < highPrice ? lowPrice : null;
 
     const displayName = title.replace(/^(?:script|promo)\s+/i, '').trim() || title;
     const dedupe = normalize(displayName);
-    if (seenNames.has(dedupe)) continue;
-    seenNames.add(dedupe);
 
-    entries.push({
+    if (byNormName.has(dedupe)) {
+      const existing = byNormName.get(dedupe);
+      const allCandidates = [
+        existing.price,
+        existing.promoPrice,
+        highPrice,
+        promoPrice,
+      ].filter((v) => Number.isFinite(v) && v > 0);
+      const nextHigh = Math.max(...allCandidates);
+      const nextLow = Math.min(...allCandidates);
+      existing.price = nextHigh;
+      existing.promoPrice = nextLow < nextHigh ? nextLow : null;
+      continue;
+    }
+
+    const entry = {
       id: `qr_${qr.id}`,
       quickReplyId: qr.id,
       storeId: qr.storeId || storeId || null,
       name: displayName,
       description: String(qr.aiMemory || fullText).slice(0, 220),
-      price: Number(price.toFixed(2)),
+      price: highPrice,
+      promoPrice,
       unit: /milheiro/i.test(fullText) ? 'milheiro' : 'un',
       category: qr.category || 'Respostas Rápidas',
       stock: 10,
       source: 'quick_reply',
-    });
+    };
+    byNormName.set(dedupe, entry);
+    entries.push(entry);
   }
 
   return entries;

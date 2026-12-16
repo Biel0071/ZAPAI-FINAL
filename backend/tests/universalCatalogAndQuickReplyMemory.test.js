@@ -211,3 +211,102 @@ test('findRelevantQuickRepliesForContext prioritizes current turn product over p
   assert.ok(bestMatch, 'Expected bestMatch to resolve');
   assert.equal(bestMatch.title, 'BETONEIRA');
 });
+
+test('Dual-price tier: quotes higher standard catalog price initially and unlocks lower Quick Reply promo price on discount negotiation', () => {
+  const catalogPricingEngine = require('../services/catalogPricingEngine');
+
+  const dbProducts = [
+    { id: 'wa_bet_400', store_id: 'store_obras', name: 'BETONEIRA - CSM - 400L', price: 3499.0, stock: 4, unit: 'un' },
+  ];
+  const quickReplies = [
+    {
+      id: 'qr_bet_promo',
+      companyId: 'default',
+      storeId: 'store_obras',
+      title: 'BETONEIRA',
+      content: 'Condição especial Betoneira 400L R$ 2.999,00 à vista',
+      items: [{ type: 'image', value: '/uploads/quick_replies/betoneira_2.png', caption: 'Foto real' }],
+    },
+  ];
+
+  // Turn 1: Normal inquiry -> quotes higher standard price (R$ 3.499,00), holds promo for negotiation
+  const initialQuote = catalogPricingEngine.analyzeMessagePricing({
+    message: 'Tem betoneira também? Quero 1 betoneira',
+    dbProducts,
+    quickReplies,
+    store: { id: 'store_obras' },
+    strictStoreIsolation: true,
+  });
+  assert.equal(initialQuote.matchedItems.length, 1);
+  assert.equal(initialQuote.matchedItems[0].unitPriceCents, 349900);
+  assert.equal(initialQuote.matchedItems[0].standardUnitPriceCents, 349900);
+  assert.equal(initialQuote.matchedItems[0].promoUnitPriceCents, 299900);
+  assert.equal(initialQuote.matchedItems[0].promoApplied, false);
+  assert.equal(initialQuote.discountCents, 0);
+  assert.match(initialQuote.promptBlock, /preço padrão para atendimento inicial/);
+  assert.match(initialQuote.promptBlock, /2\.999,00/);
+
+  // Turn 2: Customer negotiates price -> unlocks lower authorized promo price (R$ 2.999,00)
+  const promoQuote = catalogPricingEngine.analyzeMessagePricing({
+    message: 'tá caro, tem desconto ou promoção na betoneira?',
+    dbProducts,
+    quickReplies,
+    store: { id: 'store_obras' },
+    priorState: {
+      updatedAt: new Date().toISOString(),
+      cartItems: initialQuote.activeCartItems,
+    },
+    strictStoreIsolation: true,
+  });
+  assert.equal(promoQuote.matchedItems.length, 1);
+  assert.equal(promoQuote.matchedItems[0].unitPriceCents, 299900);
+  assert.equal(promoQuote.matchedItems[0].standardUnitPriceCents, 349900);
+  assert.equal(promoQuote.matchedItems[0].promoUnitPriceCents, 299900);
+  assert.equal(promoQuote.matchedItems[0].promoApplied, true);
+  assert.equal(promoQuote.discountCents, 50000);
+  assert.equal(promoQuote.promoApplied, true);
+
+  const reconciled = catalogPricingEngine.reconcilePricingReply(
+    'De R$ 3.499,00 por R$ 2.999,00 na condição promocional!',
+    promoQuote
+  );
+  assert.equal(reconciled, 'De R$ 3.499,00 por R$ 2.999,00 na condição promocional!');
+});
+
+test('Dual-price tier: niche-agnostic Quick Reply with two prices (higher standard vs lower promo)', () => {
+  const catalogPricingEngine = require('../services/catalogPricingEngine');
+
+  const quickReplies = [
+    {
+      id: 'qr_vestido',
+      companyId: 'tenant_moda',
+      storeId: 'store_boutique',
+      title: 'VESTIDO LINHO',
+      content: 'Vestido Linho Premium de R$ 450,00 por R$ 380,00 no Pix',
+      tags: ['vestido', 'linho'],
+    },
+  ];
+
+  const standard = catalogPricingEngine.analyzeMessagePricing({
+    message: 'Quanto custa o vestido linho?',
+    quickReplies,
+    store: { id: 'store_boutique', company_id: 'tenant_moda' },
+    strictStoreIsolation: true,
+  });
+  assert.equal(standard.matchedItems.length, 1);
+  assert.equal(standard.matchedItems[0].unitPriceCents, 45000);
+  assert.equal(standard.matchedItems[0].promoUnitPriceCents, 38000);
+  assert.equal(standard.matchedItems[0].promoApplied, false);
+
+  const discounted = catalogPricingEngine.analyzeMessagePricing({
+    message: 'E no vestido linho, tem desconto no pix?',
+    quickReplies,
+    store: { id: 'store_boutique', company_id: 'tenant_moda' },
+    strictStoreIsolation: true,
+  });
+  assert.equal(discounted.matchedItems.length, 1);
+  assert.equal(discounted.matchedItems[0].unitPriceCents, 38000);
+  assert.equal(discounted.matchedItems[0].standardUnitPriceCents, 45000);
+  assert.equal(discounted.matchedItems[0].promoApplied, true);
+  assert.equal(discounted.discountCents, 7000);
+});

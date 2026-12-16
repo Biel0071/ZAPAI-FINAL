@@ -197,6 +197,40 @@ function parseCatalogFromText(text = '') {
   return items;
 }
 
+function attachPromoPriceTier(existing, candidatePriceCents, { allowRaiseStandard = false } = {}) {
+  const cand = Number(candidatePriceCents);
+  if (!existing || !Number.isFinite(cand) || cand <= 0) return;
+
+  const curStd = Number(existing.unitPriceCents) || 0;
+  if (curStd <= 0) {
+    existing.unitPriceCents = cand;
+    existing.price = fromCents(cand);
+    existing.priceMissing = false;
+    return;
+  }
+
+  if (allowRaiseStandard) {
+    const high = Math.max(curStd, cand);
+    const low = Math.min(curStd, cand);
+    existing.unitPriceCents = high;
+    existing.price = fromCents(high);
+    if (low < high) {
+      const nextPromo = existing.promoUnitPriceCents ? Math.min(existing.promoUnitPriceCents, low) : low;
+      existing.promoUnitPriceCents = nextPromo;
+      existing.promoPrice = fromCents(nextPromo);
+      existing.hasPromoPrice = true;
+    }
+    return;
+  }
+
+  if (cand < curStd) {
+    const nextPromo = existing.promoUnitPriceCents ? Math.min(existing.promoUnitPriceCents, cand) : cand;
+    existing.promoUnitPriceCents = nextPromo;
+    existing.promoPrice = fromCents(nextPromo);
+    existing.hasPromoPrice = true;
+  }
+}
+
 function mergeCatalogSources({ dbProducts = [], quickReplies = [], agent = {}, store = {}, strictStoreIsolation = false } = {}) {
   const merged = [];
   const byNormName = new Map();
@@ -259,6 +293,9 @@ function mergeCatalogSources({ dbProducts = [], quickReplies = [], agent = {}, s
         normName,
         price,
         unitPriceCents,
+        promoPrice: null,
+        promoUnitPriceCents: null,
+        hasPromoPrice: false,
         priceMissing,
         unitLabel: multiplierBase > 1 ? unitLabel : (canInheritTextUnit ? textHint.unitLabel : unitLabel),
         multiplierBase: multiplierBase > 1 ? multiplierBase : (canInheritTextUnit ? textHint.multiplierBase : 1),
@@ -269,18 +306,33 @@ function mergeCatalogSources({ dbProducts = [], quickReplies = [], agent = {}, s
       if (!byNormName.has(normName)) {
         byNormName.set(normName, entry);
         merged.push(entry);
+      } else {
+        attachPromoPriceTier(byNormName.get(normName), unitPriceCents, { allowRaiseStandard: true });
       }
     }
   }
 
   for (const t of textItems) {
     if (!byNormName.has(t.normName)) {
-      byNormName.set(t.normName, { ...t, storeId: targetStoreId || null });
-      merged.push({ ...t, storeId: targetStoreId || null });
+      const textEntry = {
+        ...t,
+        promoPrice: null,
+        promoUnitPriceCents: null,
+        hasPromoPrice: false,
+        storeId: targetStoreId || null,
+      };
+      byNormName.set(t.normName, textEntry);
+      merged.push(textEntry);
+    } else {
+      const existingTarget = byNormName.get(t.normName);
+      if ((existingTarget.multiplierBase || 1) === (t.multiplierBase || 1)) {
+        attachPromoPriceTier(existingTarget, t.unitPriceCents, { allowRaiseStandard: existingTarget.source !== 'db' });
+      }
     }
   }
 
-  // Secondary fallback from Store Quick Replies ONLY for products not already covered by official products/catalog table
+  // Secondary fallback from Store Quick Replies: attach lower promo prices onto matching catalog products,
+  // or register secondary catalog items for products absent from official catalog sources.
   if (Array.isArray(quickReplies) && quickReplies.length > 0) {
     try {
       const quickReplyCapability = require('./quickReplyCapability');
@@ -290,26 +342,51 @@ function mergeCatalogSources({ dbProducts = [], quickReplies = [], agent = {}, s
       });
       for (const qrProd of qrEntries) {
         const normQr = normalizeText(qrProd.name);
-        if (!normQr || byNormName.has(normQr)) continue;
-        // Skip if an authoritative DB/catalog product already shares the primary product noun/token
+        if (!normQr) continue;
+
+        const qrHighCents = toCents(qrProd.price);
+        const qrLowCents = qrProd.promoPrice ? toCents(qrProd.promoPrice) : 0;
+
+        if (byNormName.has(normQr)) {
+          const existingExact = byNormName.get(normQr);
+          const allowRaise = existingExact.source === 'quick_reply';
+          attachPromoPriceTier(existingExact, qrHighCents, { allowRaiseStandard: allowRaise });
+          if (qrLowCents > 0) {
+            attachPromoPriceTier(existingExact, qrLowCents, { allowRaiseStandard: false });
+          }
+          continue;
+        }
+
+        // Attach lower promo prices to authoritative DB/catalog products sharing the primary product noun/token
         const qrTokens = extractTokens(normQr).map(singularizePt).filter((tok) => tok.length >= 4);
-        const alreadyCoveredByCatalog = merged.some((existing) => {
+        const coveredMatches = merged.filter((existing) => {
           if (existing.source !== 'db' && existing.source !== 'text_catalog') return false;
           const existingTokens = extractTokens(existing.normName).map(singularizePt);
           return qrTokens.length > 0 && qrTokens.every((qt) => existingTokens.includes(qt));
         });
-        if (alreadyCoveredByCatalog) continue;
+        if (coveredMatches.length > 0) {
+          for (const existingMatch of coveredMatches) {
+            attachPromoPriceTier(existingMatch, qrHighCents, { allowRaiseStandard: false });
+            if (qrLowCents > 0) {
+              attachPromoPriceTier(existingMatch, qrLowCents, { allowRaiseStandard: false });
+            }
+          }
+          continue;
+        }
 
         const { unitLabel, multiplierBase } = inferUnitMultiplier(qrProd.unit || '', qrProd.name);
-        const unitPriceCents = toCents(qrProd.price);
+        const hasQrPromo = qrLowCents > 0 && qrLowCents < qrHighCents;
         const entry = {
           id: qrProd.id,
           storeId: qrProd.storeId || targetStoreId || null,
           name: qrProd.name,
           normName: normQr,
           price: qrProd.price,
-          unitPriceCents,
-          priceMissing: unitPriceCents <= 0,
+          unitPriceCents: qrHighCents,
+          promoPrice: hasQrPromo ? fromCents(qrLowCents) : null,
+          promoUnitPriceCents: hasQrPromo ? qrLowCents : null,
+          hasPromoPrice: hasQrPromo,
+          priceMissing: qrHighCents <= 0,
           unitLabel,
           multiplierBase,
           category: qrProd.category || 'Respostas Rápidas',
@@ -445,7 +522,7 @@ const NON_PRODUCT_TOPICS = new Set([
   'horario', 'horarios', 'funcionamento', 'aberto', 'abre', 'fecha', 'sabado', 'domingo',
   'entrega', 'entregam', 'entregar', 'envio', 'enviar', 'frete', 'prazo', 'distancia', 'km', 'rota', 'retirada', 'retirar', 'loja', 'deposito',
   'pix', 'cartao', 'credito', 'debito', 'dinheiro', 'boleto', 'pagamento', 'pagar',
-  'parcela', 'parcelamento', 'parcelado', 'vezes', 'juros', 'desconto', 'nota', 'fiscal',
+  'parcela', 'parcelamento', 'parcelado', 'vezes', 'juros', 'desconto', 'promocao', 'promocoes', 'promo', 'oferta', 'ofertas', 'vista', 'caro', 'barato', 'nota', 'fiscal',
   'garantia', 'tempo', 'mercado', 'anos', 'catalogo', 'tabela', 'produtos', 'itens',
   'materiais', 'material', 'foto', 'fotos', 'imagem', 'imagens', 'video', 'videos',
   'atendente', 'humano', 'humana', 'pessoa', 'vendedor', 'ajuda', 'duvida', 'informacao', 'informacoes',
@@ -679,6 +756,10 @@ function parseClauseQuantityAndQuery(clause = '') {
   };
 }
 
+function isDiscountOrPromoRequest(normMessage = '') {
+  return /\b(desconto|promocao|promocoes|promo|oferta|ofertas|mais\s+barato|melhor\s+preco|melhor\s+valor|menor\s+preco|menor\s+valor|abaixa|baixar|abater|negociar|ta\s+caro|esta\s+caro|muito\s+caro|a\s+vista|pix\s+tem\s+desconto|faz\s+por|consegue\s+fazer|condicao\s+especial)\b/i.test(normMessage);
+}
+
 function isInformationalOrChannelQuery(normMessage = '') {
   if (!normMessage) return true;
   if (/^(?:oi|ola|opa|bom dia|boa tarde|boa noite|tudo bem|como vai|obrigado|obrigada|valeu|ok|beleza|show|sim|nao)[!.,?\s]*$/i.test(normMessage)) {
@@ -768,6 +849,7 @@ function analyzeMessagePricing({
   const catalog = mergeCatalogSources({ dbProducts, quickReplies, agent, store, strictStoreIsolation });
   const freightRule = parseFreightRule({ agent, store });
   const normMessage = normalizeText(message);
+  const promoRequested = isDiscountOrPromoRequest(normMessage);
 
   const emptyResult = {
     catalogCount: catalog.length,
@@ -1052,7 +1134,10 @@ function analyzeMessagePricing({
     if (best.priceMissing) {
       priceMissingItems.push(best.name);
     }
-    const unitPriceCents = Number.isFinite(Number(best.unitPriceCents)) ? Number(best.unitPriceCents) : toCents(best.price);
+    const standardUnitPriceCents = Number.isFinite(Number(best.unitPriceCents)) ? Number(best.unitPriceCents) : toCents(best.price);
+    const hasPromoTier = !best.priceMissing && Number(best.promoUnitPriceCents) > 0 && Number(best.promoUnitPriceCents) < standardUnitPriceCents;
+    const promoApplied = Boolean(hasPromoTier && promoRequested);
+    const unitPriceCents = promoApplied ? Number(best.promoUnitPriceCents) : standardUnitPriceCents;
     const effectiveQuantity = quantity * explicitMultiplier;
     const bestKey = normalizeText(best.name);
     const existingInCart = workingCart.get(bestKey);
@@ -1060,7 +1145,9 @@ function analyzeMessagePricing({
       clauseOp === 'addition' && existingInCart && hasExplicitQuantity && !/\be\s+os\b/i.test(clause)
         ? existingInCart.quantity + effectiveQuantity
         : effectiveQuantity;
+    const standardLineTotalCents = best.priceMissing ? 0 : computeLineTotalCents(finalQuantity, standardUnitPriceCents, best.multiplierBase);
     const lineTotalCents = best.priceMissing ? 0 : computeLineTotalCents(finalQuantity, unitPriceCents, best.multiplierBase);
+    const itemDiscountCents = promoApplied ? Math.max(0, standardLineTotalCents - lineTotalCents) : 0;
 
     const matchedEntry = {
       id: best.id,
@@ -1068,6 +1155,12 @@ function analyzeMessagePricing({
       name: best.name,
       unitPrice: fromCents(unitPriceCents),
       unitPriceCents,
+      standardUnitPrice: fromCents(standardUnitPriceCents),
+      standardUnitPriceCents,
+      promoUnitPrice: hasPromoTier ? fromCents(best.promoUnitPriceCents) : null,
+      promoUnitPriceCents: hasPromoTier ? Number(best.promoUnitPriceCents) : null,
+      promoApplied,
+      discountCents: itemDiscountCents,
       priceMissing: Boolean(best.priceMissing),
       unitLabel: best.unitLabel,
       multiplierBase: best.multiplierBase,
@@ -1224,6 +1317,37 @@ function analyzeMessagePricing({
   matchedItems.length = 0;
   matchedItems.push(...dedupedMatched);
 
+  // If the customer asked for a discount/promo in a standalone follow-up (e.g. "tem desconto?"),
+  // deterministically re-price any active cart item that has an authorized lower promotional tier.
+  if (promoRequested && matchedItems.length === 0 && workingCart.size > 0) {
+    for (const [cartKey, ci] of workingCart.entries()) {
+      const catItem = catalog.find((c) => c.normName === cartKey || normalizeText(c.name) === cartKey);
+      const stdUnitCents = Number(catItem?.unitPriceCents) || Number(ci.standardUnitPriceCents) || Number(ci.unitPriceCents) || 0;
+      const promoUnitCents = Number(catItem?.promoUnitPriceCents) || Number(ci.promoUnitPriceCents) || 0;
+      if (promoUnitCents > 0 && promoUnitCents < stdUnitCents) {
+        const qty = Math.max(1, Number(ci.quantity) || 1);
+        const multBase = Math.max(1, Number(ci.multiplierBase || catItem?.multiplierBase) || 1);
+        const stdLineCents = computeLineTotalCents(qty, stdUnitCents, multBase);
+        const promoLineCents = computeLineTotalCents(qty, promoUnitCents, multBase);
+        const updatedEntry = {
+          ...ci,
+          standardUnitPrice: fromCents(stdUnitCents),
+          standardUnitPriceCents: stdUnitCents,
+          unitPrice: fromCents(promoUnitCents),
+          unitPriceCents: promoUnitCents,
+          promoUnitPrice: fromCents(promoUnitCents),
+          promoUnitPriceCents: promoUnitCents,
+          promoApplied: true,
+          discountCents: Math.max(0, stdLineCents - promoLineCents),
+          lineTotal: fromCents(promoLineCents),
+          lineTotalCents: promoLineCents,
+        };
+        workingCart.set(cartKey, updatedEntry);
+        matchedItems.push(updatedEntry);
+      }
+    }
+  }
+
   // Sync workingCart into carryOverItems (items NOT already in current matchedItems/ambiguousMatches) and activeCartItems (FULL cart)
   const activeCartItems = Array.from(workingCart.values());
   const excludedCurrentNames = new Set(matchedItems.map((m) => normalizeText(m.name)));
@@ -1269,8 +1393,11 @@ function analyzeMessagePricing({
     ? calculateDeterministicFreight(productsSubtotal, freightRule, normMessage)
     : null;
   const freightCents = freight ? toCents(freight.amount) : 0;
-  const discountCents = 0;
-  const orderTotalCents = productsSubtotalCents - discountCents + freightCents;
+  const discountSource = subtotalSource.length > 0 ? subtotalSource : matchedItems;
+  const discountCents = discountSource.reduce((acc, it) => acc + (Number(it.discountCents) || 0), 0);
+  const originalSubtotalCents = subtotalSource.length > 0 ? productsSubtotalCents + discountCents : 0;
+  const promoApplied = discountCents > 0 || matchedItems.some((m) => m.promoApplied);
+  const orderTotalCents = productsSubtotalCents + freightCents;
   const orderTotal = fromCents(orderTotalCents);
 
   const requiresPriceValidation = priceMissingItems.length > 0;
@@ -1312,10 +1439,21 @@ function analyzeMessagePricing({
     for (const item of matchedItems) {
       if (item.priceMissing) {
         lines.push(`- ${item.name}: preço NÃO cadastrado no sistema (SOLICITAR VALIDAÇÃO DA EQUIPE, NÃO INVENTAR PREÇO)`);
+      } else if (item.promoApplied && item.promoUnitPrice) {
+        const promoSuffix = item.hasExplicitQuantity
+          ? ` -> ${item.quantity} un = ${formatBrl(item.lineTotal)} (economia de ${formatBrl(fromCents(item.discountCents || 0))})`
+          : '';
+        lines.push(
+          `- ${item.name}: CONDIÇÃO PROMOCIONAL / DESCONTO AUTORIZADO (de ${formatBrl(item.standardUnitPrice)} por ${formatBrl(item.promoUnitPrice)}/${item.unitLabel})${promoSuffix}`
+        );
       } else {
+        const promoHint = !item.promoApplied && item.promoUnitPrice
+          ? ` (preço padrão para atendimento inicial; valor promocional autorizado de ${formatBrl(item.promoUnitPrice)} SOMENTE se o cliente pedir desconto/promoção)`
+          : '';
         lines.push(
           `- ${item.name}: preço base ${formatBrl(item.unitPrice)}/${item.unitLabel}` +
-          (item.hasExplicitQuantity ? ` -> ${item.quantity} un = ${formatBrl(item.lineTotal)}` : '')
+          (item.hasExplicitQuantity ? ` -> ${item.quantity} un = ${formatBrl(item.lineTotal)}` : '') +
+          promoHint
         );
       }
     }
@@ -1386,7 +1524,9 @@ function analyzeMessagePricing({
     productsSubtotal,
     productsSubtotalCents,
     activeCartSubtotalCents,
+    originalSubtotalCents,
     discountCents,
+    promoApplied,
     freight,
     freightCents,
     orderTotal,
@@ -1539,6 +1679,14 @@ function reconcilePricingReply(reply = '', catalogPricing = null, { forceBuild =
   for (const item of matched) {
     allowedAmounts.add(Number(item.unitPrice));
     allowedAmounts.add(Number(item.lineTotal));
+    if (item.promoApplied) {
+      if (item.standardUnitPrice) allowedAmounts.add(Number(item.standardUnitPrice));
+      if (item.promoUnitPrice) allowedAmounts.add(Number(item.promoUnitPrice));
+      if (item.discountCents) allowedAmounts.add(fromCents(item.discountCents));
+    }
+  }
+  if (catalogPricing.discountCents) {
+    allowedAmounts.add(fromCents(catalogPricing.discountCents));
   }
   for (const carry of carryOver) {
     allowedAmounts.add(Number(carry.unitPrice));
