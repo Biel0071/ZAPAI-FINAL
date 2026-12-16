@@ -28,7 +28,7 @@ import {
   CheckCircle,
   CalendarBlank,
 } from "@phosphor-icons/react";
-import { MapContainer, Marker, Popup, TileLayer, Circle, useMap } from "react-leaflet";
+import { MapContainer, Marker, Popup, TileLayer, CircleMarker, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -62,7 +62,7 @@ import AnalyticsView from "@/pages/lovable/pages/AnalyticsPageView";
 const BASE_CENTER: [number, number] = [-14.2, -51.9];
 const LeafletMapContainer = MapContainer as any;
 const LeafletTileLayer = TileLayer as any;
-const LeafletCircle = Circle as any;
+const LeafletCircleMarker = CircleMarker as any;
 const LeafletMarker = Marker as any;
 
 function markerIcon() {
@@ -143,9 +143,39 @@ function ChangeView({ center, zoom }: { center: [number, number]; zoom: number }
     if (typeof (map as any)?.invalidateSize === "function") {
       (map as any).invalidateSize({ animate: false });
     }
-    map.flyTo([lat, lng], zoom, { animate: true, duration: 1.2 });
+    map.flyTo([lat, lng], zoom, { animate: true, duration: 1.0 });
   }, [lat, lng, zoom, map]);
   return null;
+}
+
+function MapZoomTracker({ onZoomChange }: { onZoomChange: (zoom: number) => void }) {
+  useMapEvents({
+    zoomend: (evt) => {
+      onZoomChange(evt.target.getZoom());
+    },
+  });
+  return null;
+}
+
+function regionPillIcon(label: string, count: number) {
+  return L.divIcon({
+    className: "zai-region-pill",
+    html: `<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:9999px;background:rgba(15,23,42,0.9);border:1px solid rgba(16,185,129,0.55);color:#f8fafc;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,0.45);cursor:pointer;">
+      <span style="width:6px;height:6px;border-radius:9999px;background:#10b981;"></span>
+      <span>${label}</span>
+      <span style="color:#34d399;">${count}</span>
+    </div>`,
+    iconSize: [0, 0],
+    iconAnchor: [38, 12],
+  });
+}
+
+function precisionPointColor(precision?: string): string {
+  const p = String(precision || "ddd").toLowerCase();
+  if (p === "gps" || p === "street") return "#10b981";
+  if (p === "cep" || p === "neighborhood") return "#06b6d4";
+  if (p === "city" || p === "ip") return "#f59e0b";
+  return "#38bdf8";
 }
 
 // Mantém o Leaflet sincronizado ao alternar abas ou redimensionar desktop/mobile
@@ -311,6 +341,8 @@ export function DashboardView({
   const [selectedLead, setSelectedLead] = useState<LeadPin | null>(null);
   const [mapCenter, setMapCenter] = useState<[number, number]>(BASE_CENTER);
   const [mapZoom, setMapZoom] = useState<number>(4);
+  const [liveZoom, setLiveZoom] = useState<number>(4);
+  const [visibleLeadsCount, setVisibleLeadsCount] = useState<number>(100);
   const [leadSearchQuery, setLeadSearchQuery] = useState("");
   const [rightPanelTab, setRightPanelTab] = useState<"geography" | "leads">("geography");
   const [selectedPrecisionFilter, setSelectedPrecisionFilter] = useState<"all" | "exact" | "city" | "ddd">("all");
@@ -574,9 +606,11 @@ export function DashboardView({
     if (activeMapScope === "regions") {
       setSelectedGeoFilter({ type: "region", value: row.label });
       setRightPanelTab("leads");
+      setVisibleLeadsCount(100);
       if (row.lat && row.lng) {
         setMapCenter([row.lat, row.lng]);
-        setMapZoom(5);
+        setMapZoom(6);
+        setLiveZoom(6);
       }
     } else if (activeMapScope === "states") {
       const stateCode = row.id.replace("state-", "");
@@ -618,16 +652,20 @@ export function DashboardView({
   // Reset geographical and search filters
   const handleResetFilters = () => {
     setSelectedGeoFilter({ type: null, value: null });
+    setSelectedPrecisionFilter("all");
     setLeadSearchQuery("");
     setSelectedLead(null);
+    setVisibleLeadsCount(100);
     setMapCenter(BASE_CENTER);
     setMapZoom(4);
+    setLiveZoom(4);
     onResetMap();
   };
 
   const handleCenterBrazil = () => {
     setMapCenter(BASE_CENTER);
     setMapZoom(4);
+    setLiveZoom(4);
   };
 
   const [selectedHourBlock, setSelectedHourBlock] = useState<{ block: string; volume: number; responseTime: string } | null>(null);
@@ -1355,13 +1393,13 @@ export function DashboardView({
       {/* ========================================================================= */}
       {(activeTab === "map" || activeTab === "conversations") && (
         <div className="space-y-3.5 animate-in fade-in-0 duration-300">
-          {/* Top Geo Summary Row (4 Cards - Compact Single Screen) */}
-          <div className="grid grid-cols-2 gap-2 sm:gap-2.5 sm:grid-cols-4">
+          {/* Top Geo Summary Row (3 Core KPIs - Regions now interactive directly on the map) */}
+          <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-3">
             <Card className="glass-card metric-card rounded-xl border-border/70 hover-lift">
               <CardContent className="space-y-0.5 p-2.5 sm:p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Total Mapeado</p>
                 <h3 className="font-display text-xl sm:text-2xl font-black text-foreground">{viewModel.map.summaryCards[0]?.value ?? "0"}</h3>
-                <span className="text-[10px] text-primary font-semibold">DDD, Cidade, CEP e Rua</span>
+                <span className="text-[10px] text-primary font-semibold">GPS, Rua, CEP, Cidade e DDD</span>
               </CardContent>
             </Card>
 
@@ -1378,14 +1416,6 @@ export function DashboardView({
                 <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">DDDs Identificados</p>
                 <h3 className="font-display text-xl sm:text-2xl font-black text-blue-400">{viewModel.map.summaryCards[2]?.value ?? "0"}</h3>
                 <span className="text-[10px] text-muted-foreground">Códigos de área ativos</span>
-              </CardContent>
-            </Card>
-
-            <Card className="glass-card metric-card rounded-xl border-border/70 hover-lift">
-              <CardContent className="space-y-0.5 p-2.5 sm:p-3">
-                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Região Principal</p>
-                <h3 className="font-display text-base sm:text-lg font-black text-primary truncate mt-0.5">{viewModel.map.topRegionLabel || "—"}</h3>
-                <span className="text-[10px] text-muted-foreground">Maior concentração de leads</span>
               </CardContent>
             </Card>
           </div>
@@ -1434,47 +1464,57 @@ export function DashboardView({
               </CardHeader>
               <CardContent className="p-0 relative flex-1 min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] xl:min-h-0">
                 <div data-testid="dashboard-map-viewport" className="absolute inset-0 h-full w-full isolate z-0">
-                  <LeafletMapContainer center={mapCenter} zoom={mapZoom} minZoom={3} className="h-full w-full bg-background" worldCopyJump>
+                  <LeafletMapContainer
+                    center={mapCenter}
+                    zoom={mapZoom}
+                    minZoom={3}
+                    preferCanvas={true}
+                    attributionControl={false}
+                    className="h-full w-full bg-background"
+                    worldCopyJump
+                  >
                     <LeafletTileLayer
                       url="https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
-                      attribution='&copy; <a href="https://www.google.com/maps">Google Maps</a>'
                       className="google-map-tiles"
                     />
                     <ChangeView center={mapCenter} zoom={mapZoom} />
+                    <MapZoomTracker onZoomChange={setLiveZoom} />
                     <MapResizeController activeTab={activeTab} />
 
-                    {hasMappedRows && viewModel.map.points.map((point) => (
-                      <LeafletCircle
-                        key={`heat-${point.id}`}
-                        center={[point.lat, point.lng]}
-                        radius={Math.max(45000, Math.min(point.count * 7000, 180000))}
-                        pathOptions={{
-                          color: "#06b6d4",
-                          fillColor: "#00ff88",
-                          fillOpacity: 0.28,
-                          weight: 2,
-                          dashArray: "4 6",
+                    {hasMappedRows && liveZoom <= 5 && !selectedGeoFilter.value && viewModel.map.regionRows.map((reg) => (
+                      <LeafletMarker
+                        key={`region-pill-${reg.id}`}
+                        position={[reg.lat, reg.lng]}
+                        icon={regionPillIcon(reg.label, reg.count)}
+                        zIndexOffset={400}
+                        eventHandlers={{
+                          click: () => {
+                            setSelectedGeoFilter({ type: "region", value: reg.label });
+                            setMapCenter([reg.lat, reg.lng]);
+                            setMapZoom(6);
+                            setLiveZoom(6);
+                            setVisibleLeadsCount(100);
+                          },
                         }}
-                      >
-                        <Popup>
-                          <div className="space-y-0.5 p-1 text-xs">
-                            <p className="font-bold">{point.label}</p>
-                            <p className="text-[11px] text-muted-foreground">
-                              {point.count} {point.count === 1 ? "lead mapeado" : "leads mapeados"}
-                            </p>
-                          </div>
-                        </Popup>
-                      </LeafletCircle>
+                      />
                     ))}
 
                     {hasMappedRows && filteredLeadPins.map((pin) => {
                       const isSelected = selectedLead?.id === pin.id || (selectedLead?.phone && selectedLead.phone === pin.phone);
+                      const pointColor = precisionPointColor(pin.precision);
+                      const isHighPrecision = pin.precision === "gps" || pin.precision === "street" || pin.precision === "cep";
+                      const baseRadius = liveZoom <= 5 ? (isHighPrecision ? 4 : 3) : liveZoom <= 8 ? (isHighPrecision ? 6 : 4.5) : (isHighPrecision ? 7.5 : 5.5);
                       return (
-                        <LeafletMarker
+                        <LeafletCircleMarker
                           key={pin.id}
-                          position={[pin.lat, pin.lng]}
-                          icon={leadMarkerIcon(pin.funnelStage, isSelected)}
-                          zIndexOffset={isSelected ? 1000 : 0}
+                          center={[pin.lat, pin.lng]}
+                          radius={isSelected ? baseRadius + 2.5 : baseRadius}
+                          pathOptions={{
+                            color: isSelected ? "#ffffff" : pointColor,
+                            fillColor: pointColor,
+                            fillOpacity: isSelected ? 0.95 : liveZoom <= 5 ? 0.65 : 0.85,
+                            weight: isSelected ? 2 : 1,
+                          }}
                           eventHandlers={{
                             click: () => {
                               handleLeadSelect(pin);
@@ -1485,7 +1525,7 @@ export function DashboardView({
                             <div className="space-y-1 p-1 text-xs">
                               <p className="font-bold">{pin.name}</p>
                               <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
-                              <p className="text-[10px] truncate max-w-[150px]">{pin.address}</p>
+                              <p className="text-[10px] truncate max-w-[170px]">{pin.address}</p>
                               <div className="flex flex-wrap items-center gap-1 mt-1">
                                 <span className="inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
                                   {pin.funnelStage}
@@ -1496,9 +1536,18 @@ export function DashboardView({
                               </div>
                             </div>
                           </Popup>
-                        </LeafletMarker>
+                        </LeafletCircleMarker>
                       );
                     })}
+
+                    {hasMappedRows && selectedLead && Number.isFinite(selectedLead.lat) && Number.isFinite(selectedLead.lng) && (selectedLead.lat !== 0 || selectedLead.lng !== 0) && (
+                      <LeafletMarker
+                        key={`selected-${selectedLead.id}`}
+                        position={[selectedLead.lat, selectedLead.lng]}
+                        icon={leadMarkerIcon(selectedLead.funnelStage, true)}
+                        zIndexOffset={1000}
+                      />
+                    )}
                   </LeafletMapContainer>
 
                   {!hasMappedRows && (
@@ -1580,53 +1629,50 @@ export function DashboardView({
             {/* Sidebar Column (Leads list or geography lists) */}
             <div className="space-y-2.5 flex flex-col xl:h-full xl:min-h-0">
               {/* Tab Selector inside Sidebar */}
+              {/* Unified Single-Line Panel Switch + Precision Filter */}
               <Card className="glass-card rounded-xl border-border/70 hover-lift p-1 shrink-0">
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-background/40 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setRightPanelTab("geography")}
-                    className={`rounded-md py-1.5 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
-                      rightPanelTab === "geography"
-                        ? "bg-card text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    Geografia & Conversas ({mapRows.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRightPanelTab("leads")}
-                    className={`rounded-md py-1.5 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
-                      rightPanelTab === "leads"
-                        ? "bg-card text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <User className="h-3.5 w-3.5" />
-                    Leads na Região ({filteredRegionalLeads.length})
-                  </button>
-                </div>
-                <div data-testid="map-precision-filters" className="grid grid-cols-4 gap-1 rounded-lg bg-background/30 p-0.5 mt-1">
-                  {([
-                    { id: "all", label: "Todos" },
-                    { id: "exact", label: "GPS / End." },
-                    { id: "city", label: "Cidade" },
-                    { id: "ddd", label: "DDD" },
-                  ] as const).map((item) => (
+                <div className="flex items-center justify-between gap-1 rounded-lg bg-background/40 p-0.5">
+                  <div className="grid grid-cols-2 gap-1 flex-1 min-w-0">
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => setSelectedPrecisionFilter(item.id)}
-                      className={`rounded-md py-1 text-[10px] font-semibold transition-colors ${
-                        selectedPrecisionFilter === item.id
-                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                      onClick={() => setRightPanelTab("geography")}
+                      className={`rounded-md py-1.5 px-2 text-[11px] font-semibold transition-colors flex items-center justify-center gap-1 whitespace-nowrap truncate ${
+                        rightPanelTab === "geography"
+                          ? "bg-card text-foreground shadow-sm"
                           : "text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      {item.label}
+                      <MapPin className="h-3.5 w-3.5 shrink-0" />
+                      <span>Geografia ({mapRows.length})</span>
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab("leads")}
+                      className={`rounded-md py-1.5 px-2 text-[11px] font-semibold transition-colors flex items-center justify-center gap-1 whitespace-nowrap truncate ${
+                        rightPanelTab === "leads"
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <User className="h-3.5 w-3.5 shrink-0" />
+                      <span>Leads ({filteredRegionalLeads.length})</span>
+                    </button>
+                  </div>
+                  <select
+                    data-testid="map-precision-filters"
+                    aria-label="Filtrar precisão no mapa"
+                    value={selectedPrecisionFilter}
+                    onChange={(e) => {
+                      setSelectedPrecisionFilter(e.target.value as "all" | "exact" | "city" | "ddd");
+                      setVisibleLeadsCount(100);
+                    }}
+                    className="h-7 shrink-0 rounded-md border border-border/60 bg-card px-2 text-[11px] font-semibold text-foreground focus:outline-none focus:ring-1 focus:ring-emerald-500/50 cursor-pointer"
+                  >
+                    <option value="all">Todos</option>
+                    <option value="exact">GPS / End.</option>
+                    <option value="city">Cidade</option>
+                    <option value="ddd">DDD</option>
+                  </select>
                 </div>
               </Card>
 
@@ -1637,7 +1683,15 @@ export function DashboardView({
                     <CheckCircle className="h-3.5 w-3.5 text-primary" weight="fill" />
                     Filtrado por: <strong className="text-primary">{selectedGeoFilter.value}</strong>
                   </span>
-                  <button onClick={() => setSelectedGeoFilter({ type: null, value: null })} className="text-muted-foreground hover:text-foreground">
+                  <button
+                    onClick={() => {
+                      setSelectedGeoFilter({ type: null, value: null });
+                      setMapCenter(BASE_CENTER);
+                      setMapZoom(4);
+                      setLiveZoom(4);
+                    }}
+                    className="text-muted-foreground hover:text-foreground"
+                  >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -1647,13 +1701,13 @@ export function DashboardView({
               {rightPanelTab === "geography" && (
                 <div className="space-y-2 flex-1 flex flex-col min-h-0">
                   <Card className="glass-card rounded-xl border-border/70 hover-lift p-1 shrink-0">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-lg bg-background/40 p-0.5">
+                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-background/40 p-0.5">
                       {viewModel.map.scopes.map((scope) => (
                         <button
                           key={scope.id}
                           type="button"
                           onClick={() => onMapScopeChange(scope.id)}
-                          className={`rounded-md py-1 text-xs font-medium transition-colors ${
+                          className={`rounded-md py-1 px-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                             activeMapScope === scope.id
                               ? "bg-card text-foreground shadow-sm"
                               : "text-muted-foreground hover:text-foreground"
@@ -1716,67 +1770,80 @@ export function DashboardView({
                     {filteredRegionalLeads.length === 0 ? (
                       <p className="text-center text-xs text-muted-foreground py-8">Nenhum lead encontrado.</p>
                     ) : (
-                      filteredRegionalLeads.map((lead) => {
-                        const isSelected = selectedLead?.id === lead.pinId ||
-                          selectedLead?.id === `lead-pin-${lead.id}` ||
-                          (selectedLead?.phone && selectedLead.phone === lead.phone);
-                        return (
-                          <div
-                            key={`lead-row-${lead.id}`}
-                            onClick={() => handleLeadSelect(lead)}
-                            className={`w-full rounded-xl border p-2.5 transition-all flex items-start gap-2 cursor-pointer select-none group ${
-                              isSelected
-                                ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.25)]"
-                                : "border-border/60 bg-background/20 hover:bg-card/75 hover:border-emerald-500/50"
-                            }`}
-                          >
-                            <div className={`h-7 w-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 transition-colors ${
-                              isSelected ? "bg-emerald-500 text-white shadow-[0_0_8px_#10b981]" : "bg-primary/10 text-primary group-hover:bg-primary/20"
-                            }`}>
-                              {lead.name.slice(0, 2).toUpperCase()}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1">
-                                <h4 className={`font-bold text-xs truncate transition-colors ${isSelected ? "text-emerald-400 font-black" : "text-foreground"}`}>
-                                  {lead.name}
-                                </h4>
-                                <div className="flex items-center gap-1">
-                                  <span
-                                    title="Focar e ver no mapa"
-                                    className="h-5 px-1.5 rounded-md text-[9px] font-medium flex items-center gap-0.5 text-emerald-400 bg-emerald-500/10 group-hover:bg-emerald-500/20 transition-colors"
-                                  >
-                                    <MapPin className="h-2.5 w-2.5" />
-                                    Ver no Mapa
+                      <>
+                        {filteredRegionalLeads.slice(0, visibleLeadsCount).map((lead) => {
+                          const isSelected = selectedLead?.id === lead.pinId ||
+                            selectedLead?.id === `lead-pin-${lead.id}` ||
+                            (selectedLead?.phone && selectedLead.phone === lead.phone);
+                          return (
+                            <div
+                              key={`lead-row-${lead.id}`}
+                              onClick={() => handleLeadSelect(lead)}
+                              className={`w-full rounded-xl border p-2.5 transition-all flex items-start gap-2 cursor-pointer select-none group ${
+                                isSelected
+                                  ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.25)]"
+                                  : "border-border/60 bg-background/20 hover:bg-card/75 hover:border-emerald-500/50"
+                              }`}
+                            >
+                              <div className={`h-7 w-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 transition-colors ${
+                                isSelected ? "bg-emerald-500 text-white shadow-[0_0_8px_#10b981]" : "bg-primary/10 text-primary group-hover:bg-primary/20"
+                              }`}>
+                                {lead.name.slice(0, 2).toUpperCase()}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <h4 className={`font-bold text-xs truncate transition-colors ${isSelected ? "text-emerald-400 font-black" : "text-foreground"}`}>
+                                    {lead.name}
+                                  </h4>
+                                  <div className="flex items-center gap-1">
+                                    <span
+                                      title="Focar e ver no mapa"
+                                      className="h-5 px-1.5 rounded-md text-[9px] font-medium flex items-center gap-0.5 text-emerald-400 bg-emerald-500/10 group-hover:bg-emerald-500/20 transition-colors"
+                                    >
+                                      <MapPin className="h-2.5 w-2.5" />
+                                      Ver no Mapa
+                                    </span>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-5 text-[9px] px-1.5 rounded-md text-primary hover:text-primary hover:bg-primary/10"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        navigate(`/inbox?chatId=${lead.phone}`);
+                                      }}
+                                    >
+                                      Inbox
+                                    </Button>
+                                  </div>
+                                </div>
+                                <p className="text-[9px] text-muted-foreground font-mono">{lead.phone}</p>
+                                <div className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-border/10">
+                                  <span className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
+                                    Funil: {lead.funnelStage}
                                   </span>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-5 text-[9px] px-1.5 rounded-md text-primary hover:text-primary hover:bg-primary/10"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      navigate(`/inbox?chatId=${lead.phone}`);
-                                    }}
-                                  >
-                                    Inbox
-                                  </Button>
+                                  <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${
+                                    isSelected ? "border-emerald-500/50 text-emerald-400 font-semibold" : ""
+                                  }`}>
+                                    {lead.city ? `${lead.city} • ${lead.state}` : `${lead.state} • DDD ${lead.ddd}`}
+                                    {lead.cep ? ` • ${lead.cep}` : ""}
+                                  </Badge>
                                 </div>
                               </div>
-                              <p className="text-[9px] text-muted-foreground font-mono">{lead.phone}</p>
-                              <div className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-border/10">
-                                <span className="text-[8px] font-bold uppercase tracking-wider text-muted-foreground">
-                                  Funil: {lead.funnelStage}
-                                </span>
-                                <Badge variant="outline" className={`text-[8px] rounded-full px-1.5 py-0 capitalize ${
-                                  isSelected ? "border-emerald-500/50 text-emerald-400 font-semibold" : ""
-                                }`}>
-                                  {lead.city ? `${lead.city} • ${lead.state}` : `${lead.state} • DDD ${lead.ddd}`}
-                                  {lead.cep ? ` • ${lead.cep}` : ""}
-                                </Badge>
-                              </div>
                             </div>
-                          </div>
-                        );
-                      })
+                          );
+                        })}
+                        {filteredRegionalLeads.length > visibleLeadsCount && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-full h-8 text-xs font-semibold rounded-xl border-border/70"
+                            onClick={() => setVisibleLeadsCount((prev) => prev + 100)}
+                          >
+                            Carregar mais (+{Math.min(100, filteredRegionalLeads.length - visibleLeadsCount)} de {filteredRegionalLeads.length - visibleLeadsCount} restantes)
+                          </Button>
+                        )}
+                      </>
                     )}
                   </div>
                 </Card>

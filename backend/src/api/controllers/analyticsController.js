@@ -555,8 +555,8 @@ async function getDashboardSummary(req, res) {
       if (resolvedCep) addressParts.push(`CEP ${resolvedCep}`);
       const effectiveAddress = addressParts.filter(Boolean).join(', ') || 'Brasil';
 
-      const emitPin = notesGeo.hasExactCoords || isStoredPrecise;
-      if (emitPin && effectiveLat !== null && effectiveLng !== null && leadPins.length < 1500) {
+      const emitPin = Boolean(notesGeo.hasExactCoords || hasStoredCoords || (ddd && dddMeta));
+      if (emitPin && effectiveLat !== null && effectiveLng !== null) {
         leadPins.push({
           id: `lead-pin-${row.id}`,
           name: displayName,
@@ -617,7 +617,7 @@ async function getDashboardSummary(req, res) {
         cityMap.set(cityKey, existingCity);
       }
 
-      if ((notesGeo.hasExactCoords || hasStoredCoords || (ddd && dddMeta)) && mappedLeads.length < 500) {
+      if (notesGeo.hasExactCoords || hasStoredCoords || (ddd && dddMeta)) {
         mappedLeads.push({
           id: row.id,
           name: displayName,

@@ -107,7 +107,7 @@ const DASHBOARD_TABS: DashboardLovableTab[] = [
 const MAP_SCOPES: Array<{ id: DashboardMapScope; label: string }> = [
   { id: "regions", label: "Regiões" },
   { id: "states", label: "Estados" },
-  { id: "cities", label: "Cidades & CEPs" },
+  { id: "cities", label: "Cidades" },
   { id: "ddds", label: "DDDs" },
 ];
 
