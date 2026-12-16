@@ -300,6 +300,7 @@ export const ConversationRow = memo(function ConversationRow(props: Conversation
           "inbox-message w-full text-left rounded-lg flex items-center gap-3 px-3 py-2 group/row transition-all duration-200",
           "h-full min-h-0",
           leadBackgroundClass,
+          aiEnabled && !aiWaiting && "border-l-2 border-l-emerald-500/80",
           !isMultiSelectMode && normalizeId(selectedId) === normalizeId(conversation.id) && "inbox-message-active ring-1 ring-primary/40"
         )}
       >
@@ -468,9 +469,14 @@ export const ConversationRow = memo(function ConversationRow(props: Conversation
                       <TooltipTrigger asChild>
                         <button
                           type="button"
+                          data-testid="inbox-ai-status-pill"
                           className={cn(
-                            "inline-flex h-5 w-5 items-center justify-center rounded-full text-[12px] transition-all duration-200 hover:scale-105 hover:bg-muted",
-                            aiWaiting ? "text-amber-400" : aiEnabled ? "text-emerald-400" : "text-red-400",
+                            "inline-flex h-5 items-center gap-1 rounded-full border px-1.5 text-[9.5px] font-bold tracking-tight transition-all duration-200 hover:scale-105 whitespace-nowrap",
+                            aiWaiting
+                              ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
+                              : aiEnabled
+                              ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.2)]"
+                              : "border-rose-500/35 bg-rose-500/10 text-rose-400",
                           )}
                           aria-label={aiTooltip}
                           onClick={(event) => {
@@ -478,7 +484,11 @@ export const ConversationRow = memo(function ConversationRow(props: Conversation
                             onSetConversationAiEnabled(conversation.id, !conversationAiAllowed);
                           }}
                         >
-                          <Robot className="h-4 w-4 shrink-0" aria-hidden />
+                          {aiEnabled && !aiWaiting && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                          )}
+                          <Robot className="h-3 w-3 shrink-0" weight={aiEnabled ? "fill" : "regular"} aria-hidden />
+                          <span>{aiWaiting ? "IA" : aiEnabled ? "IA ON" : "OFF"}</span>
                         </button>
                       </TooltipTrigger>
                       <TooltipContent>{aiTooltip}</TooltipContent>

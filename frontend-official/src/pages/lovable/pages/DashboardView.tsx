@@ -28,7 +28,7 @@ import {
   CheckCircle,
   CalendarBlank,
 } from "@phosphor-icons/react";
-import { MapContainer, Marker, Popup, TileLayer, CircleMarker, useMap, useMapEvents } from "react-leaflet";
+import { MapContainer, Marker, Popup, TileLayer, CircleMarker, Polygon, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -56,6 +56,11 @@ import {
   type DashboardMapRow,
   type LeadPin,
 } from "@/core/adapters/lovable/dashboardAdapter";
+import {
+  BRAZIL_REGION_POLYGONS,
+  BRAZIL_STATE_TO_REGION,
+  getRegionColor,
+} from "@/core/data/brazilRegionsGeo";
 import type { AnalyticsLovableViewModel } from "@/core/adapters/lovable/analyticsAdapter";
 import AnalyticsView from "@/pages/lovable/pages/AnalyticsPageView";
 
@@ -63,6 +68,7 @@ const BASE_CENTER: [number, number] = [-14.2, -51.9];
 const LeafletMapContainer = MapContainer as any;
 const LeafletTileLayer = TileLayer as any;
 const LeafletCircleMarker = CircleMarker as any;
+const LeafletPolygon = Polygon as any;
 const LeafletMarker = Marker as any;
 
 function markerIcon() {
@@ -157,21 +163,39 @@ function MapZoomTracker({ onZoomChange }: { onZoomChange: (zoom: number) => void
   return null;
 }
 
-function regionPillIcon(label: string, count: number) {
+function regionPillIcon(label: string, count: number, color = "#10b981", isSelected = false) {
   return L.divIcon({
     className: "zai-region-pill",
-    html: `<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:9999px;background:rgba(15,23,42,0.9);border:1px solid rgba(16,185,129,0.55);color:#f8fafc;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,0.45);cursor:pointer;">
-      <span style="width:6px;height:6px;border-radius:9999px;background:#10b981;"></span>
+    html: `<div style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:9999px;background:${isSelected ? color : "rgba(15,23,42,0.92)"};border:1.5px solid ${color};color:${isSelected ? "#090d16" : "#f8fafc"};font-size:10px;font-weight:800;white-space:nowrap;box-shadow:0 4px 16px rgba(0,0,0,0.55);cursor:pointer;">
+      <span style="width:6px;height:6px;border-radius:9999px;background:${isSelected ? "#090d16" : color};"></span>
       <span>${label}</span>
-      <span style="color:#34d399;">${count}</span>
+      <span style="color:${isSelected ? "#090d16" : color};">${count}</span>
     </div>`,
     iconSize: [0, 0],
     iconAnchor: [38, 12],
   });
 }
 
-function precisionPointColor(precision?: string): string {
+function stateBadgeIcon(stateCode: string, count: number, color: string) {
+  return L.divIcon({
+    className: "zai-state-badge",
+    html: `<div style="display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:9999px;background:rgba(15,23,42,0.88);border:1px solid ${color};color:#f8fafc;font-size:9px;font-weight:700;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,0.45);">
+      <span>${stateCode}</span>
+      <span style="color:${color};">${count}</span>
+    </div>`,
+    iconSize: [0, 0],
+    iconAnchor: [22, 10],
+  });
+}
+
+function precisionPointColor(precision?: string, activeRegionColor?: string | null): string {
   const p = String(precision || "ddd").toLowerCase();
+  if (activeRegionColor) {
+    if (p === "gps" || p === "street") return "#22c55e";
+    if (p === "cep" || p === "neighborhood") return "#facc15";
+    if (p === "city" || p === "ip") return "#f97316";
+    return activeRegionColor;
+  }
   if (p === "gps" || p === "street") return "#10b981";
   if (p === "cep" || p === "neighborhood") return "#06b6d4";
   if (p === "city" || p === "ip") return "#f59e0b";
@@ -1393,13 +1417,23 @@ export function DashboardView({
       {/* ========================================================================= */}
       {(activeTab === "map" || activeTab === "conversations") && (
         <div className="space-y-3.5 animate-in fade-in-0 duration-300">
-          {/* Top Geo Summary Row (3 Core KPIs - Regions now interactive directly on the map) */}
-          <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-3">
+          {/* Top Geo Summary Row (4 Uncapped KPIs - Regions interactive directly on map) */}
+          <div className="grid grid-cols-2 gap-2 sm:gap-2.5 sm:grid-cols-4">
             <Card className="glass-card metric-card rounded-xl border-border/70 hover-lift">
               <CardContent className="space-y-0.5 p-2.5 sm:p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Total Mapeado</p>
                 <h3 className="font-display text-xl sm:text-2xl font-black text-foreground">{viewModel.map.summaryCards[0]?.value ?? "0"}</h3>
                 <span className="text-[10px] text-primary font-semibold">GPS, Rua, CEP, Cidade e DDD</span>
+              </CardContent>
+            </Card>
+
+            <Card className="glass-card metric-card rounded-xl border-border/70 hover-lift">
+              <CardContent className="space-y-0.5 p-2.5 sm:p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Leads Totais</p>
+                <h3 className="font-display text-xl sm:text-2xl font-black text-cyan-400">
+                  {viewModel.map.totalBaseLeads?.toLocaleString("pt-BR") ?? viewModel.map.summaryCards[3]?.value ?? "0"}
+                </h3>
+                <span className="text-[10px] text-cyan-400/80 font-semibold">Base completa sem limite</span>
               </CardContent>
             </Card>
 
@@ -1481,64 +1515,123 @@ export function DashboardView({
                     <MapZoomTracker onZoomChange={setLiveZoom} />
                     <MapResizeController activeTab={activeTab} />
 
-                    {hasMappedRows && liveZoom <= 5 && !selectedGeoFilter.value && viewModel.map.regionRows.map((reg) => (
-                      <LeafletMarker
-                        key={`region-pill-${reg.id}`}
-                        position={[reg.lat, reg.lng]}
-                        icon={regionPillIcon(reg.label, reg.count)}
-                        zIndexOffset={400}
-                        eventHandlers={{
-                          click: () => {
-                            setSelectedGeoFilter({ type: "region", value: reg.label });
-                            setMapCenter([reg.lat, reg.lng]);
-                            setMapZoom(6);
-                            setLiveZoom(6);
-                            setVisibleLeadsCount(100);
-                          },
-                        }}
-                      />
-                    ))}
+                    {(() => {
+                      const activeRegionName =
+                        selectedGeoFilter.type === "region"
+                          ? selectedGeoFilter.value
+                          : selectedGeoFilter.type === "state" && selectedGeoFilter.value
+                          ? BRAZIL_STATE_TO_REGION[selectedGeoFilter.value] || null
+                          : null;
+                      const regionPolygon = activeRegionName ? BRAZIL_REGION_POLYGONS[activeRegionName] : null;
+                      const activeRegionColor = activeRegionName ? getRegionColor(activeRegionName) : null;
 
-                    {hasMappedRows && filteredLeadPins.map((pin) => {
-                      const isSelected = selectedLead?.id === pin.id || (selectedLead?.phone && selectedLead.phone === pin.phone);
-                      const pointColor = precisionPointColor(pin.precision);
-                      const isHighPrecision = pin.precision === "gps" || pin.precision === "street" || pin.precision === "cep";
-                      const baseRadius = liveZoom <= 5 ? (isHighPrecision ? 4 : 3) : liveZoom <= 8 ? (isHighPrecision ? 6 : 4.5) : (isHighPrecision ? 7.5 : 5.5);
                       return (
-                        <LeafletCircleMarker
-                          key={pin.id}
-                          center={[pin.lat, pin.lng]}
-                          radius={isSelected ? baseRadius + 2.5 : baseRadius}
-                          pathOptions={{
-                            color: isSelected ? "#ffffff" : pointColor,
-                            fillColor: pointColor,
-                            fillOpacity: isSelected ? 0.95 : liveZoom <= 5 ? 0.65 : 0.85,
-                            weight: isSelected ? 2 : 1,
-                          }}
-                          eventHandlers={{
-                            click: () => {
-                              handleLeadSelect(pin);
-                            },
-                          }}
-                        >
-                          <Popup>
-                            <div className="space-y-1 p-1 text-xs">
-                              <p className="font-bold">{pin.name}</p>
-                              <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
-                              <p className="text-[10px] truncate max-w-[170px]">{pin.address}</p>
-                              <div className="flex flex-wrap items-center gap-1 mt-1">
-                                <span className="inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
-                                  {pin.funnelStage}
-                                </span>
-                                <span className={`inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded border ${formatPrecisionBadge(pin.precision).className}`}>
-                                  {formatPrecisionBadge(pin.precision).label}
-                                </span>
-                              </div>
-                            </div>
-                          </Popup>
-                        </LeafletCircleMarker>
+                        <>
+                          {hasMappedRows && regionPolygon && activeRegionColor && (
+                            <LeafletPolygon
+                              key={`region-cutout-${activeRegionName}`}
+                              positions={regionPolygon}
+                              pathOptions={{
+                                color: activeRegionColor,
+                                fillColor: activeRegionColor,
+                                fillOpacity: 0.2,
+                                weight: 2.5,
+                              }}
+                            />
+                          )}
+
+                          {hasMappedRows && liveZoom <= 5 && !selectedGeoFilter.value && viewModel.map.regionRows.map((reg) => {
+                            if (!reg.lat || !reg.lng) return null;
+                            const regColor = getRegionColor(reg.label);
+                            return (
+                              <LeafletMarker
+                                key={`region-pill-${reg.id}`}
+                                position={[reg.lat, reg.lng]}
+                                icon={regionPillIcon(reg.label, reg.count, regColor, false)}
+                                zIndexOffset={400}
+                                eventHandlers={{
+                                  click: () => {
+                                    setSelectedGeoFilter({ type: "region", value: reg.label });
+                                    setMapCenter([reg.lat, reg.lng]);
+                                    setMapZoom(6);
+                                    setLiveZoom(6);
+                                    setVisibleLeadsCount(100);
+                                  },
+                                }}
+                              />
+                            );
+                          })}
+
+                          {hasMappedRows && activeRegionName && liveZoom >= 5 && viewModel.map.stateRows
+                            .filter((st) => {
+                              const code = st.id.replace("state-", "");
+                              return BRAZIL_STATE_TO_REGION[code] === activeRegionName && st.lat && st.lng;
+                            })
+                            .map((st) => {
+                              const code = st.id.replace("state-", "");
+                              const stColor = getRegionColor(activeRegionName);
+                              return (
+                                <LeafletMarker
+                                  key={`state-badge-${st.id}`}
+                                  position={[st.lat, st.lng]}
+                                  icon={stateBadgeIcon(code, st.count, stColor)}
+                                  zIndexOffset={450}
+                                  eventHandlers={{
+                                    click: () => {
+                                      setSelectedGeoFilter({ type: "state", value: code });
+                                      setMapCenter([st.lat!, st.lng!]);
+                                      setMapZoom(7);
+                                      setLiveZoom(7);
+                                      setVisibleLeadsCount(100);
+                                    },
+                                  }}
+                                />
+                              );
+                            })}
+
+                          {hasMappedRows && filteredLeadPins.map((pin) => {
+                            const isSelected = selectedLead?.id === pin.id || (selectedLead?.phone && selectedLead.phone === pin.phone);
+                            const pointColor = precisionPointColor(pin.precision, activeRegionColor);
+                            const isHighPrecision = pin.precision === "gps" || pin.precision === "street" || pin.precision === "cep";
+                            const baseRadius = liveZoom <= 5 ? (isHighPrecision ? 4.5 : 3.2) : liveZoom <= 8 ? (isHighPrecision ? 6.5 : 4.8) : (isHighPrecision ? 8 : 6);
+                            return (
+                              <LeafletCircleMarker
+                                key={pin.id}
+                                center={[pin.lat, pin.lng]}
+                                radius={isSelected ? baseRadius + 2.5 : baseRadius}
+                                pathOptions={{
+                                  color: isSelected ? "#ffffff" : activeRegionColor || pointColor,
+                                  fillColor: pointColor,
+                                  fillOpacity: isSelected ? 0.95 : liveZoom <= 5 ? 0.72 : 0.9,
+                                  weight: isSelected ? 2 : 1.2,
+                                }}
+                                eventHandlers={{
+                                  click: () => {
+                                    handleLeadSelect(pin);
+                                  },
+                                }}
+                              >
+                                <Popup>
+                                  <div className="space-y-1 p-1 text-xs">
+                                    <p className="font-bold">{pin.name}</p>
+                                    <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
+                                    <p className="text-[10px] truncate max-w-[170px]">{pin.address}</p>
+                                    <div className="flex flex-wrap items-center gap-1 mt-1">
+                                      <span className="inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
+                                        {pin.funnelStage}
+                                      </span>
+                                      <span className={`inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded border ${formatPrecisionBadge(pin.precision).className}`}>
+                                        {formatPrecisionBadge(pin.precision).label}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </Popup>
+                              </LeafletCircleMarker>
+                            );
+                          })}
+                        </>
                       );
-                    })}
+                    })()}
 
                     {hasMappedRows && selectedLead && Number.isFinite(selectedLead.lat) && Number.isFinite(selectedLead.lng) && (selectedLead.lat !== 0 || selectedLead.lng !== 0) && (
                       <LeafletMarker

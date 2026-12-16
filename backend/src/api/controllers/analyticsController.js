@@ -587,16 +587,27 @@ async function getDashboardSummary(req, res) {
         const existingDdd = dddMap.get(ddd) || { count: 0, meta: dddMeta };
         existingDdd.count += 1;
         dddMap.set(ddd, existingDdd);
+      }
 
-        const existingState = stateMap.get(dddMeta.stateCode) || { count: 0, meta: dddMeta, ddds: new Set() };
+      if (resolvedStateCode) {
+        const fallbackMeta = dddMeta || stateDddFallback || {
+          stateCode: resolvedStateCode,
+          stateName: resolvedStateName || resolvedStateCode,
+          region: resolvedRegion || 'Outros',
+          lat: effectiveLat ?? -14.2,
+          lng: effectiveLng ?? -51.9,
+        };
+        const existingState = stateMap.get(resolvedStateCode) || { count: 0, meta: fallbackMeta, ddds: new Set() };
         existingState.count += 1;
-        existingState.ddds.add(ddd);
-        stateMap.set(dddMeta.stateCode, existingState);
+        if (ddd) existingState.ddds.add(ddd);
+        stateMap.set(resolvedStateCode, existingState);
+      }
 
-        const existingRegion = regionMap.get(dddMeta.region) || { count: 0, states: new Set() };
+      if (resolvedRegion) {
+        const existingRegion = regionMap.get(resolvedRegion) || { count: 0, states: new Set() };
         existingRegion.count += 1;
-        existingRegion.states.add(dddMeta.stateCode);
-        regionMap.set(dddMeta.region, existingRegion);
+        if (resolvedStateCode) existingRegion.states.add(resolvedStateCode);
+        regionMap.set(resolvedRegion, existingRegion);
       }
 
       if (resolvedCity && resolvedStateCode && effectiveLat !== null && effectiveLng !== null) {
@@ -644,7 +655,7 @@ async function getDashboardSummary(req, res) {
       }
     }
 
-    const totalMapped = Array.from(dddMap.values()).reduce((sum, entry) => sum + entry.count, 0);
+    const totalMapped = mappedLeads.length;
 
     const dddRows = Array.from(dddMap.entries())
       .map(([ddd, entry], index) => ({

@@ -93,6 +93,7 @@ export type DashboardLovableViewModel = {
     leadPins: LeadPin[];
     mappedLeads?: DashboardSummaryMappedLead[];
     summaryCards: DashboardMapSummaryCard[];
+    totalBaseLeads?: number;
     topRegionLabel?: string;
     exportTitle: string;
     exportDescription: string;
@@ -447,6 +448,7 @@ export function createDashboardLovableViewModel(params: {
   const conversationsCount = dashboardSummary
     ? Number(dashboardSummary.summary?.totalConversations ?? 0)
     : conversations.length;
+  const totalBaseLeads = Number((dashboardSummary?.summary as any)?.baseTotalContacts ?? conversationsCount);
   const contactsCount = dashboardSummary
     ? Number(dashboardSummary.summary?.contactsCount ?? 0)
     : conversations.filter((c) => c.phone || (c as any).mapped_phone || (c as any).mappedPhone || c.contactId).length;
@@ -529,11 +531,12 @@ export function createDashboardLovableViewModel(params: {
       points,
       leadPins,
       mappedLeads: summaryMap?.mappedLeads,
+      totalBaseLeads,
       summaryCards: [
         { label: "TOTAL MAPEADO", value: totalMapped.toLocaleString("pt-BR") },
         { label: "ESTADOS ATIVOS", value: String(activeStatesCount) },
         { label: "DDDS IDENTIFICADOS", value: String(identifiedDddsCount) },
-        { label: "REGIÕES COBERTAS", value: `${regionRows.length}/5` },
+        { label: "LEADS TOTAIS", value: totalBaseLeads.toLocaleString("pt-BR") },
       ],
       topRegionLabel,
       exportTitle: "Exportar Dados",
