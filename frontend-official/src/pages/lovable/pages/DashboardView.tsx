@@ -214,6 +214,31 @@ export interface DashboardViewProps {
   activeSessionName?: string;
 }
 
+function formatPrecisionBadge(precision?: string): { label: string; className: string } {
+  const key = String(precision || "ddd").toLowerCase();
+  if (key === "gps") {
+    return { label: "GPS / Maps", className: "border-emerald-500/50 bg-emerald-500/15 text-emerald-400" };
+  }
+  if (key === "street") {
+    return { label: "Rua / Endereço", className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400" };
+  }
+  if (key === "cep" || key === "neighborhood") {
+    return { label: key === "cep" ? "CEP" : "Bairro", className: "border-cyan-500/40 bg-cyan-500/10 text-cyan-400" };
+  }
+  if (key === "city" || key === "ip") {
+    return { label: key === "ip" ? "IP" : "Cidade", className: "border-amber-500/40 bg-amber-500/10 text-amber-400" };
+  }
+  return { label: "DDD", className: "border-border/60 bg-background/40 text-muted-foreground" };
+}
+
+function matchesPrecisionFilter(precision: string | undefined, filter: "all" | "exact" | "city" | "ddd"): boolean {
+  if (filter === "all") return true;
+  const p = String(precision || "ddd").toLowerCase();
+  if (filter === "exact") return p === "gps" || p === "street" || p === "cep" || p === "neighborhood";
+  if (filter === "city") return p === "city" || p === "ip";
+  return p === "ddd";
+}
+
 export function DashboardView({
   viewModel,
   analyticsViewModel,
@@ -288,14 +313,16 @@ export function DashboardView({
   const [mapZoom, setMapZoom] = useState<number>(4);
   const [leadSearchQuery, setLeadSearchQuery] = useState("");
   const [rightPanelTab, setRightPanelTab] = useState<"geography" | "leads">("geography");
+  const [selectedPrecisionFilter, setSelectedPrecisionFilter] = useState<"all" | "exact" | "city" | "ddd">("all");
   const [selectedGeoFilter, setSelectedGeoFilter] = useState<{
     type: "region" | "state" | "city" | "ddd" | null;
     value: string | null;
   }>({ type: null, value: null });
 
-  // Filtering lead pins (exact coordinates) based on search and geo filters
+  // Filtering lead pins (exact coordinates) based on search, precision and geo filters
   const filteredLeadPins = useMemo(() => {
     return viewModel.map.leadPins.filter((pin) => {
+      if (!matchesPrecisionFilter(pin.precision, selectedPrecisionFilter)) return false;
       const query = leadSearchQuery.toLowerCase().trim();
       if (query) {
         const matchName = pin.name.toLowerCase().includes(query);
@@ -322,7 +349,7 @@ export function DashboardView({
       }
       return true;
     });
-  }, [viewModel.map.leadPins, leadSearchQuery, selectedGeoFilter]);
+  }, [viewModel.map.leadPins, leadSearchQuery, selectedGeoFilter, selectedPrecisionFilter]);
 
   // Mapped conversations formatted for geographical intelligence (coords + valid DDDs, never Null Island [0,0])
   const allLeadsInPeriod = useMemo(() => {
@@ -477,6 +504,7 @@ export function DashboardView({
 
   const filteredRegionalLeads = useMemo(() => {
     return allLeadsInPeriod.filter((lead) => {
+      if (!matchesPrecisionFilter(lead.precision, selectedPrecisionFilter)) return false;
       const query = leadSearchQuery.toLowerCase().trim();
       if (query) {
         const matchName = lead.name.toLowerCase().includes(query);
@@ -500,7 +528,7 @@ export function DashboardView({
       }
       return true;
     });
-  }, [allLeadsInPeriod, leadSearchQuery, selectedGeoFilter]);
+  }, [allLeadsInPeriod, leadSearchQuery, selectedGeoFilter, selectedPrecisionFilter]);
 
   // Click handler to focus, fly-to and highlight a lead on the Leaflet map from the lateral list or map pin
   const handleLeadSelect = (lead: {
@@ -517,10 +545,11 @@ export function DashboardView({
     stateName?: string;
     region?: string;
     hasExactCoords?: boolean;
+    precision?: string;
   }) => {
     if (lead.lat && lead.lng) {
       setMapCenter([lead.lat, lead.lng]);
-      setMapZoom(11);
+      setMapZoom(lead.precision === "gps" || lead.precision === "street" ? 14 : 11);
     }
     const pinEquivalent: LeadPin = {
       id: lead.pinId || (String(lead.id || "").startsWith("lead-pin-") ? String(lead.id) : `lead-pin-${lead.id || lead.phone}`),
@@ -535,6 +564,7 @@ export function DashboardView({
       stateName: lead.stateName,
       region: lead.region,
       hasExactCoords: lead.hasExactCoords,
+      precision: lead.precision,
     };
     setSelectedLead(pinEquivalent);
   };
@@ -1456,9 +1486,14 @@ export function DashboardView({
                               <p className="font-bold">{pin.name}</p>
                               <p className="text-[10px] text-muted-foreground">{pin.phone}</p>
                               <p className="text-[10px] truncate max-w-[150px]">{pin.address}</p>
-                              <span className="inline-block mt-1 text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
-                                {pin.funnelStage}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1 mt-1">
+                                <span className="inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-primary/15 text-primary">
+                                  {pin.funnelStage}
+                                </span>
+                                <span className={`inline-block text-[8px] uppercase tracking-wide px-1.5 py-0.5 rounded border ${formatPrecisionBadge(pin.precision).className}`}>
+                                  {formatPrecisionBadge(pin.precision).label}
+                                </span>
+                              </div>
                             </div>
                           </Popup>
                         </LeafletMarker>
@@ -1519,9 +1554,14 @@ export function DashboardView({
                       </div>
 
                       <div className="mt-3 flex items-center justify-between gap-2 pt-2.5 border-t border-border/20">
-                        <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-primary/10 text-primary capitalize">
-                          Funil: {selectedLead.funnelStage}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-primary/10 text-primary capitalize">
+                            Funil: {selectedLead.funnelStage}
+                          </span>
+                          <span className={`text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded border ${formatPrecisionBadge(selectedLead.precision).className}`}>
+                            {formatPrecisionBadge(selectedLead.precision).label}
+                          </span>
+                        </div>
                         <Button
                           size="sm"
                           className="gap-1.5 rounded-xl text-xs h-7 px-3 bg-emerald-600 hover:bg-emerald-500 text-white"
@@ -1566,6 +1606,27 @@ export function DashboardView({
                     <User className="h-3.5 w-3.5" />
                     Leads na Região ({filteredRegionalLeads.length})
                   </button>
+                </div>
+                <div data-testid="map-precision-filters" className="grid grid-cols-4 gap-1 rounded-lg bg-background/30 p-0.5 mt-1">
+                  {([
+                    { id: "all", label: "Todos" },
+                    { id: "exact", label: "GPS / End." },
+                    { id: "city", label: "Cidade" },
+                    { id: "ddd", label: "DDD" },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSelectedPrecisionFilter(item.id)}
+                      className={`rounded-md py-1 text-[10px] font-semibold transition-colors ${
+                        selectedPrecisionFilter === item.id
+                          ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
               </Card>
 

@@ -18,6 +18,7 @@ const PRECISION_RANK = {
   neighborhood: 4,
   cep: 5,
   street: 6,
+  gps: 7,
 };
 
 const METRO_CITIES_BY_DDD = Object.freeze({
@@ -41,6 +42,139 @@ function stripMessageMeta(rawText) {
   return text.trim();
 }
 
+function preserveGeoText(rawText) {
+  return String(rawText || '')
+    .replace(/\n?\[META\][\s\S]*$/gi, '')
+    .replace(/\b\d{10,}[-_][a-z0-9._-]+\.(?:png|jpe?g|webp|pdf|ogg|opus|mp3|mp4)\b/gi, ' ')
+    .trim();
+}
+
+function isValidLatLngPair(lat, lng) {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  return (
+    Number.isFinite(nLat) &&
+    Number.isFinite(nLng) &&
+    nLat >= -90 && nLat <= 90 &&
+    nLng >= -180 && nLng <= 180 &&
+    (Math.abs(nLat) > 0.001 || Math.abs(nLng) > 0.001)
+  );
+}
+
+function extractGpsAndMapsSignals(rawText = '') {
+  const text = String(rawText || '');
+  if (!text) {
+    return { hasCoords: false, lat: null, lng: null, source: null, shortUrl: null, placeQuery: null };
+  }
+
+  // 1. WhatsApp locationMessage formatted tag: [LOCALIZAÇÃO WHATSAPP] ... (-19.8234, -44.1234)
+  const waLocMatch = text.match(/\[LOCALIZA[CÇ][AÃ]O\s+WHATSAPP\][^\n]*?\(\s*(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})\s*\)/i);
+  if (waLocMatch && isValidLatLngPair(waLocMatch[1], waLocMatch[2])) {
+    return {
+      hasCoords: true,
+      lat: Number(Number(waLocMatch[1]).toFixed(6)),
+      lng: Number(Number(waLocMatch[2]).toFixed(6)),
+      source: 'whatsapp_location',
+      shortUrl: null,
+      placeQuery: null,
+    };
+  }
+
+  // 2. Google Maps URLs containing explicit decimal coordinates
+  const mapsUrls = text.match(/https?:\/\/[^\s"'<>]+/gi) || [];
+  let shortUrl = null;
+  let placeQuery = null;
+
+  for (const url of mapsUrls) {
+    if (!/(?:google\.[^/\s]+\/maps|maps\.google\.|maps\.app\.goo\.gl|goo\.gl\/maps|waze\.com)/i.test(url)) continue;
+
+    const decoded = (() => {
+      try { return decodeURIComponent(url); } catch (_) { return url; }
+    })();
+
+    const coordPatterns = [
+      /@(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/,
+      /[?&](?:q|query|ll|center)=(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/i,
+      /\/(?:search|place|dir\/[^/]*)\/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/i,
+      /!3d(-?\d{1,2}\.\d{3,})!4d(-?\d{1,3}\.\d{3,})/i,
+    ];
+    for (const pat of coordPatterns) {
+      const m = decoded.match(pat);
+      if (m && isValidLatLngPair(m[1], m[2])) {
+        return {
+          hasCoords: true,
+          lat: Number(Number(m[1]).toFixed(6)),
+          lng: Number(Number(m[2]).toFixed(6)),
+          source: 'google_maps_gps',
+          shortUrl: null,
+          placeQuery: null,
+        };
+      }
+    }
+
+    if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(url) && !shortUrl) {
+      shortUrl = url;
+    }
+
+    const qMatch = decoded.match(/[?&](?:q|query)=([^&]+)/i);
+    if (qMatch && qMatch[1] && !/^-?\d{1,2}\.\d+/.test(qMatch[1])) {
+      placeQuery = qMatch[1].replace(/\+/g, ' ').trim();
+    }
+  }
+
+  return { hasCoords: false, lat: null, lng: null, source: null, shortUrl, placeQuery };
+}
+
+async function resolveShortMapsUrl(shortUrl, timeoutMs = 2500) {
+  if (!shortUrl || !/^https?:\/\//i.test(shortUrl)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(shortUrl, { method: 'GET', redirect: 'follow', signal: controller.signal });
+    const finalUrl = res?.url || '';
+    if (!finalUrl || finalUrl === shortUrl) return null;
+    return extractGpsAndMapsSignals(finalUrl);
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function reverseGeocodeCoordsWithCache(lat, lng, { allowNetwork = true, dbQuery = null } = {}) {
+  if (!isValidLatLngPair(lat, lng)) return null;
+  const cacheKey = `rev:${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
+  const cached = await readCacheFromDb(cacheKey, dbQuery);
+  if (cached && cached.city) return cached;
+  if (!allowNetwork) return null;
+
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${Number(lat).toFixed(6)}&lon=${Number(lng).toFixed(6)}&addressdetails=1`;
+  const data = await fetchJsonWithTimeout(url, 3000, { 'User-Agent': 'ZAPAI-CRM-GeoResolver/1.0' });
+  const addr = data?.address;
+  if (!addr) return null;
+
+  const city = String(addr.city || addr.town || addr.municipality || addr.village || '').trim() || null;
+  const stateCode = String(addr['ISO3166-2-lvl4'] || '').replace(/^BR-/i, '').trim().toUpperCase() || null;
+  const stateMeta = stateCode && STATE_BY_REGION[stateCode] ? STATE_BY_REGION[stateCode] : null;
+  const result = {
+    lat: Number(lat),
+    lng: Number(lng),
+    city,
+    stateCode: stateMeta ? stateCode : null,
+    stateName: stateMeta ? stateMeta.stateName : (addr.state || null),
+    region: stateMeta ? stateMeta.region : null,
+    neighborhood: String(addr.suburb || addr.neighbourhood || addr.quarter || '').trim() || null,
+    street: String(addr.road || '').trim() || null,
+    cep: normalizeValidCep(addr.postcode),
+    source: 'nominatim_reverse',
+  };
+
+  if (result.city) {
+    await writeCacheToDb({ cacheKey, ...result }, dbQuery);
+  }
+  return result;
+}
+
 function normalizeValidCep(rawCep) {
   const digits = String(rawCep || '').replace(/\D/g, '');
   if (digits.length !== 8) return null;
@@ -60,7 +194,7 @@ function applyDeterministicSpread(lat, lng, seed, precision) {
   const numLat = Number(lat);
   const numLng = Number(lng);
   if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return { lat: null, lng: null };
-  if (precision === 'street') {
+  if (precision === 'gps' || precision === 'street') {
     return { lat: Number(numLat.toFixed(6)), lng: Number(numLng.toFixed(6)) };
   }
   const strSeed = String(seed || '0');
@@ -193,7 +327,11 @@ function extractAddressSignalsFromText(rawText) {
 }
 
 function hasAddressSignalFast(rawText) {
-  const text = stripMessageMeta(rawText);
+  const raw = String(rawText || '');
+  if (/\[LOCALIZA[CÇ][AÃ]O\s+WHATSAPP\]|maps\.google\.|google\.[^/\s]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps/i.test(raw)) {
+    return true;
+  }
+  const text = stripMessageMeta(raw);
   if (!text) return false;
   return /\b\d{5}\s*-?\s*\d{3}\b|\b(?:cep|rua|r\.|avenida|av\.|av\s+|alameda|al\.|travessa|tv\.|rodovia|rod\.|estrada|condom[ií]nio|loteamento|bairro|cidade|endere[çc]o|ponto\s+de\s+refer[eê]ncia)\b/i.test(text);
 }
@@ -668,8 +806,15 @@ async function resolveCustomerGeo({
         ddd: null,
       };
 
+  const rawCombinedForGps = [order?.customer_notes, order?.delivery_address, sheet?.delivery_address, notes, messagesText].filter(Boolean).join('\n');
+  let gpsSignals = extractGpsAndMapsSignals(rawCombinedForGps);
+  if (!gpsSignals.hasCoords && gpsSignals.shortUrl && allowNetwork) {
+    const expanded = await resolveShortMapsUrl(gpsSignals.shortUrl, 2500);
+    if (expanded) gpsSignals = expanded;
+  }
+
   const textSignals = extractAddressSignalsFromText(
-    [order?.customer_notes, order?.delivery_address, sheet?.delivery_address, notesGeo.address, messagesText].filter(Boolean).join('\n')
+    [order?.customer_notes, order?.delivery_address, sheet?.delivery_address, notesGeo.address, messagesText, gpsSignals.placeQuery].filter(Boolean).join('\n')
   );
 
   const sheetCep = normalizeValidCep(sheet?.delivery_cep || sheet?.cep || sheet?.sheet_data?.delivery_cep);
@@ -681,6 +826,7 @@ async function resolveCustomerGeo({
     (sheet?.delivery_address && String(sheet.delivery_address).trim()) ||
     (notesGeo.address && String(notesGeo.address).trim()) ||
     textSignals.street ||
+    gpsSignals.placeQuery ||
     null;
 
   const candidateNeighborhood =
@@ -733,7 +879,23 @@ async function resolveCustomerGeo({
 
   const candidateIp = ip || textSignals.ip || notesGeo.ip || null;
 
-  if (notesGeo.hasExactCoords) {
+  if (gpsSignals.hasCoords) {
+    const rev = await reverseGeocodeCoordsWithCache(gpsSignals.lat, gpsSignals.lng, { allowNetwork, dbQuery });
+    best = {
+      lat: gpsSignals.lat,
+      lng: gpsSignals.lng,
+      precision: 'gps',
+      city: rev?.city || validCityHit?.city || best.city,
+      stateCode: rev?.stateCode || validCityHit?.stateCode || best.stateCode,
+      stateName: rev?.stateName || validCityHit?.stateName || best.stateName,
+      region: rev?.region || validCityHit?.region || best.region,
+      cep: formatCep(rev?.cep || candidateCep) || null,
+      neighborhood: rev?.neighborhood || candidateNeighborhood,
+      street: candidateStreet || rev?.street || null,
+      source: gpsSignals.source || 'google_maps_gps',
+      ddd,
+    };
+  } else if (notesGeo.hasExactCoords) {
     best = {
       lat: notesGeo.lat,
       lng: notesGeo.lng,
@@ -1019,7 +1181,7 @@ async function resolveAndPersistConversationGeo(conversationId, companyId = 'def
 
 async function maybeUpgradeFromInboundMessage({ conversationId, companyId = 'default', text, phone = null, ip = null } = {}) {
   if (!conversationId || (!hasAddressSignalFast(text) && !ip)) return null;
-  let combinedMessages = stripMessageMeta(text);
+  let combinedMessages = preserveGeoText(text);
   try {
     const { query: dbQuery } = require('../../src/infrastructure/config/database');
     const recentRes = await dbQuery(
@@ -1029,7 +1191,7 @@ async function maybeUpgradeFromInboundMessage({ conversationId, companyId = 'def
        LIMIT 10`,
       [Number(conversationId) || conversationId]
     );
-    const prevTexts = (recentRes?.rows || []).map((r) => stripMessageMeta(r.content)).filter(Boolean);
+    const prevTexts = (recentRes?.rows || []).map((r) => preserveGeoText(r.content)).filter(Boolean);
     if (prevTexts.length > 0) {
       combinedMessages = [combinedMessages, ...prevTexts].filter(Boolean).join('\n');
     }
@@ -1125,6 +1287,7 @@ async function backfillAllConversationsGeo({
          AND (
            m.content ~* '\\d{5}\\s*-?\\s*\\d{3}'
            OR m.content ~* '\\m(cep|rua|avenida|av\\.|alameda|travessa|rodovia|estrada|bairro|endere[cç]o|cidade|refer[eê]ncia)\\M'
+           OR m.content ~* '(maps\\.google\\.|google\\.[^/\\s]+/maps|maps\\.app\\.goo\\.gl|goo\\.gl/maps|LOCALIZA[CÇ][AÃ]O\\s+WHATSAPP)'
          )
        ORDER BY m.conversation_id, COALESCE(m.timestamp, m.created_at) DESC, m.id DESC`,
       params
@@ -1133,13 +1296,13 @@ async function backfillAllConversationsGeo({
       const cid = Number(m.conversation_id);
       const list = msgsByConv.get(cid) || [];
       if (list.length < 15) {
-        list.push(stripMessageMeta(m.content));
+        list.push(preserveGeoText(m.content));
         msgsByConv.set(cid, list);
       }
     }
   } catch (_) {}
 
-  const byPrecision = { street: 0, cep: 0, neighborhood: 0, city: 0, ip: 0, ddd: 0, unmapped: 0 };
+  const byPrecision = { gps: 0, street: 0, cep: 0, neighborhood: 0, city: 0, ip: 0, ddd: 0, unmapped: 0 };
   let upgradedCount = 0;
 
   const processRow = async (row) => {
@@ -1157,7 +1320,8 @@ async function backfillAllConversationsGeo({
       dbQuery: queryFn,
     });
 
-    if (resolved.precision === 'street') byPrecision.street += 1;
+    if (resolved.precision === 'gps') byPrecision.gps += 1;
+    else if (resolved.precision === 'street') byPrecision.street += 1;
     else if (resolved.precision === 'cep') byPrecision.cep += 1;
     else if (resolved.precision === 'neighborhood') byPrecision.neighborhood += 1;
     else if (resolved.precision === 'city') byPrecision.city += 1;
@@ -1214,6 +1378,10 @@ async function backfillAllConversationsGeo({
 module.exports = {
   PRECISION_RANK,
   stripMessageMeta,
+  preserveGeoText,
+  extractGpsAndMapsSignals,
+  resolveShortMapsUrl,
+  reverseGeocodeCoordsWithCache,
   normalizeValidCep,
   formatCep,
   hasAddressSignalFast,

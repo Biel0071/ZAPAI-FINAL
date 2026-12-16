@@ -64,6 +64,18 @@ function extractMessageText(msg = {}) {
       (message.productMessage?.product
         ? `[PRODUTO WHATSAPP] ${message.productMessage.product.title || 'Produto'} - ${message.productMessage.product.currencyCode || 'BRL'} ${(Number(message.productMessage.product.priceAmount1000 || 0) / 1000).toFixed(2)}${message.productMessage.product.description ? ' - ' + message.productMessage.product.description : ''}`
         : '') ||
+      ((message.locationMessage || message.liveLocationMessage)
+        ? (() => {
+            const loc = message.locationMessage || message.liveLocationMessage || {};
+            const lat = Number(loc.degreesLatitude);
+            const lng = Number(loc.degreesLongitude);
+            const title = [loc.name, loc.address].filter(Boolean).join(' - ').trim();
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              return `[LOCALIZAÇÃO WHATSAPP] ${title ? `${title} ` : ''}(${lat.toFixed(6)}, ${lng.toFixed(6)})`;
+            }
+            return title ? `[LOCALIZAÇÃO WHATSAPP] ${title}` : '[LOCALIZAÇÃO WHATSAPP]';
+          })()
+        : '') ||
       ''
   );
 

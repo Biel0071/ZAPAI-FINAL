@@ -162,6 +162,14 @@ export function HeaderShell({
             </span>
           )}
 
+          <span
+            data-testid="app-version-badge"
+            className="inline-flex items-center rounded-md border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-emerald-500 select-none shrink-0"
+            title="ZAI CRM Enterprise — Versão V.1.0.0"
+          >
+            V.1.0.0
+          </span>
+
           <TooltipProvider>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -170,7 +178,7 @@ export function HeaderShell({
                 </button>
               </TooltipTrigger>
               <TooltipContent className="max-w-xs text-xs bg-card border-border">
-                <p className="font-semibold text-foreground mb-0.5">Status do Sistema ZAI CRM Enterprise</p>
+                <p className="font-semibold text-foreground mb-0.5">Status do Sistema ZAI CRM Enterprise V.1.0.0</p>
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
                   Monitora em tempo real as conexões de WhatsApp Baileys, o banco PostgreSQL e os módulos de automação por IA.
                 </p>

@@ -108,6 +108,25 @@ router.get('/ai/agent-evolve/learned-patterns', requireCompanyAdmin, async (req,
   }
 });
 
+router.post('/ai/attendants/learn-from-human-history', requireCompanyAdmin, async (req, res) => {
+  try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });
+    const humanAttendantLearningService = require('../../../services/humanAttendantLearningService');
+    const result = await humanAttendantLearningService.analyzeAndAbsorbStoreHumanConversations({
+      companyId,
+      storeId: req.body?.storeId || null,
+      sessionId: req.body?.sessionId || 'main',
+      attendantId: req.body?.attendantId || null,
+      limitConversations: Number(req.body?.limitConversations) || 2000,
+      activateAttendant: Boolean(req.body?.activateAttendant),
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // Conversation analysis endpoint used by frontend lead panel
 router.post('/ai/analyze-conversation', async (req, res) => {
   try {

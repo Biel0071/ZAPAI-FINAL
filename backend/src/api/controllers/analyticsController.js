@@ -518,7 +518,7 @@ async function getDashboardSummary(req, res) {
       const storedLng = row.geo_lng != null ? Number(row.geo_lng) : null;
       const storedPrecision = row.geo_precision ? String(row.geo_precision).trim().toLowerCase() : null;
       const hasStoredCoords = Number.isFinite(storedLat) && Number.isFinite(storedLng) && storedPrecision && storedPrecision !== 'none';
-      const isStoredPrecise = Boolean(hasStoredCoords && ['street', 'cep', 'neighborhood', 'city', 'ip'].includes(storedPrecision));
+      const isStoredPrecise = Boolean(hasStoredCoords && ['gps', 'street', 'cep', 'neighborhood', 'city', 'ip'].includes(storedPrecision));
 
       const effectiveLat = notesGeo.hasExactCoords
         ? notesGeo.lat
@@ -574,7 +574,7 @@ async function getDashboardSummary(req, res) {
           neighborhood: resolvedNeighborhood || undefined,
           street: resolvedStreet || undefined,
           precision: effectivePrecision,
-          hasExactCoords: Boolean(notesGeo.hasExactCoords || storedPrecision === 'street' || storedPrecision === 'cep'),
+          hasExactCoords: Boolean(notesGeo.hasExactCoords || storedPrecision === 'gps' || storedPrecision === 'street' || storedPrecision === 'cep'),
           conversationId: row.id,
         });
       }
