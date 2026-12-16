@@ -58,7 +58,7 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
       const messageRepository = require('../src/data/repositories/messageRepository');
       const sessionManager = require('./sessionManager');
 
-      const updatedConv = await conversationRepository.updateConversationState(chatId, { status: 'archived' }).catch(() => null);
+      const updatedConv = await conversationRepository.updateConversationState(chatId, { status: 'archived', archived: true }).catch(() => null);
       let conv = updatedConv || await conversationRepository.getConversationById(chatId).catch(() => null);
 
       if (conv) {
@@ -100,8 +100,8 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
       };
       io.emit('chat_archived', eventPayload);
       if (conv) {
-        io.emit('conversation:update', { ...conv, status: 'archived' });
-        io.emit('conversation_updated', { ...conv, status: 'archived' });
+        io.emit('conversation:update', { ...conv, status: 'archived', archived: true });
+        io.emit('conversation_updated', { ...conv, status: 'archived', archived: true });
       }
     } catch (err) {
       console.error('[WS-Gateway] archive_chat error:', err);
@@ -120,7 +120,7 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
       const { emitChatUpdated, emitChatsLoaded } = require('./whatsapp/realtime/events');
       const { emitRealtimeMetrics } = require('./whatsapp/realtime/metrics');
 
-      const updatedConv = await conversationRepository.updateConversationState(chatId, { status: 'open' }).catch(() => null);
+      const updatedConv = await conversationRepository.updateConversationState(chatId, { status: 'open', archived: false }).catch(() => null);
       let conv = updatedConv || await conversationRepository.getConversationById(chatId).catch(() => null);
       const targetId = conv ? (conv.phone.includes('@') ? conv.phone : `${conv.phone}@s.whatsapp.net`) : chatId;
 
@@ -170,8 +170,8 @@ function attachDefaultSocketHandlers(socket, io, tenantId) {
       };
       io.emit('chat_unarchived', eventPayload);
       if (conv) {
-        io.emit('conversation:update', { ...conv, status: 'open' });
-        io.emit('conversation_updated', { ...conv, status: 'open' });
+        io.emit('conversation:update', { ...conv, status: 'open', archived: false });
+        io.emit('conversation_updated', { ...conv, status: 'open', archived: false });
       }
     } catch (err) {
       console.error('[WS-Gateway] unarchive_chat error:', err);

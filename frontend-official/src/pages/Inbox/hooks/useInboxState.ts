@@ -3119,28 +3119,6 @@ export function useInboxState() {
     await handleSetConversationAiEnabledById(selectedConversation.id, enabled, reactivateAt);
   }, [handleSetConversationAiEnabledById, selectedConversation]);
 
-  const handleArchiveSelectedConversation = useCallback(() => {
-    if (!selectedConversation) return;
-    const chatId = String(selectedConversation.id);
-    setArchivedChatIds((prev) => (prev.includes(chatId) ? prev : [...prev, chatId]));
-    setConversations((prev) =>
-      prev.map((c) => (String(c.id) === chatId ? { ...c, status: "archived" } : c))
-    );
-    socketActions.emitArchiveChat(chatId);
-    toast({ title: "Conversa arquivada." });
-  }, [selectedConversation, socketActions, toast, setConversations]);
-
-  const handleUnarchiveSelectedConversation = useCallback(() => {
-    if (!selectedConversation) return;
-    const chatId = String(selectedConversation.id);
-    setArchivedChatIds((prev) => prev.filter((id) => id !== chatId));
-    setConversations((prev) =>
-      prev.map((c) => (String(c.id) === chatId ? { ...c, status: "open" } : c))
-    );
-    socketActions.emitUnarchiveChat(chatId);
-    toast({ title: "Conversa desarquivada." });
-  }, [selectedConversation, socketActions, toast, setConversations]);
-
   const handleClearSelectedConversation = useCallback(() => {
     if (!selectedConversation?.id) return;
     setMessagesForConversation(selectedConversation.id, []);
@@ -3303,28 +3281,50 @@ export function useInboxState() {
     toast({ title: nextPinned ? "Conversa fixada." : "Conversa desfixada." });
   }, [pinnedChatIds, setConversations, persistConversationMetadata, toast]);
 
+  // Single source of truth for archive/unarchive: local state + DB (status & archived flag) + WhatsApp sync via socket
+  const applyArchiveState = useCallback((ids: string[], archived: boolean) => {
+    const targetIds = ids.map((id) => String(id));
+    if (targetIds.length === 0) return;
+    const targetSet = new Set(targetIds);
+    setArchivedChatIds((current) =>
+      archived ? Array.from(new Set([...current, ...targetIds])) : current.filter((id) => !targetSet.has(String(id)))
+    );
+    setConversations((prev) =>
+      prev.map((c) =>
+        targetSet.has(String(c.id))
+          ? { ...c, status: archived ? "archived" : "open", archived }
+          : c
+      )
+    );
+    targetIds.forEach((id) => {
+      if (archived) socketActions.emitArchiveChat(id);
+      else socketActions.emitUnarchiveChat(id);
+      void persistConversationMetadata(id, { status: archived ? "archived" : "open", archived });
+    });
+    void refreshConversationCounts?.();
+  }, [socketActions, setConversations, persistConversationMetadata, refreshConversationCounts]);
+
   const handleToggleArchive = useCallback((conversationId: string) => {
     const conv = conversationsRef.current.find((c) => String(c.id) === String(conversationId));
-    const isCurrentlyArchived = archivedChatIds.includes(conversationId) || String(conv?.status).toLowerCase() === "archived";
+    const isCurrentlyArchived =
+      archivedChatIds.includes(String(conversationId)) ||
+      Boolean((conv as any)?.archived) ||
+      String(conv?.status).toLowerCase() === "archived";
+    applyArchiveState([String(conversationId)], !isCurrentlyArchived);
+    toast({ title: isCurrentlyArchived ? "Conversa desarquivada." : "Conversa arquivada." });
+  }, [archivedChatIds, applyArchiveState, toast]);
 
-    if (isCurrentlyArchived) {
-      setArchivedChatIds((current) => current.filter((id) => id !== conversationId));
-      setConversations((prev) =>
-        prev.map((c) => (String(c.id) === String(conversationId) ? { ...c, status: "open", archived: false } : c))
-      );
-      socketActions.emitUnarchiveChat(conversationId);
-      void persistConversationMetadata(conversationId, { status: "open", archived: false });
-      toast({ title: "Conversa desarquivada." });
-    } else {
-      setArchivedChatIds((current) => (current.includes(conversationId) ? current : [...current, conversationId]));
-      setConversations((prev) =>
-        prev.map((c) => (String(c.id) === String(conversationId) ? { ...c, status: "archived", archived: true } : c))
-      );
-      socketActions.emitArchiveChat(conversationId);
-      void persistConversationMetadata(conversationId, { status: "archived", archived: true });
-      toast({ title: "Conversa arquivada." });
-    }
-  }, [socketActions, archivedChatIds, setConversations, persistConversationMetadata, toast]);
+  const handleArchiveSelectedConversation = useCallback(() => {
+    if (!selectedConversation) return;
+    applyArchiveState([String(selectedConversation.id)], true);
+    toast({ title: "Conversa arquivada." });
+  }, [selectedConversation, applyArchiveState, toast]);
+
+  const handleUnarchiveSelectedConversation = useCallback(() => {
+    if (!selectedConversation) return;
+    applyArchiveState([String(selectedConversation.id)], false);
+    toast({ title: "Conversa desarquivada." });
+  }, [selectedConversation, applyArchiveState, toast]);
 
   const handleDeleteConversation = useCallback(async (conversationId: string) => {
     try {
@@ -3377,26 +3377,13 @@ export function useInboxState() {
   const handleBulkArchive = useCallback(() => {
     const allArchived = selectedChatIds.every((id) => {
       const conv = conversationsRef.current.find((c) => String(c.id) === String(id));
-      return archivedChatIds.includes(id) || String(conv?.status).toLowerCase() === "archived";
+      return archivedChatIds.includes(id) || Boolean((conv as any)?.archived) || String(conv?.status).toLowerCase() === "archived";
     });
-    if (allArchived) {
-      setArchivedChatIds((prev) => prev.filter((id) => !selectedChatIds.includes(id)));
-      setConversations((prev) =>
-        prev.map((c) => (selectedChatIds.includes(String(c.id)) ? { ...c, status: "open" } : c))
-      );
-      selectedChatIds.forEach((id) => socketActions.emitUnarchiveChat(id));
-      toast({ title: "Conversas desarquivadas." });
-    } else {
-      setArchivedChatIds((prev) => Array.from(new Set([...prev, ...selectedChatIds])));
-      setConversations((prev) =>
-        prev.map((c) => (selectedChatIds.includes(String(c.id)) ? { ...c, status: "archived" } : c))
-      );
-      selectedChatIds.forEach((id) => socketActions.emitArchiveChat(id));
-      toast({ title: "Conversas arquivadas." });
-    }
+    applyArchiveState(selectedChatIds, !allArchived);
+    toast({ title: allArchived ? "Conversas desarquivadas." : "Conversas arquivadas." });
     setSelectedChatIds([]);
     setIsMultiSelectMode(false);
-  }, [selectedChatIds, archivedChatIds, socketActions, toast, setConversations]);
+  }, [selectedChatIds, archivedChatIds, applyArchiveState, toast]);
 
   const handleBulkAddTag = useCallback(async (tag: string) => {
     setConversations((prev) =>

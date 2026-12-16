@@ -471,12 +471,10 @@ export const ConversationRow = memo(function ConversationRow(props: Conversation
                           type="button"
                           data-testid="inbox-ai-status-pill"
                           className={cn(
-                            "inline-flex h-5 items-center gap-1 rounded-full border px-1.5 text-[9.5px] font-bold tracking-tight transition-all duration-200 hover:scale-105 whitespace-nowrap",
-                            aiWaiting
-                              ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
-                              : aiEnabled
-                              ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.2)]"
-                              : "border-rose-500/35 bg-rose-500/10 text-rose-400",
+                            "inline-flex h-5 items-center gap-1 rounded-full border px-1.5 text-[10px] font-extrabold tracking-wide transition-all duration-200 hover:scale-105 whitespace-nowrap",
+                            aiEnabled
+                              ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.25)]"
+                              : "border-red-500/60 bg-red-500/15 text-red-400",
                           )}
                           aria-label={aiTooltip}
                           onClick={(event) => {
@@ -484,11 +482,8 @@ export const ConversationRow = memo(function ConversationRow(props: Conversation
                             onSetConversationAiEnabled(conversation.id, !conversationAiAllowed);
                           }}
                         >
-                          {aiEnabled && !aiWaiting && (
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                          )}
-                          <Robot className="h-3 w-3 shrink-0" weight={aiEnabled ? "fill" : "regular"} aria-hidden />
-                          <span>{aiWaiting ? "IA" : aiEnabled ? "IA ON" : "OFF"}</span>
+                          <Robot className={cn("h-3.5 w-3.5 shrink-0", aiEnabled ? "text-emerald-400" : "text-red-400")} weight="fill" aria-hidden />
+                          <span>{aiEnabled ? "ON" : "OFF"}</span>
                         </button>
                       </TooltipTrigger>
                       <TooltipContent>{aiTooltip}</TooltipContent>

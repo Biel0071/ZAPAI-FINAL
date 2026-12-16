@@ -275,11 +275,9 @@ export const CollapsedConversationRow = memo(function CollapsedConversationRow(p
                       }}
                       className={cn(
                         "absolute -top-1 -left-1 z-20 h-4.5 w-4.5 rounded-full flex items-center justify-center border-2 border-background shadow-xs transition-transform hover:scale-110 cursor-pointer",
-                        aiWaiting
-                          ? "bg-amber-500 text-white"
-                          : aiEnabled
+                        aiEnabled
                           ? "bg-emerald-600 text-white shadow-[0_0_6px_rgba(16,185,129,0.7)]"
-                          : "bg-muted text-muted-foreground/60 border-border"
+                          : "bg-red-600 text-white shadow-[0_0_6px_rgba(239,68,68,0.7)]"
                       )}
                       title={aiTooltip}
                     >
@@ -330,8 +328,8 @@ export const CollapsedConversationRow = memo(function CollapsedConversationRow(p
                     <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full", (leadStatus as any).badgeClass || "bg-muted text-muted-foreground")}>
                       {leadStatus.label}
                     </span>
-                    <span className={cn("text-[10px] px-1.5 py-0.5 rounded-md font-medium", aiEnabled ? "bg-emerald-500/15 text-emerald-400" : "bg-muted text-muted-foreground")}>
-                      {aiEnabled ? "IA Ativa" : "IA Pausada"}
+                    <span className={cn("text-[10px] px-1.5 py-0.5 rounded-md font-bold", aiEnabled ? "bg-emerald-500/20 text-emerald-400" : "bg-red-500/15 text-red-400")}>
+                      {aiEnabled ? "ON" : "OFF"}
                     </span>
                   </div>
                   {/* Last message preview */}
