@@ -619,6 +619,18 @@ function compileSystemPrompt(agent, store, contact = null) {
     compiled += `[RESUMO DO CLIENTE]\n- ${trimContextBlock(contact.rollingConversationSummary, 320)}\n\n`;
   }
 
+  const continuitySummary = String(contact?.continuitySnapshot?.summary || contact?.priorOperationalSummary || '').trim();
+  const continuityIntent = String(contact?.continuitySnapshot?.lastIntent || '').trim();
+  const continuityStage = String(contact?.continuitySnapshot?.suggestedFunnelStage || contact?.funnelStage || '').trim();
+  if (continuitySummary && !contact?.compactMode) {
+    compiled += `[ESTADO ATUAL DA CONVERSA — CONTINUIDADE]\n`;
+    if (continuityStage || continuityIntent) {
+      compiled += `- Contexto ativo: ${[continuityStage ? `etapa=${continuityStage}` : '', continuityIntent ? `intenção=${continuityIntent}` : ''].filter(Boolean).join(' | ')}\n`;
+    }
+    compiled += `- O que já vinha sendo tratado: ${trimContextBlock(continuitySummary, 240)}\n`;
+    compiled += `- Regra: Se o cliente estiver retornando ou dando sequência, retome naturalmente desse ponto sem recomeçar o atendimento do zero.\n\n`;
+  }
+
   // 3. DADOS DO CLIENTE (após o prefixo invariante)
   if (contact && !contact?.isTest) {
     const hasPastBotMessages = Boolean(
@@ -1089,6 +1101,20 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
   const operationalPromptSuffix = (!compactComparator && !isTestProbe && priorOperationalState?.cartItems?.length && !catalogPricing?.promptBlock)
     ? `\n[ESTADO DO CARRINHO: ${priorOperationalState.cartItems.map(i => `${i.quantity}x ${i.name}`).join(', ')}]`
     : '';
+  let testContinuitySnapshot = null;
+  if (!compactComparator && !isTestProbe) {
+    if (priorOperationalState?.summary) {
+      testContinuitySnapshot = {
+        summary: priorOperationalState.summary,
+        lastIntent: priorOperationalState.lastIntent || null,
+        suggestedFunnelStage: priorOperationalState.funnelStage || null,
+      };
+    } else if (rawHistoryList.length >= 2) {
+      try {
+        testContinuitySnapshot = require('./conversationStateSyncService').buildOperationalSnapshotFromHistory(rawHistoryList);
+      } catch (_) {}
+    }
+  }
   const contactForCompile = {
     verifiedQuickReplies: relevantQuickReplyMatches.length > 0 ? relevantQuickReplyMatches.map((m) => m.quickReply) : (bestQuickReplyMatch ? [bestQuickReplyMatch] : []),
     matchedCapability: bestQuickReplyMatch,
@@ -1098,6 +1124,7 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
     message,
     history: compactedHistory.recentMessages,
     rollingConversationSummary: compactedHistory.rollingSummary,
+    continuitySnapshot: testContinuitySnapshot,
     hasPastBotMessages,
     recentBotReplies,
     evolutionaryLearnings: evolutionaryLearnings.slice(0, 3),
@@ -1961,8 +1988,26 @@ async function processAI({ contact, history, message, store, agentName, companyI
     ...(resolvedStore || {}),
     aiConfig: { memorySettings: { enabled: true } },
   };
+  let processContinuitySnapshot = null;
+  if (priorOperationalState?.summary) {
+    processContinuitySnapshot = {
+      summary: priorOperationalState.summary,
+      lastIntent: priorOperationalState.lastIntent || null,
+      suggestedFunnelStage: contact?.funnelStage || null,
+    };
+  } else if (contact?.summary) {
+    processContinuitySnapshot = {
+      summary: contact.summary,
+      lastIntent: contact?.leadAnalysis?.intent || null,
+      suggestedFunnelStage: contact?.funnelStage || null,
+    };
+  } else if (slicedHistory.length >= 2) {
+    try {
+      processContinuitySnapshot = require('./conversationStateSyncService').buildOperationalSnapshotFromHistory(slicedHistory);
+    } catch (_) {}
+  }
   const compactGraphPrompt = graphPromptToAdd ? trimContextBlock(graphPromptToAdd, 320) : '';
-  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: compactedProcessHistory.recentMessages, rollingConversationSummary: compactedProcessHistory.rollingSummary, dualMemoryPrompt: dualMemory.combinedPrompt, catalogPricingPrompt: catalogPricing?.promptBlock || '', storePersonalityPrompt: processPersonalityPrompt })}${compactGraphPrompt}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
+  const systemPrompt = `${officialKnowledge}${compileSystemPrompt(resolvedAgent, storeForCompile, { ...contact, memoryContext: null, message, history: compactedProcessHistory.recentMessages, rollingConversationSummary: compactedProcessHistory.rollingSummary, continuitySnapshot: processContinuitySnapshot, dualMemoryPrompt: dualMemory.combinedPrompt, catalogPricingPrompt: catalogPricing?.promptBlock || '', storePersonalityPrompt: processPersonalityPrompt })}${compactGraphPrompt}${evoPrompt}\n${isSimpleGreetingMessage(message) ? '' : require("../src/ai/evolutionary/historyLearning").GUARDRAILS}`;
 
   // Preserving full context history (20-30 messages)
   // slicedHistory is already defined above with up to 30 messages

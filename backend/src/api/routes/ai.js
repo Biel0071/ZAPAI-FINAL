@@ -127,6 +127,25 @@ router.post('/ai/attendants/learn-from-human-history', requireCompanyAdmin, asyn
   }
 });
 
+router.post('/ai/conversations/sync-operational-state', requireCompanyAdmin, async (req, res) => {
+  try {
+    const companyId = req.authTenantId;
+    if (!companyId) return res.status(401).json({ success: false, error: 'Authentication required' });
+    const conversationStateSyncService = require('../../../services/conversationStateSyncService');
+    const result = await conversationStateSyncService.syncAllStoreConversationsAndBuildRecoveryList({
+      companyId,
+      storeId: req.body?.storeId || null,
+      sessionId: req.body?.sessionId || 'main',
+      activeHumanWindowHours: Number(req.body?.activeHumanWindowHours) || 48,
+      idleRecoveryWindowHours: Number(req.body?.idleRecoveryWindowHours) || 48,
+      createRecoveryCampaign: req.body?.createRecoveryCampaign !== false,
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // Conversation analysis endpoint used by frontend lead panel
 router.post('/ai/analyze-conversation', async (req, res) => {
   try {
