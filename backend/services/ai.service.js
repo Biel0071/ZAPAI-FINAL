@@ -525,6 +525,9 @@ function buildOperationalReasoning({
       payment: priorState?.payment || {},
       pendingQuestions: priorState?.pendingQuestions || [],
       rollingSummary: priorState?.rollingSummary || '',
+      reusableQuickRepliesUsed: Array.isArray(agent?.relevantQuickReplies)
+        ? agent.relevantQuickReplies.map((m) => ({ id: m.id, title: m.title, types: m.availableTypes }))
+        : [],
     },
     stateDelta: {
       previousState: formatStateSummary(priorState),
@@ -761,18 +764,18 @@ function compileSystemPrompt(agent, store, contact = null) {
       ? `- Transbordo humano ativo: escale se solicitado.\n`
       : `- Transbordo: se não souber ou pedir humano, informe que a equipe analisará.\n`;
   }
-  // 10. CAPACIDADES DE MÍDIA, ENVIOS E RESPOSTAS RÁPIDAS DA LOJA
+  // 10. CAPACIDADES DE MÍDIA, ENVIOS E RESPOSTAS RÁPIDAS REUTILIZÁVEIS DA LOJA
   const wantsMedia = /foto|imagem|áudio|audio|ouvir|voz|vídeo|video|catálogo|catalogo|pdf/i.test(contact?.message || '');
-  if (!contact?.isTest || wantsMedia) {
+  if (!isGreetingOnly && !contact?.compactMode) {
     const quickReplyCapability = require('./quickReplyCapability');
     const quickRepliesList = contact?.verifiedQuickReplies || store?.verifiedQuickReplies || [];
     if (quickRepliesList.length > 0 && (contact?.matchedCapability || wantsMedia)) {
       compiled += `[CAPACIDADES DE MÍDIA E RESPOSTAS RÁPIDAS DA LOJA]\n`;
-      compiled += `- Sugira anexos somente quando uma mídia cadastrada e autorizada estiver disponível.\n`;
-      compiled += `- Quando o cliente solicitar mídia, use somente o recurso cadastrado identificado no contexto.\n`;
+      compiled += `- Use respostas rápidas, fotos ou áudios cadastrados apenas quando relevantes e autorizados.\n`;
       compiled += quickReplyCapability.buildCoupledQuickReplyMemory(quickRepliesList, {
         agent,
         matchedCapability: contact?.matchedCapability,
+        relevantCapabilities: contact?.relevantCapabilities || [],
         companyId: contact?.companyId || 'default',
       }) + '\n\n';
     }
@@ -919,6 +922,7 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
   let dbProducts = [];
   let allQuickReplies = [];
   let bestQuickReplyMatch = null;
+  let relevantQuickReplyMatches = [];
   let evolutionaryLearnings = [];
   let dualMemory = { companyShared: [], agentLearnings: [], combinedPrompt: '' };
   const explicitAgentPassed = Boolean(String(agentKey || agentName || '').trim());
@@ -952,9 +956,24 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
     try {
       const quickReplyService = require('./quickReplyService');
       const quickReplyCapability = require('./quickReplyCapability');
-      allQuickReplies = await quickReplyService.listQuickReplies({ companyId: resolvedCompanyId });
+      const rawQuickReplies = await quickReplyService.listQuickReplies({ companyId: resolvedCompanyId });
+      allQuickReplies = quickReplyCapability.filterQuickRepliesForStore(rawQuickReplies, {
+        companyId: resolvedCompanyId,
+        storeId: resolvedStore?.id || null,
+        sessionId: operationalSessionScope || sessionId || null,
+      });
       if (message) {
-        bestQuickReplyMatch = await quickReplyCapability.findBestMatchForContext({ message, companyId: resolvedCompanyId });
+        const matchBundle = await quickReplyCapability.findRelevantQuickRepliesForContext({
+          message,
+          history,
+          companyId: resolvedCompanyId,
+          storeId: resolvedStore?.id || null,
+          sessionId: operationalSessionScope || sessionId || null,
+          quickReplies: allQuickReplies,
+          limit: 3,
+        });
+        bestQuickReplyMatch = matchBundle.bestMatch;
+        relevantQuickReplyMatches = matchBundle.relevantMatches;
       }
     } catch (_) {}
 
@@ -1018,6 +1037,7 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
         history: slicedHistory,
         priorState: priorOperationalState,
         dbProducts,
+        quickReplies: allQuickReplies,
         agent: finalAgent,
         store: resolvedStore,
         strictStoreIsolation: Boolean(resolvedStore?.id),
@@ -1070,8 +1090,9 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
     ? `\n[ESTADO DO CARRINHO: ${priorOperationalState.cartItems.map(i => `${i.quantity}x ${i.name}`).join(', ')}]`
     : '';
   const contactForCompile = {
-    verifiedQuickReplies: bestQuickReplyMatch ? [bestQuickReplyMatch] : [],
+    verifiedQuickReplies: relevantQuickReplyMatches.length > 0 ? relevantQuickReplyMatches.map((m) => m.quickReply) : (bestQuickReplyMatch ? [bestQuickReplyMatch] : []),
     matchedCapability: bestQuickReplyMatch,
+    relevantCapabilities: relevantQuickReplyMatches,
     companyId: resolvedCompanyId,
     sessionId,
     message,
@@ -1390,7 +1411,7 @@ async function testAIConnection({ store, storeId = null, providerId, model, mess
           loopSanitized: testLoopSanitized,
           loopReason: testLoopReason,
         },
-        agent: finalAgent,
+        agent: { ...finalAgent, relevantQuickReplies: relevantQuickReplyMatches },
         store: resolvedStore,
         intentAnalysis,
         toolsCalled,
@@ -1824,6 +1845,34 @@ async function processAI({ contact, history, message, store, agentName, companyI
   const resolvedStore = storeCtx.resolvedStore;
   const dbProducts = storeCtx.dbProducts || [];
 
+  const resolvedStoreQuickReplies = quickReplyCapability.filterQuickRepliesForStore(verifiedQuickReplies, {
+    companyId: resolvedCompanyId,
+    storeId: resolvedStore?.id || null,
+    sessionId: memorySessionId || null,
+  });
+  let relevantQuickReplyMatches = [];
+  if (message && resolvedStoreQuickReplies.length > 0) {
+    try {
+      const matchBundle = await quickReplyCapability.findRelevantQuickRepliesForContext({
+        message,
+        history: slicedHistory,
+        intent: contact?.leadAnalysis?.intent,
+        companyId: resolvedCompanyId,
+        storeId: resolvedStore?.id || null,
+        sessionId: memorySessionId || null,
+        quickReplies: resolvedStoreQuickReplies,
+        limit: 3,
+      });
+      bestQuickReplyMatch = matchBundle.bestMatch;
+      relevantQuickReplyMatches = matchBundle.relevantMatches;
+      contact.verifiedQuickReplies = relevantQuickReplyMatches.length > 0
+        ? relevantQuickReplyMatches.map((m) => m.quickReply)
+        : (bestQuickReplyMatch ? [bestQuickReplyMatch] : []);
+      contact.matchedCapability = bestQuickReplyMatch;
+      contact.relevantCapabilities = relevantQuickReplyMatches;
+    } catch (_) {}
+  }
+
   const operationalContactKey = String(contact?.id || contact?.phone || contact?.conversationId || 'unknown').trim();
   const priorOperationalState = await conversationMemoryEngine.loadOperationalConversationState({
     companyId: resolvedCompanyId,
@@ -1850,6 +1899,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
       history: slicedHistory,
       priorState: priorOperationalState,
       dbProducts,
+      quickReplies: resolvedStoreQuickReplies,
       agent: resolvedAgent,
       store: resolvedStore,
       strictStoreIsolation: Boolean(resolvedStore?.id),
@@ -2285,7 +2335,7 @@ async function processAI({ contact, history, message, store, agentName, companyI
         loopSanitized: processLoopSanitized,
         loopReason: processLoopReason,
       },
-      agent: resolvedAgent,
+      agent: { ...resolvedAgent, relevantQuickReplies: relevantQuickReplyMatches },
       store: resolvedStore,
       intentAnalysis: processIntentAnalysis,
       toolsCalled: [

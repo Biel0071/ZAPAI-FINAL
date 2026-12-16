@@ -197,7 +197,7 @@ function parseCatalogFromText(text = '') {
   return items;
 }
 
-function mergeCatalogSources({ dbProducts = [], agent = {}, store = {}, strictStoreIsolation = false } = {}) {
+function mergeCatalogSources({ dbProducts = [], quickReplies = [], agent = {}, store = {}, strictStoreIsolation = false } = {}) {
   const merged = [];
   const byNormName = new Map();
   const targetStoreId = store?.id ? String(store.id) : null;
@@ -278,6 +278,48 @@ function mergeCatalogSources({ dbProducts = [], agent = {}, store = {}, strictSt
       byNormName.set(t.normName, { ...t, storeId: targetStoreId || null });
       merged.push({ ...t, storeId: targetStoreId || null });
     }
+  }
+
+  // Secondary fallback from Store Quick Replies ONLY for products not already covered by official products/catalog table
+  if (Array.isArray(quickReplies) && quickReplies.length > 0) {
+    try {
+      const quickReplyCapability = require('./quickReplyCapability');
+      const qrEntries = quickReplyCapability.extractCatalogEntriesFromQuickReplies(quickReplies, {
+        storeId: targetStoreId,
+        companyId: store?.company_id || agent?.companyId || 'default',
+      });
+      for (const qrProd of qrEntries) {
+        const normQr = normalizeText(qrProd.name);
+        if (!normQr || byNormName.has(normQr)) continue;
+        // Skip if an authoritative DB/catalog product already shares the primary product noun/token
+        const qrTokens = extractTokens(normQr).map(singularizePt).filter((tok) => tok.length >= 4);
+        const alreadyCoveredByCatalog = merged.some((existing) => {
+          if (existing.source !== 'db' && existing.source !== 'text_catalog') return false;
+          const existingTokens = extractTokens(existing.normName).map(singularizePt);
+          return qrTokens.length > 0 && qrTokens.every((qt) => existingTokens.includes(qt));
+        });
+        if (alreadyCoveredByCatalog) continue;
+
+        const { unitLabel, multiplierBase } = inferUnitMultiplier(qrProd.unit || '', qrProd.name);
+        const unitPriceCents = toCents(qrProd.price);
+        const entry = {
+          id: qrProd.id,
+          storeId: qrProd.storeId || targetStoreId || null,
+          name: qrProd.name,
+          normName: normQr,
+          price: qrProd.price,
+          unitPriceCents,
+          priceMissing: unitPriceCents <= 0,
+          unitLabel,
+          multiplierBase,
+          category: qrProd.category || 'Respostas Rápidas',
+          stock: qrProd.stock || 10,
+          source: 'quick_reply',
+        };
+        byNormName.set(normQr, entry);
+        merged.push(entry);
+      }
+    } catch (_) {}
   }
 
   return merged;
@@ -717,12 +759,13 @@ function analyzeMessagePricing({
   message = '',
   history = [],
   dbProducts = [],
+  quickReplies = [],
   agent = {},
   store = {},
   priorState = null,
   strictStoreIsolation = false,
 } = {}) {
-  const catalog = mergeCatalogSources({ dbProducts, agent, store, strictStoreIsolation });
+  const catalog = mergeCatalogSources({ dbProducts, quickReplies, agent, store, strictStoreIsolation });
   const freightRule = parseFreightRule({ agent, store });
   const normMessage = normalizeText(message);
 

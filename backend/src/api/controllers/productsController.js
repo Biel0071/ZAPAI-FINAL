@@ -299,12 +299,27 @@ async function getProductById(req, res) {
   }
 }
 
-async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 'main', sock = null, forceClean = false, limit = 50, skipWebBridge = false } = {}) {
+async function resolveTargetStoreIdForSession({ companyId = 'default', sessionId = 'main', storeId = null } = {}) {
+  if (storeId) return String(storeId).trim();
+  const { query } = require('../../infrastructure/config/database');
+  try {
+    const prof = (await query('SELECT store_id FROM session_ai_profiles WHERE company_id=$1 AND session_id=$2 LIMIT 1', [companyId, sessionId])).rows[0];
+    if (prof?.store_id) return String(prof.store_id).trim();
+    const connAssign = (await query('SELECT store_id FROM connection_attendant_assignments WHERE company_id=$1 AND session_id=$2 AND store_id IS NOT NULL ORDER BY is_primary DESC, updated_at DESC LIMIT 1', [companyId, sessionId])).rows[0];
+    if (connAssign?.store_id) return String(connAssign.store_id).trim();
+    const storesRes = await query('SELECT id FROM ai_stores WHERE company_id=$1 ORDER BY created_at ASC LIMIT 2', [companyId]);
+    if (storesRes.rows.length === 1) return String(storesRes.rows[0].id).trim();
+  } catch (_) {}
+  return null;
+}
+
+async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 'main', storeId = null, sock = null, forceClean = false, limit = 100, skipWebBridge = false } = {}) {
   let syncedCount = 0;
   let waFetched = 0;
   let catalogResult = null;
+  const targetStoreId = await resolveTargetStoreIdForSession({ companyId, sessionId, storeId });
 
-  if (forceClean) {
+  if (forceClean && !targetStoreId) {
     try {
       await productRepository.deleteProductsByCompany(companyId);
     } catch (_) {}
@@ -353,12 +368,12 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
       const bizJid = sessionPhone ? `${sessionPhone}@s.whatsapp.net` : undefined;
       console.log(`[ProductsController] Querying live WhatsApp catalog for bizJid=${bizJid}, user=${JSON.stringify(activeSock?.user)}...`);
 
-      // Attempt live catalog fetch using Baileys getCatalog with proper 35s timeout
+      // Attempt live catalog fetch using Baileys getCatalog with bounded 3s timeout per strategy
+      const effectiveTimeout = process.env.NODE_ENV === 'test' ? 800 : 3000;
       const tryFetchCatalog = async (options) => {
         try {
           console.log('[ProductsController] Calling activeSock.getCatalog with options:', JSON.stringify(options));
           const queryPromise = activeSock.getCatalog(options);
-          const effectiveTimeout = process.env.NODE_ENV === 'test' ? 800 : 12000;
           const timeoutPromise = new Promise((_, reject) =>
             setTimeout(() => reject(new Error('getCatalog timeout')), effectiveTimeout)
           );
@@ -416,7 +431,7 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
               }
             ]
           };
-          const rawRes = await activeSock.query(queryNode, 12000);
+          const rawRes = await activeSock.query(queryNode, effectiveTimeout);
           console.log('[ProductsController] Raw IQ response received!');
           if (rawRes) {
             catalogResult = parseCatalogNode(rawRes);
@@ -427,38 +442,65 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
         }
       }
 
+      // Strategy 5: Query catalog collections via getCollections when direct product_catalog IQ fails
+      if ((!catalogResult || !Array.isArray(catalogResult.products) || catalogResult.products.length === 0) && typeof activeSock?.getCollections === 'function') {
+        try {
+          console.log('[ProductsController] Strategy 5: querying WhatsApp collections via getCollections...');
+          const colRes = await Promise.race([
+            activeSock.getCollections(bizJid, 51),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('getCollections timeout')), effectiveTimeout)),
+          ]);
+          const collections = Array.isArray(colRes?.collections) ? colRes.collections : (Array.isArray(colRes) ? colRes : []);
+          const collectedProducts = [];
+          const seenIds = new Set();
+          for (const col of collections) {
+            for (const prod of (Array.isArray(col?.products) ? col.products : [])) {
+              const pid = String(prod?.id || prod?.productId || prod?.name || '').trim();
+              if (!pid || seenIds.has(pid)) continue;
+              seenIds.add(pid);
+              collectedProducts.push(prod);
+            }
+          }
+          if (collectedProducts.length > 0) {
+            catalogResult = { products: collectedProducts };
+            console.log('[ProductsController] Extracted products from collections:', collectedProducts.length);
+          }
+        } catch (colErr) {
+          console.warn('[ProductsController] Strategy 5 getCollections failed:', colErr?.message || colErr);
+        }
+      }
+
       if (catalogResult && Array.isArray(catalogResult.products) && catalogResult.products.length > 0) {
         waFetched = catalogResult.products.length;
-        console.log(`[ProductsController] Successfully retrieved ${waFetched} products from WhatsApp Meta servers.`);
-        
-        // If we fetched real products from WhatsApp Business, remove any mock/core fallback products
-        if (forceClean || waFetched > 0) {
-          try {
-            await productRepository.deleteProductsByCompany(companyId);
-          } catch (_) {}
-        }
+        console.log(`[ProductsController] Successfully retrieved ${waFetched} products from WhatsApp Meta servers (storeId=${targetStoreId || 'none'}).`);
 
         for (const item of catalogResult.products) {
           let priceVal = Number(item.price) || 0;
-          // WhatsApp Business prices are typically in milliunits (1/1000th) or integer cents
-          if (priceVal >= 1000) {
-            priceVal = priceVal / 1000;
+          // WhatsApp Business / Baileys returns price in milliunits (1/1000th) or integer units >= 1000
+          if (priceVal >= 1000 && Number.isInteger(priceVal)) {
+            priceVal = Number((priceVal / 1000).toFixed(2));
           }
 
           const productImages = Array.isArray(item.imageUrls) && item.imageUrls.length > 0
             ? item.imageUrls
             : (item.image ? [item.image] : []);
 
+          const waScopedId = item.id
+            ? (targetStoreId ? `wa_${targetStoreId}_${item.id}` : `wa_${item.id}`)
+            : undefined;
+
           await productRepository.upsertProduct({
-            id: item.id ? `wa_${item.id}` : undefined,
+            id: waScopedId,
             name: item.name || item.title || 'Produto WhatsApp',
             code: item.retailerId || item.id || '',
             description: item.description || '',
             price: priceVal,
-            category: 'WhatsApp Business',
+            category: item.category || 'WhatsApp Business',
+            stock: item.availability === 'out of stock' ? 0 : 10,
             images: productImages,
             whatsapp_url: item.url || `https://wa.me/p/${item.id}/${sessionPhone}`,
             companyId,
+            storeId: targetStoreId,
           });
           syncedCount++;
         }
@@ -469,11 +511,14 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
   }
 
   // If live items were not returned from Meta, automatically run WebCatalogExtractor unless skipped or in test mode
-  const shouldSkipWebBridge = skipWebBridge || process.env.NODE_ENV === 'test' || Array.isArray(catalogResult?.products);
+  const shouldSkipWebBridge = skipWebBridge || process.env.NODE_ENV === 'test';
   if (waFetched === 0 && !shouldSkipWebBridge) {
     try {
       const webCatalogExtractor = require('../../../services/webbridge/WebCatalogExtractor');
-      const bridgeRes = await webCatalogExtractor.extractCatalog(sessionId, companyId);
+      const bridgeRes = await webCatalogExtractor.extractCatalog(sessionId, companyId, {
+        storeId: targetStoreId,
+        phone: sessionPhone,
+      });
       if (bridgeRes && bridgeRes.success) {
         syncedCount = bridgeRes.upserted;
         waFetched = bridgeRes.extracted;
@@ -488,7 +533,7 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
     clearFastCache();
   }
 
-  const currentProducts = await productRepository.listProducts({ companyId });
+  const currentProducts = await productRepository.listProducts({ companyId, storeId: targetStoreId });
 
   // Broadcast realtime socket event to all clients so they immediately show updated products
   try {
@@ -520,10 +565,13 @@ async function syncWhatsAppCatalogInternal({ companyId = 'default', sessionId = 
 }
 
 async function syncWhatsAppCatalog(req, res) {
+  if (typeof req.setTimeout === 'function') req.setTimeout(90000);
+  if (typeof res.setTimeout === 'function') res.setTimeout(90000);
   try {
-    const companyId = req.companyId || req.user?.companyId || 'default';
+    const companyId = req.authTenantId || req.companyId || req.user?.companyId || 'default';
     const sessionId = req.body?.sessionId || req.query?.sessionId || 'main';
-    const result = await syncWhatsAppCatalogInternal({ companyId, sessionId });
+    const storeId = req.body?.storeId || req.query?.storeId || null;
+    const result = await syncWhatsAppCatalogInternal({ companyId, sessionId, storeId });
     return res.json(result);
   } catch (error) {
     console.error('[ProductsController] syncWhatsAppCatalog error:', error);

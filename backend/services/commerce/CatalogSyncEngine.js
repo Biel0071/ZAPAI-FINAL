@@ -34,9 +34,23 @@ class CatalogSyncEngine {
    */
   async syncCatalog(companyId = 'default', options = {}) {
     const startTime = Date.now();
-    console.log(`[CATALOG-SYNC] Starting catalog sync for companyId=${companyId}...`);
+    const { storeId = null, sessionId = 'main', phone = null, skipWebBridge = false } = options || {};
+    console.log(`[CATALOG-SYNC] Starting catalog sync for companyId=${companyId} (storeId=${storeId || 'default'})...`);
 
-    const products = await productRepository.findByCompanyId(companyId);
+    if (!skipWebBridge && process.env.NODE_ENV !== 'test') {
+      try {
+        const webCatalogExtractor = require('../webbridge/WebCatalogExtractor');
+        if (typeof webCatalogExtractor.extractAndSyncCatalog === 'function') {
+          await webCatalogExtractor.extractAndSyncCatalog(companyId, sessionId, { storeId, phone });
+        } else if (typeof webCatalogExtractor.extractCatalog === 'function') {
+          await webCatalogExtractor.extractCatalog(sessionId, companyId, { storeId, phone });
+        }
+      } catch (err) {
+        console.warn('[CATALOG-SYNC] WebCatalogExtractor bridge warning:', err.message);
+      }
+    }
+
+    const products = await productRepository.findByCompanyId(companyId, { storeId });
     this.lastSyncTimes.set(companyId, new Date().toISOString());
 
     console.log(`[CATALOG-SYNC] Sync completed. ${products.length} products verified in catalog in ${Date.now() - startTime}ms.`);

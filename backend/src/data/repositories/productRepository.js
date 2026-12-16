@@ -4,9 +4,14 @@
  */
 const { query } = require('../../infrastructure/config/database');
 
-async function listProducts({ companyId = 'default', limit = 50, offset = 0, category = null, search = null }) {
+async function listProducts({ companyId = 'default', storeId = null, limit = 50, offset = 0, category = null, search = null }) {
   let sql = `SELECT * FROM products WHERE company_id = $1`;
   const params = [companyId];
+
+  if (storeId) {
+    params.push(storeId);
+    sql += ` AND store_id = $${params.length}`;
+  }
 
   if (category) {
     params.push(category);
@@ -328,20 +333,24 @@ async function upsertProduct(product) {
     condition = 'Novo',
     shipping = 'Pronta Entrega',
     companyId = 'default',
+    storeId = null,
+    store_id = null,
   } = product;
+  const effectiveStoreId = storeId || store_id || null;
 
   const imagesJson = JSON.stringify(Array.isArray(images) ? images : [images]);
   const sql = `
     INSERT INTO products (
-      id, company_id, code, name, description, price, category, stock, images, whatsapp_url, promotions, condition, shipping, updated_at
+      id, company_id, store_id, code, name, description, price, category, stock, images, whatsapp_url, promotions, condition, shipping, updated_at
     ) VALUES (
       COALESCE($1, 'prod_' || floor(random() * 1000000)::text),
-      $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, NOW()
+      $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, NOW()
     )
     ON CONFLICT (id) DO UPDATE SET
+      store_id = COALESCE(EXCLUDED.store_id, products.store_id),
       name = EXCLUDED.name,
       code = COALESCE(NULLIF(EXCLUDED.code, ''), products.code),
-      description = EXCLUDED.description,
+      description = CASE WHEN COALESCE(EXCLUDED.description, '') <> '' THEN EXCLUDED.description ELSE products.description END,
       price = EXCLUDED.price,
       category = EXCLUDED.category,
       stock = EXCLUDED.stock,
@@ -355,6 +364,7 @@ async function upsertProduct(product) {
     const res = await query(sql, [
       id || null,
       companyId,
+      effectiveStoreId,
       code,
       name,
       description,

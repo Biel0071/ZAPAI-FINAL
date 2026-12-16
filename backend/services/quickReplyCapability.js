@@ -1,17 +1,27 @@
+'use strict';
+
 /**
- * QuickReplyCapability — Camada de Capacidades e Ferramentas Multimodais de Resposta Rápida
+ * QuickReplyCapability — Universal Store & Niche Reusable Knowledge Engine
  *
- * Transforma Respostas Rápidas de simples frases em EXTENSÕES DE CAPACIDADE DA IA.
- * Suporta:
- * - SEARCH_QUICK_REPLIES
- * - GET_QUICK_REPLY
- * - USE_QUICK_REPLY (Texto, Imagem, Áudio, Vídeo, Documento)
- * - Matching ponderado por intenção, produto, sinônimos e palavras-chave
- * - Suporte a múltiplos itens multimodais por resposta rápida
- * - Registro de uso e evolução de maturidade
+ * Converts Quick Replies (Text, Image, Audio, Video, Document, Sequential Flows)
+ * from any store and any business niche into dynamic, store-isolated AI memory:
+ * - Dynamic token + stem semantic retrieval (no hardcoded industry keywords)
+ * - Strict multi-store / session isolation
+ * - Extracts product + price entries as a secondary fallback when an item
+ *   hasn't been registered in the main `products` table yet
+ * - Preserves compatible exports (`searchQuickReplies`, `findBestMatchForContext`,
+ *   `formatCapabilitiesForPrompt`, `buildCoupledQuickReplyMemory`)
  */
 
 const quickReplyService = require('./quickReplyService');
+
+const PT_STOPWORDS = new Set([
+  'para', 'como', 'qual', 'quais', 'quanto', 'custa', 'fica', 'tem', 'voce', 'voces',
+  'aqui', 'isso', 'essa', 'esse', 'esta', 'este', 'quero', 'queria', 'gostaria',
+  'preciso', 'pode', 'poderia', 'sobre', 'mais', 'menos', 'com', 'sem', 'dos', 'das',
+  'uma', 'uns', 'umas', 'pelo', 'pela', 'muito', 'tudo', 'ola', 'bom', 'boa', 'dia',
+  'tarde', 'noite', 'por', 'favor', 'tambem', 'ainda', 'onde', 'quando', 'valor', 'preco',
+]);
 
 function normalize(str = '') {
   return String(str || '')
@@ -19,242 +29,200 @@ function normalize(str = '') {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/['"´`]/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
+function singularizeToken(tok = '') {
+  if (tok.endsWith('oes')) return tok.slice(0, -3) + 'ao';
+  if (tok.endsWith('ais')) return tok.slice(0, -3) + 'al';
+  if (tok.endsWith('eis')) return tok.slice(0, -3) + 'el';
+  if (tok.endsWith('s') && tok.length > 3 && !tok.endsWith('ss')) return tok.slice(0, -1);
+  return tok;
+}
+
+function extractSearchTokens(text = '') {
+  const norm = normalize(text).replace(/[^a-z0-9\s]/g, ' ');
+  return Array.from(
+    new Set(
+      norm
+        .split(/\s+/)
+        .map((t) => singularizeToken(t.trim()))
+        .filter((t) => t.length >= 3 && !PT_STOPWORDS.has(t))
+    )
+  );
+}
+
 /**
- * Busca respostas rápidas com score de relevância por texto, produto ou intenção.
+ * Isolates Quick Replies to the resolved store/session while allowing shared
+ * company-wide quick replies (where storeId & sessionId are unset).
  */
-async function searchQuickReplies({ query = '', intent = '', product = '', mediaType = '', companyId = 'default' }) {
-  const all = await quickReplyService.listQuickReplies({ companyId });
-  const normQuery = normalize(query);
-  const normIntent = normalize(intent);
+function filterQuickRepliesForStore(all = [], { companyId = 'default', storeId = null, sessionId = null } = {}) {
+  const cleanCompany = String(companyId || 'default').trim();
+  const cleanStore = storeId ? String(storeId).trim() : null;
+  const cleanSession = sessionId && !String(sessionId).startsWith('sandbox:') ? String(sessionId).trim() : null;
+
+  return (Array.isArray(all) ? all : []).filter((qr) => {
+    if (!qr) return false;
+    const qrCompany = String(qr.companyId || qr.company_id || 'default').trim();
+    if (cleanCompany && cleanCompany !== 'default' && qrCompany !== cleanCompany && qrCompany !== 'default') {
+      return false;
+    }
+    const qrStore = qr.storeId ? String(qr.storeId).trim() : null;
+    const qrSession = qr.sessionId ? String(qr.sessionId).trim() : null;
+
+    if (cleanStore && qrStore && qrStore !== cleanStore) return false;
+    if (cleanSession && !cleanStore && qrSession && qrSession !== cleanSession) return false;
+    return true;
+  });
+}
+
+function extractAvailableMediaTypes(qr = {}) {
+  const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (Array.isArray(qr.steps) ? qr.steps : []);
+  const types = new Set(items.map((i) => String(i?.type || 'text').toLowerCase()).filter(Boolean));
+  if (qr.mediaUrl || qr.fileUrl) {
+    types.add(String(qr.mediaType || 'image').toLowerCase());
+  }
+  return Array.from(types);
+}
+
+function scoreQuickReplyRelevance(qr, { queryTokens = [], productTokens = [], normProduct = '', normIntent = '', normMediaType = '', companyId = 'default' } = {}) {
+  let score = 0;
+  const title = normalize(qr.title || qr.label || qr.shortcut || '');
+  const titleWords = extractSearchTokens(title);
+  const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (Array.isArray(qr.steps) ? qr.steps : []);
+  const itemsText = items
+    .map((i) => `${i?.type === 'text' ? (i.value || i.content || i.text || '') : ''} ${i?.caption || ''}`)
+    .join(' ');
+  const content = normalize(`${qr.content || qr.text || ''} ${itemsText}`);
+  const category = normalize(qr.category || '');
+  const tags = (Array.isArray(qr.tags) ? qr.tags : []).map(normalize);
+  const aiMemory = normalize(qr.aiMemory || '');
+  const availableTypes = extractAvailableMediaTypes(qr);
+  const availableSet = new Set(availableTypes);
+
+  if (companyId && companyId !== 'default' && qr.companyId === companyId) {
+    score += 30;
+  }
+
+  // Exact or stem match on explicit product phrase
+  if (normProduct) {
+    if (title.includes(normProduct)) score += 45;
+    if (tags.some((t) => t.includes(normProduct))) score += 35;
+    if (aiMemory.includes(normProduct)) score += 30;
+    if (content.includes(normProduct)) score += 20;
+  }
+
+  // Generic token & prefix-stem match across ANY niche (e.g. betoneir <-> betoneira, vestid <-> vestido)
+  const combinedTokens = Array.from(new Set([...productTokens, ...queryTokens]));
+  for (const tok of combinedTokens) {
+    const stem = tok.length >= 5 ? tok.slice(0, 5) : tok;
+    const inTitle = title.includes(tok) || titleWords.some((tw) => tw.startsWith(stem) || tok.startsWith(tw));
+    const inTags = tags.some((t) => t.includes(tok) || (stem.length >= 4 && t.includes(stem)));
+    const inMemory = aiMemory.includes(tok) || (stem.length >= 5 && aiMemory.includes(stem));
+    const inContent = content.includes(tok) || (stem.length >= 5 && content.includes(stem));
+
+    if (inTitle) score += 26;
+    if (inTags) score += 20;
+    if (inMemory) score += 16;
+    if (inContent) score += 10;
+  }
+
+  // Generic intent match
+  if (normIntent) {
+    if ((normIntent.includes('foto') || normIntent.includes('imagem') || normIntent.includes('image')) && availableSet.has('image')) score += 22;
+    if ((normIntent.includes('audio') || normIntent.includes('voz')) && availableSet.has('audio')) score += 22;
+    if ((normIntent.includes('video')) && availableSet.has('video')) score += 22;
+    if ((normIntent.includes('preco') || normIntent.includes('valor')) && (category.includes('preco') || title.includes('preco') || /r\$\s*\d/.test(content))) score += 16;
+    if ((normIntent.includes('entrega') || normIntent.includes('frete')) && (category.includes('entrega') || title.includes('entrega') || content.includes('frete'))) score += 18;
+    if ((normIntent.includes('pagamento') || normIntent.includes('pix')) && (title.includes('pix') || content.includes('pix') || content.includes('cartao'))) score += 18;
+    if ((normIntent.includes('fechamento')) && (title.includes('dados') || title.includes('entrega') || content.includes('cpf'))) score += 20;
+  }
+
+  // Requested media bonus/penalty
+  if (normMediaType) {
+    if (availableSet.has(normMediaType)) score += 55;
+    else score -= 45;
+  }
+
+  if (qr.favorite) score += 3;
+  if (qr.usageCount) score += Math.min(5, Math.floor(qr.usageCount / 5));
+
+  return { quickReply: qr, score, availableTypes };
+}
+
+/**
+ * Busca respostas rápidas com score de relevância dinâmico e agnóstico a nicho.
+ */
+async function searchQuickReplies({
+  query = '',
+  intent = '',
+  product = '',
+  mediaType = '',
+  companyId = 'default',
+  storeId = null,
+  sessionId = null,
+  quickReplies = null,
+} = {}) {
+  const rawList = Array.isArray(quickReplies)
+    ? quickReplies
+    : await quickReplyService.listQuickReplies({ companyId });
+  const scoped = filterQuickRepliesForStore(rawList, { companyId, storeId, sessionId });
+
   const normProduct = normalize(product);
+  const queryTokens = extractSearchTokens(query);
+  const productTokens = extractSearchTokens(normProduct);
+  const normIntent = normalize(intent);
   const normMediaType = normalize(mediaType);
 
-  const scored = all.map((qr) => {
-    let score = 0;
-    const title = normalize(qr.title || qr.label || '');
-    const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
-    const itemsText = items
-      .map((i) => `${i?.type === 'text' ? (i.value || i.content || i.text || '') : ''} ${i?.caption || ''}`)
-      .join(' ');
-    const content = normalize(`${qr.content || qr.text || ''} ${itemsText}`);
-    const category = normalize(qr.category || '');
-    const tags = (qr.tags || []).map(normalize);
-    const aiMemory = normalize(qr.aiMemory || '');
-
-    // Verifica tipos de mídia disponíveis nos items ou steps
-    const availableTypes = new Set(items.map((i) => String(i.type || 'text').toLowerCase()));
-    if (qr.mediaUrl || qr.fileUrl) {
-      availableTypes.add(String(qr.mediaType || 'image').toLowerCase());
-    }
-
-    // 0. Prioridade de Tenant (resposta personalizada da loja tem preferência sobre template default)
-    if (companyId && companyId !== 'default' && qr.companyId === companyId) {
-      score += 40;
-    }
-
-    // 1. Match de Produto (peso altíssimo, com suporte a abreviações como CHURRAS -> churrasqueira, CX -> caixa)
-    if (normProduct) {
-      const titleTokens = title.split(/[\s+/|-]+/).filter(Boolean);
-      const titleFirstWord = titleTokens[0] || '';
-      const hasStemMatch =
-        title.includes(normProduct) ||
-        (titleFirstWord.length >= 4 && normProduct.startsWith(titleFirstWord)) ||
-        (titleFirstWord === 'cx' && normProduct.includes('caixa'));
-      if (hasStemMatch) score += 40;
-      if (tags.some((t) => t.includes(normProduct))) score += 35;
-      if (content.includes(normProduct)) score += 20;
-      if (aiMemory.includes(normProduct)) score += 25;
-
-      if (normProduct === 'churrasqueira') {
-        const isPureChurras = title === 'churras' || (titleFirstWord === 'churras' && !title.includes('dados'));
-        const isDadosChurras = title.includes('churras') && title.includes('dados');
-        if (normIntent !== 'fechamento' && isPureChurras) score += 12;
-        if (normIntent === 'fechamento' && isDadosChurras) score += 15;
-      }
-
-      const prodWords = normProduct.split(/\s+/).filter((w) => w.length >= 3);
-      for (const pw of prodWords) {
-        if (title.includes(pw)) score += 20;
-        if (tags.some((t) => t.includes(pw))) score += 15;
-      }
-    }
-
-    // 2. Match de Intenção (ex: foto, preço, entrega, pagamento)
-    if (normIntent) {
-      if (normIntent.includes('foto') || normIntent.includes('imagem') || normIntent.includes('image')) {
-        if (availableTypes.has('image')) score += 25;
-      }
-      if (normIntent.includes('audio') || normIntent.includes('voz')) {
-        if (availableTypes.has('audio')) score += 25;
-      }
-      if (normIntent.includes('preco') || normIntent.includes('valor')) {
-        if (category.includes('preco') || title.includes('preco') || content.includes('r$')) score += 20;
-      }
-      if (normIntent.includes('entrega') || normIntent.includes('frete')) {
-        if (category.includes('entrega') || title.includes('entrega') || content.includes('frete')) score += 20;
-      }
-    }
-
-    // 3. Match de Termo de Busca Livre
-    if (normQuery) {
-      const queryWords = normQuery.split(/\s+/).filter((w) => w.length >= 3);
-      for (const word of queryWords) {
-        if (title.includes(word)) score += 12;
-        if (tags.some((t) => t.includes(word))) score += 10;
-        if (content.includes(word)) score += 5;
-        if (aiMemory.includes(word)) score += 8;
-      }
-    }
-
-    // 4. Match de Tipo de Mídia Solicitado (bônus massivo para quem tem a mídia solicitada e penalidade para quem não tem)
-    if (normMediaType) {
-      if (availableTypes.has(normMediaType)) {
-        score += 60;
-      } else {
-        score -= 60;
-      }
-    }
-
-    // Bônus de favoritos e uso prévio
-    if (qr.favorite) score += 3;
-    if (qr.usageCount) score += Math.min(5, Math.floor(qr.usageCount / 5));
-
-    return {
-      quickReply: qr,
-      score,
-      availableTypes: Array.from(availableTypes),
-    };
-  });
-
-  return scored
+  return scoped
+    .map((qr) =>
+      scoreQuickReplyRelevance(qr, {
+        queryTokens,
+        productTokens,
+        normProduct,
+        normIntent,
+        normMediaType,
+        companyId,
+      })
+    )
     .filter((entry) => entry.score > 0)
     .sort((a, b) => b.score - a.score);
 }
 
-/**
- * Seleciona a melhor resposta rápida / recurso multimodal para o contexto atual.
- */
-async function findBestMatchForContext({ message = '', intent = '', product = '', companyId = 'default' }) {
-  const normMessage = normalize(message);
+function detectRequestedMediaAndIntent(normMessage = '', intent = '') {
   let requestedMediaType = null;
-  let detectedProduct = product || '';
-  let detectedIntent = intent || '';
-
-  // Detecção de tipo de mídia explicitamente solicitado pelo cliente
-  const hasExplicitPhotoRequest =
-    normMessage.includes('foto') ||
-    normMessage.includes('imagem') ||
-    normMessage.includes('imagens') ||
-    normMessage.includes('ver o modelo') ||
-    normMessage.includes('ver produto');
-
-  const hasExplicitAudioRequest =
-    normMessage.includes('audio') ||
-    normMessage.includes('voz') ||
-    normMessage.includes('ouvir') ||
-    normMessage.includes('grava');
-
-  const hasExplicitVideoRequest =
-    normMessage.includes('video') ||
-    normMessage.includes('grava') ||
-    normMessage.includes('teste de resistencia');
-
-  const hasExplicitDocRequest =
-    normMessage.includes('catalogo') ||
-    normMessage.includes('tabela de precos') ||
-    normMessage.includes('pdf');
-
-  if (hasExplicitPhotoRequest) {
+  if (/\b(foto|fotos|imagem|imagens|ver\s+(?:o\s+)?(?:modelo|produto))\b/.test(normMessage)) {
     requestedMediaType = 'image';
-  } else if (hasExplicitAudioRequest) {
+  } else if (/\b(audio|audios|voz|ouvir|manda\s+audio)\b/.test(normMessage)) {
     requestedMediaType = 'audio';
-  } else if (hasExplicitVideoRequest) {
+  } else if (/\b(video|videos)\b/.test(normMessage)) {
     requestedMediaType = 'video';
-  } else if (hasExplicitDocRequest) {
+  } else if (/\b(catalogo|tabela\s+de\s+precos|pdf|ficha\s+tecnica)\b/.test(normMessage)) {
     requestedMediaType = 'document';
   }
 
-  // Detecção de produto pelo contexto da mensagem
-  if (!detectedProduct) {
-    if (normMessage.includes('churras') || normMessage.includes('grelha') || normMessage.includes('trio')) {
-      detectedProduct = 'churrasqueira';
-    } else if (normMessage.includes('betoneir') || normMessage.includes('csm')) {
-      detectedProduct = 'betoneira';
-    } else if (normMessage.includes('chale') || normMessage.includes('container')) {
-      detectedProduct = 'chale container';
-    } else if (normMessage.includes('jadlog') || normMessage.includes('jad') || normMessage.includes('rastre')) {
-      detectedProduct = 'jadlog';
-    } else if (normMessage.includes('tijol') || normMessage.includes('milheiro')) {
-      detectedProduct = 'tijolo';
-    } else if (normMessage.includes('cimento')) {
-      detectedProduct = 'cimento';
-    } else if (normMessage.includes('bloco')) {
-      detectedProduct = 'bloco';
-    } else if (normMessage.includes('caixa') || normMessage.includes('fortlev') || normMessage.includes('10000')) {
-      detectedProduct = 'caixa';
-    } else if (normMessage.includes('telha') || normMessage.includes('black')) {
-      detectedProduct = 'telha';
-    } else if (normMessage.includes('garantia') || normMessage.includes('defeito') || normMessage.includes('seguranca')) {
-      detectedProduct = 'garantia';
-    } else if (normMessage.includes('pix')) {
-      detectedProduct = 'pix';
-    } else if (normMessage.includes('sinal') || normMessage.includes('cartao') || normMessage.includes('parcel')) {
-      detectedProduct = 'pagamento';
-    } else if (normMessage.includes('bom dia') || normMessage.includes('bomdia')) {
-      detectedProduct = 'bomdia';
-    }
-  }
-
-  // Detecção de intenção específica
+  let detectedIntent = intent || '';
   if (!detectedIntent) {
-    if (normMessage.includes('fechar') || normMessage.includes('comprar') || normMessage.includes('dados') || normMessage.includes('cpf') || normMessage.includes('ficha')) {
-      detectedIntent = 'fechamento';
-    } else if (normMessage.includes('retirar') || normMessage.includes('retirada') || normMessage.includes('entrega') || normMessage.includes('frete')) {
-      detectedIntent = 'entrega';
-    } else if (normMessage.includes('garantia')) {
-      detectedIntent = 'garantia';
-    } else if (normMessage.includes('foto') || normMessage.includes('imagem') || normMessage.includes('ver')) {
-      detectedIntent = 'foto';
-    } else if (normMessage.includes('audio') || normMessage.includes('voz') || normMessage.includes('ouvir')) {
-      detectedIntent = 'audio';
-    }
+    if (/\b(fechar|comprar|dados\s+entrega|ficha|pode\s+agendar)\b/.test(normMessage)) detectedIntent = 'fechamento';
+    else if (/\b(entrega|entregam|frete|retirar|retirada)\b/.test(normMessage)) detectedIntent = 'entrega';
+    else if (/\b(pix|cartao|parcela|pagamento|pagar|sinal)\b/.test(normMessage)) detectedIntent = 'pagamento';
+    else if (/\b(garantia|defeito|troca|devolucao)\b/.test(normMessage)) detectedIntent = 'garantia';
+    else if (requestedMediaType) detectedIntent = requestedMediaType;
   }
 
-  const results = await searchQuickReplies({
-    query: message,
-    intent: detectedIntent,
-    product: detectedProduct,
-    mediaType: requestedMediaType || '',
-    companyId,
-  });
+  return { requestedMediaType, detectedIntent };
+}
 
-  if (results.length === 0) return null;
-
-  // Encontrar o melhor resultado elegível
-  let best = null;
-  for (const res of results) {
-    if (res.score < 35) continue;
-    // Se for áudio exclusivo sem texto e cliente não pediu áudio nem voz, pular para o próximo elegível
-    const isAudioOnly = res.availableTypes?.includes('audio') && res.availableTypes?.length === 1 && !res.quickReply?.content?.trim();
-    if (isAudioOnly && !hasExplicitAudioRequest && !normMessage.includes('audio') && !normMessage.includes('voz')) {
-      continue;
-    }
-    best = res;
-    break;
-  }
-
-  if (!best) return null;
-
-  const qr = best.quickReply;
-  const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
-
-  // Selecionar itens específicos de mídia se requisitado
+function toCapabilityObject(entry, requestedMediaType = null) {
+  const qr = entry.quickReply;
+  const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (Array.isArray(qr.steps) ? qr.steps : []);
   let selectedMediaItem = null;
   if (requestedMediaType) {
-    selectedMediaItem = items.find((i) => String(i.type || '').toLowerCase() === requestedMediaType);
+    selectedMediaItem = items.find((i) => String(i?.type || '').toLowerCase() === requestedMediaType) || null;
+  }
+  if (!selectedMediaItem) {
+    selectedMediaItem = items.find((i) => ['image', 'audio', 'video', 'document'].includes(String(i?.type || '').toLowerCase())) || null;
   }
   if (!selectedMediaItem && (qr.mediaUrl || qr.fileUrl)) {
     selectedMediaItem = {
@@ -268,137 +236,239 @@ async function findBestMatchForContext({ message = '', intent = '', product = ''
   return {
     id: qr.id,
     title: qr.title || qr.label,
-    content: qr.content || qr.text,
-    score: best.score,
-    availableTypes: best.availableTypes,
+    category: qr.category || 'GERAL',
+    content: qr.content || qr.text || '',
+    aiMemory: qr.aiMemory || '',
+    score: entry.score,
+    availableTypes: entry.availableTypes,
     requestedMediaType,
     selectedMediaItem,
     allItems: items,
+    quickReply: qr,
   };
 }
 
 /**
- * Constrói a Memória Acoplada Multimodal completa de Respostas Rápidas, Imagens e Áudios para o System Prompt.
+ * Seleciona até `limit` Respostas Rápidas relevantes para o contexto atual (qualquer loja/nicho).
  */
-function buildCoupledQuickReplyMemory(quickReplies = [], { agent = null, message = '', companyId = 'default', matchedCapability = null } = {}) {
+async function findRelevantQuickRepliesForContext({
+  message = '',
+  history = [],
+  intent = '',
+  product = '',
+  companyId = 'default',
+  storeId = null,
+  sessionId = null,
+  quickReplies = null,
+  limit = 5,
+} = {}) {
+  const normMessage = normalize(message);
+  const { requestedMediaType, detectedIntent } = detectRequestedMediaAndIntent(normMessage, intent);
+  const hasExplicitAudioRequest = /\b(audio|audios|voz|ouvir|grava)\b/.test(normMessage);
+
+  const filterEligible = (results = []) => {
+    const minThreshold = 25;
+    const out = [];
+    for (const res of results) {
+      if (res.score < minThreshold) continue;
+      const isAudioOnly = res.availableTypes?.includes('audio') && res.availableTypes?.length === 1 && !res.quickReply?.content?.trim();
+      if (isAudioOnly && !hasExplicitAudioRequest) continue;
+      out.push(toCapabilityObject(res, requestedMediaType));
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  // Prioritize the explicit product/topic in the current message before consulting prior turns
+  const currentResults = await searchQuickReplies({
+    query: message,
+    intent: detectedIntent,
+    product,
+    mediaType: requestedMediaType || '',
+    companyId,
+    storeId,
+    sessionId,
+    quickReplies,
+  });
+  let eligible = filterEligible(currentResults);
+
+  // Only enrich with prior user turns when current turn is ambiguous/short and yielded no match
+  if (eligible.length === 0 && Array.isArray(history) && normMessage.length < 25) {
+    const historyUserTail = history
+      .filter((h) => h && h.role !== 'assistant' && h.from !== 'agent' && h.from !== 'bot' && !h.fromMe && !h.from_me)
+      .slice(-2)
+      .map((h) => String(h.content || h.text || ''))
+      .join(' ')
+      .trim();
+
+    if (historyUserTail) {
+      const enrichedResults = await searchQuickReplies({
+        query: `${message} ${historyUserTail}`.trim(),
+        intent: detectedIntent,
+        product,
+        mediaType: requestedMediaType || '',
+        companyId,
+        storeId,
+        sessionId,
+        quickReplies,
+      });
+      eligible = filterEligible(enrichedResults);
+    }
+  }
+
+  return {
+    bestMatch: eligible[0] || null,
+    relevantMatches: eligible,
+  };
+}
+
+/**
+ * Compatibilidade retroativa: retorna o melhor match único.
+ */
+async function findBestMatchForContext(params = {}) {
+  const { bestMatch } = await findRelevantQuickRepliesForContext({ ...params, limit: 1 });
+  return bestMatch;
+}
+
+/**
+ * Extracts structured catalog candidates from Quick Replies (`title` + `R$ valor`)
+ * as secondary fallback knowledge for items not yet registered in `products`.
+ */
+function extractCatalogEntriesFromQuickReplies(quickReplies = [], { storeId = null, sessionId = null, companyId = 'default' } = {}) {
+  const scoped = filterQuickRepliesForStore(quickReplies, { companyId, storeId, sessionId });
+  const entries = [];
+  const seenNames = new Set();
+
+  for (const qr of scoped) {
+    const title = String(qr.title || qr.label || '').trim();
+    const normTitle = normalize(title);
+    if (!title || normTitle.length < 3) continue;
+    if (/^(dados|bom\s*dia|boa\s*tarde|insta|site|retirada|unidades|pix|sinal|garantia)/.test(normTitle)) continue;
+
+    const itemsText = (Array.isArray(qr.items) ? qr.items : [])
+      .filter((i) => i?.type === 'text')
+      .map((i) => String(i.value || i.content || ''))
+      .join(' ');
+    const fullText = `${qr.aiMemory || ''} ${qr.content || qr.text || ''} ${itemsText}`;
+
+    const priceMatch = fullText.match(/r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})|\d+(?:[.,]\d{2})?)/i);
+    if (!priceMatch) continue;
+
+    let rawNum = priceMatch[1];
+    if (/^\d{1,3}(?:\.\d{3})+,\d{2}$/.test(rawNum)) {
+      rawNum = rawNum.replace(/\./g, '').replace(',', '.');
+    } else if (/^\d+,\d{1,2}$/.test(rawNum)) {
+      rawNum = rawNum.replace(',', '.');
+    }
+    const price = Number(rawNum);
+    if (!Number.isFinite(price) || price <= 0) continue;
+
+    const displayName = title.replace(/^(?:script|promo)\s+/i, '').trim() || title;
+    const dedupe = normalize(displayName);
+    if (seenNames.has(dedupe)) continue;
+    seenNames.add(dedupe);
+
+    entries.push({
+      id: `qr_${qr.id}`,
+      quickReplyId: qr.id,
+      storeId: qr.storeId || storeId || null,
+      name: displayName,
+      description: String(qr.aiMemory || fullText).slice(0, 220),
+      price: Number(price.toFixed(2)),
+      unit: /milheiro/i.test(fullText) ? 'milheiro' : 'un',
+      category: qr.category || 'Respostas Rápidas',
+      stock: 10,
+      source: 'quick_reply',
+    });
+  }
+
+  return entries;
+}
+
+/**
+ * Builds dynamic, store-agnostic Reusable Memory block (Text, Image, Audio, Video, Flow)
+ * for any store and any niche without bloating token budgets.
+ */
+function buildCoupledQuickReplyMemory(quickReplies = [], { agent = null, message = '', companyId = 'default', matchedCapability = null, relevantCapabilities = [] } = {}) {
   if (!Array.isArray(quickReplies) || quickReplies.length === 0) {
     return 'Nenhuma resposta rápida cadastrada na loja.';
   }
 
   const lines = [
-    '=== [MEMÓRIA ACOPLADA: RESPOSTAS RÁPIDAS, IMAGENS & ÁUDIOS OFICIAIS DA LOJA] ===',
-    'Você dispõe de uma biblioteca acoplada de Respostas Rápidas, Fotos Reais e Áudios Oficiais gravados da loja.',
-    'Esta biblioteca é uma extensão viva e direta da sua memória e capacidade como atendente.',
-    '',
-    'DIRETRIZES DE USO FLEXÍVEL DESTA MEMÓRIA:',
-    '1. USAR PARTES DO TEXTO: Você pode citar ou parafrasear livremente qualquer argumento de venda, condição de pagamento (ex: R$ 990,00, 5% no PIX ou 10x sem juros), prazos (3 a 5 dias úteis) ou perguntas de cadastro contidas nos textos das respostas rápidas em sua fala natural e humanizada.',
-    '2. USAR O TEXTO COMPLETO: Quando a resposta rápida expressar exatamente o que deve ser dito, você pode usar seu texto completo de forma fluida.',
-    '3. ENVIAR UMA IMAGEM ESPECÍFICA: Se o cliente pedir foto/imagem ou se for a etapa de prova social (Step 2), declare no JSON de análise :::analysis:',
-    '   "send_media": { "type": "image", "value": "<caminho_da_imagem>", "caption": "<legenda opcional>" }',
-    '4. ENVIAR UM ÁUDIO ESPECÍFICO: Se o cliente pedir áudio, preferir ouvir uma explicação em voz ou se você desejar enviar uma explicação gravada oficial da loja (ex: garantia, pagamento, apresentação), declare no JSON de análise :::analysis:',
-    '   "send_media": { "type": "audio", "value": "<caminho_do_audio>" }',
-    '5. DISPARAR A RESPOSTA RÁPIDA COMPLETA: Se desejar disparar a sequência completa de mídias e etapas da resposta rápida, declare no JSON de análise :::analysis:',
-    '   "trigger_quick_reply": "<ID_OU_TITULO_DA_RESPOSTA_RAPIDA>"',
+    '=== [MEMÓRIA REUTILIZÁVEL DA LOJA: RESPOSTAS RÁPIDAS, IMAGENS, ÁUDIOS & VÍDEOS] ===',
+    'Use os recursos abaixo quando forem ideais para responder sem inventar dados:',
+    '- Pode citar trechos de texto/condições naturalmente ou acionar "trigger_quick_reply" / "send_media" no :::analysis.',
   ];
 
-  if (matchedCapability) {
-    lines.push('');
-    lines.push('⭐ RECURSO EM DESTAQUE PARA A DEMANDA ATUAL DO CLIENTE:');
-    lines.push(`- Título: "${matchedCapability.title}" (ID: "${matchedCapability.id}")`);
-    lines.push(`  Tipos de mídia disponíveis: ${(matchedCapability.availableTypes || []).join(', ')}`);
-    if (matchedCapability.selectedMediaItem) {
-      lines.push(`  Mídia sugerida: [${String(matchedCapability.selectedMediaItem.type || 'media').toUpperCase()}] ${matchedCapability.selectedMediaItem.value}`);
-    }
-    lines.push(`  Se o cliente solicitou fotos, áudio ou informações desse produto, declare no "trigger_quick_reply" ou "send_media"!`);
+  const prioritized = [];
+  const seenIds = new Set();
+  const pushQr = (qr) => {
+    if (!qr || !qr.id || seenIds.has(qr.id)) return;
+    seenIds.add(qr.id);
+    prioritized.push(qr);
+  };
+
+  if (matchedCapability?.quickReply) pushQr(matchedCapability.quickReply);
+  for (const rc of Array.isArray(relevantCapabilities) ? relevantCapabilities : []) {
+    if (rc?.quickReply) pushQr(rc.quickReply);
   }
-
-  // Separar QRs prioritárias para detalhamento
-  const priorityKeywords = ['churras', 'garantia', 'pix', 'sinal', 'entrega', 'dados', 'bomdia', 'cimento', 'bloco', 'jad'];
-  const priorityQRs = [];
-  const otherQRs = [];
-
   for (const qr of quickReplies) {
-    const titleNorm = String(qr.title || '').toLowerCase();
-    const isPriority = priorityKeywords.some(kw => titleNorm.includes(kw)) || qr.id === matchedCapability?.id;
-    if (isPriority) {
-      priorityQRs.push(qr);
-    } else {
-      otherQRs.push(qr);
-    }
+    if (matchedCapability?.id && qr.id === matchedCapability.id) pushQr(qr);
+  }
+  for (const qr of quickReplies) {
+    if (prioritized.length >= 3) break;
+    pushQr(qr);
   }
 
-  lines.push('');
-  lines.push('--- [RECURSOS MULTIMODAIS DETALHADOS (FOTOS REAIS, ÁUDIOS & TEXTOS)] ---');
+  for (const qr of prioritized.slice(0, 3)) {
+    const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (Array.isArray(qr.steps) ? qr.steps : []);
+    const images = items.filter((i) => i?.type === 'image' && i?.value);
+    const audios = items.filter((i) => i?.type === 'audio' && i?.value);
+    const videos = items.filter((i) => i?.type === 'video' && i?.value);
+    if (qr.mediaUrl && qr.mediaType === 'image' && images.length === 0) images.push({ value: qr.mediaUrl });
+    if (qr.mediaUrl && qr.mediaType === 'audio' && audios.length === 0) audios.push({ value: qr.mediaUrl });
 
-  for (const qr of priorityQRs.slice(0, 4)) {
-    const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
-    const images = items.filter(i => i.type === 'image' || (qr.mediaType === 'image' && qr.mediaUrl));
-    const audios = items.filter(i => i.type === 'audio' || (qr.mediaType === 'audio' && qr.mediaUrl));
-    const textItem = items.find(i => i.type === 'text' && i.value?.trim()) || { value: qr.content || qr.text || '' };
+    const textParts = [
+      qr.aiMemory ? `Contexto: ${String(qr.aiMemory).slice(0, 140)}` : '',
+      (() => {
+        const txt = items.find((i) => i?.type === 'text' && i?.value?.trim())?.value || qr.content || qr.text || '';
+        return txt ? `Texto: "${String(txt).replace(/\n+/g, ' ').slice(0, 180)}"` : '';
+      })(),
+      images.length > 0 ? `Img(${images.length}): ${images[0].value}` : '',
+      audios.length > 0 ? `Áudio(${audios.length}): ${audios[0].value}` : '',
+      videos.length > 0 ? `Vídeo(${videos.length}): ${videos[0].value}` : '',
+    ].filter(Boolean);
 
-    lines.push(`\n▶ [ID: "${qr.id}"] Título: "${qr.title}" | Categoria: ${qr.category || 'GERAL'}`);
-    if (qr.aiMemory) {
-      lines.push(`  Memória Semântica: "${qr.aiMemory}"`);
-    }
-    if (textItem.value) {
-      const textPreview = textItem.value.length > 220 ? `${textItem.value.substring(0, 220)}...` : textItem.value;
-      lines.push(`  Texto Oficial: "${textPreview.replace(/\n+/g, ' ')}"`);
-    }
-    if (images.length > 0) {
-      lines.push(`  Imagens Reais (${images.length} fotos disponíveis):`);
-      images.slice(0, 2).forEach((img, idx) => {
-        lines.push(`    - Foto ${idx + 1}: ${img.value || qr.mediaUrl} ${img.caption ? `(Legenda: "${img.caption}")` : ''}`);
-      });
-      if (images.length > 2) lines.push(`    - (+ ${images.length - 2} fotos adicionais disponíveis ao disparar trigger_quick_reply)`);
-    }
-    if (audios.length > 0) {
-      lines.push(`  Áudios de Voz Gravados (${audios.length} áudio(s) disponível(is)):`);
-      audios.forEach((aud, idx) => {
-        lines.push(`    - Áudio ${idx + 1}: ${aud.value || qr.mediaUrl} (Áudio oficial gravado em voz da loja)`);
-      });
-    }
-  }
-
-  if (otherQRs.length > 0 && !matchedCapability) {
-    lines.push('\n--- [OUTRAS RESPOSTAS RÁPIDAS DA LOJA (CATÁLOGO GERAL)] ---');
-    for (const qr of otherQRs.slice(0, 4)) {
-      const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : [];
-      const types = [...new Set(items.map(i => i.type).filter(Boolean))];
-      if (qr.mediaUrl) types.push(qr.mediaType || 'media');
-      const typeBadge = types.length > 0 ? `[${types.join(', ')}]` : '[Texto]';
-      const mem = qr.aiMemory ? ` - ${qr.aiMemory.slice(0, 80)}` : '';
-      lines.push(`* "${qr.title}" (ID: ${qr.id}) ${typeBadge}${mem}`);
-    }
+    lines.push(`▶ "${qr.title}" (ID: "${qr.id}") | ${textParts.join(' | ')}`);
   }
 
   return lines.join('\n');
 }
 
-/**
- * Formata capacidades de respostas rápidas para inclusão no System Prompt da IA (compatibilidade).
- */
 function formatCapabilitiesForPrompt(quickReplies = []) {
   if (!Array.isArray(quickReplies) || quickReplies.length === 0) {
     return 'Nenhuma capacidade de resposta rápida registrada.';
   }
   const lines = ['--- [CATÁLOGO DE CAPACIDADES E RESPOSTAS RÁPIDAS DA LOJA] ---'];
-  for (const qr of quickReplies) {
+  for (const qr of quickReplies.slice(0, 20)) {
     const id = qr.id;
     const title = qr.title || qr.label || qr.cmd || 'Recurso';
     const items = Array.isArray(qr.items) && qr.items.length > 0 ? qr.items : (qr.steps || []);
-    const stepsCount = items.length || 1;
-    const types = [...new Set(items.map(i => i.type).filter(Boolean))];
-    const mediaBadge = types.length > 0 ? ` [${stepsCount} etapas] [Mídias: ${types.join(', ')}]` : ` [${stepsCount} etapas]`;
-    const firstText = items.find(i => i.type === 'text' && i.value)?.value || qr.content || qr.text || '';
-    const textPreview = firstText ? ` - "${String(firstText).slice(0, 120)}"` : '';
+    const types = extractAvailableMediaTypes(qr);
+    const mediaBadge = types.length > 0 ? ` [Mídias: ${types.join(', ')}]` : '';
+    const firstText = items.find((i) => i?.type === 'text' && i?.value)?.value || qr.content || qr.text || '';
+    const textPreview = firstText ? ` - "${String(firstText).replace(/\n+/g, ' ').slice(0, 120)}"` : '';
     lines.push(`* "${title}" (ID: ${id})${mediaBadge}${textPreview}`);
   }
   return lines.join('\n');
 }
 
 module.exports = {
+  filterQuickRepliesForStore,
   searchQuickReplies,
+  findRelevantQuickRepliesForContext,
   findBestMatchForContext,
+  extractCatalogEntriesFromQuickReplies,
   formatCapabilitiesForPrompt,
   buildCoupledQuickReplyMemory,
 };
